@@ -15,7 +15,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   user: localStorage.getItem('user') ? JSON.parse(localStorage.getItem('user') || '') : null,
   token: localStorage.getItem('authToken'),
 
-  setAuth: (user, token) => {
+  setAuth: (user: AuthUser, token: string) => {
     localStorage.setItem('user', JSON.stringify(user));
     localStorage.setItem('authToken', token);
     set({ isAuthenticated: true, user, token });

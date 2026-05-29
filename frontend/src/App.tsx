@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Layout from './components/Layout';
+import Login from './components/Login';
 import ClusterSelector from './components/ClusterSelector';
 import StatusDashboard from './components/StatusDashboard';
 import NodeManagement from './components/NodeManagement';
@@ -24,7 +25,7 @@ type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication';
 
 function App() {
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
-  const { isAuthenticated, user } = useAuthStore();
+  const { isAuthenticated, user, clearAuth } = useAuthStore();
   const { selectedCluster } = useClusterStore();
 
   useEffect(() => {
@@ -36,23 +37,7 @@ function App() {
   }, []);
 
   if (!isAuthenticated) {
-    return (
-      <div className="flex items-center justify-center h-screen bg-db-bg">
-        <div className="text-center">
-          <h1 className="text-3xl font-bold text-db-accent mb-4">dbctl</h1>
-          <p className="text-db-muted mb-8">MySQL Cluster Control Panel</p>
-          <button
-            onClick={() => {
-              // Open login modal/page
-              window.location.href = '/login';
-            }}
-            className="px-4 py-2 bg-db-accent text-white rounded hover:opacity-90"
-          >
-            Sign In
-          </button>
-        </div>
-      </div>
-    );
+    return <Login />;
   }
 
   return (
@@ -69,8 +54,16 @@ function App() {
               <ClusterSelector onClusterSelect={() => setCurrentView('dashboard')} />
             </div>
 
-            <div className="border-t border-db-border p-2 text-xs text-db-muted">
-              {user?.username} • {user?.role}
+            <div className="border-t border-db-border p-3 space-y-2">
+              <div className="text-xs text-db-muted">
+                {user?.username} • {user?.role}
+              </div>
+              <button
+                onClick={() => clearAuth()}
+                className="w-full px-3 py-1 rounded text-xs font-medium bg-db-border text-db-text hover:bg-db-danger hover:text-white transition-colors"
+              >
+                Sign Out
+              </button>
             </div>
           </div>
         }
