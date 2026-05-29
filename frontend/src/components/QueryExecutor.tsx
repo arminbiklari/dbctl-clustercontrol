@@ -20,7 +20,7 @@ function QueryExecutor({ cluster }: QueryExecutorProps) {
     queryKey: ['query-whitelist'],
     queryFn: async () => {
       const response = await queryAPI.getWhitelist();
-      return response.data || [];
+      return response || [];
     },
     enabled: isWhitelistMode,
   });
@@ -45,12 +45,12 @@ function QueryExecutor({ cluster }: QueryExecutorProps) {
   };
 
   const handleDownloadResults = () => {
-    if (!executeQuery.data?.data.rows) return;
+    if (!executeQuery.data?.rows) return;
 
     const csv = [
-      executeQuery.data.data.columns.join(','),
-      ...executeQuery.data.data.rows.map((row) =>
-        executeQuery.data.data.columns.map((col) => row[col]).join(',')
+      executeQuery.data.columns.join(','),
+      ...executeQuery.data.rows.map((row) =>
+        executeQuery.data!.columns.map((col) => row[col]).join(',')
       ),
     ].join('\n');
 
@@ -177,13 +177,13 @@ function QueryExecutor({ cluster }: QueryExecutorProps) {
       </div>
 
       {/* Results */}
-      {executeQuery.isSuccess && executeQuery.data?.data && (
+      {executeQuery.isSuccess && executeQuery.data && (
         <div className="bg-db-surface border border-db-border rounded-lg p-4">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-db-muted text-xs font-semibold uppercase">Results</h3>
               <p className="text-xs text-db-muted mt-1">
-                {executeQuery.data.data.rows.length} rows • {executeQuery.data.data.execution_time_ms}ms
+                {executeQuery.data.rows.length} rows • {executeQuery.data.execution_time_ms}ms
               </p>
             </div>
             <button
@@ -199,7 +199,7 @@ function QueryExecutor({ cluster }: QueryExecutorProps) {
             <table className="w-full text-xs">
               <thead className="sticky top-0 bg-db-bg">
                 <tr className="border-b border-db-border">
-                  {executeQuery.data.data.columns.map((col) => (
+                  {executeQuery.data.columns.map((col) => (
                     <th key={col} className="text-left py-2 px-3 text-db-muted font-semibold">
                       {col}
                     </th>
@@ -207,9 +207,9 @@ function QueryExecutor({ cluster }: QueryExecutorProps) {
                 </tr>
               </thead>
               <tbody>
-                {executeQuery.data.data.rows.map((row, idx) => (
+                {executeQuery.data.rows.map((row, idx) => (
                   <tr key={idx} className="border-b border-db-border hover:bg-db-bg">
-                    {executeQuery.data.data.columns.map((col) => (
+                    {executeQuery.data!.columns.map((col) => (
                       <td key={col} className="py-2 px-3 text-db-text font-mono">
                         {String(row[col] ?? '—')}
                       </td>

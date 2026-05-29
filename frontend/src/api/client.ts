@@ -1,5 +1,4 @@
 import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
-import { APIResponse } from '@/types';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1';
 
@@ -83,8 +82,10 @@ class APIClient {
     return btoa(String.fromCharCode(...new Uint8Array(signature)));
   }
 
-  async get<T>(url: string, config?: AxiosRequestConfig): Promise<APIResponse<T>> {
-    const response = await this.axiosInstance.get<APIResponse<T>>(url, config);
+  // Note: the dbctld API returns bare JSON values (no { data } envelope),
+  // so these helpers resolve to the response body directly.
+  async get<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
+    const response = await this.axiosInstance.get<T>(url, config);
     return response.data;
   }
 
@@ -92,8 +93,8 @@ class APIClient {
     url: string,
     data?: any,
     config?: AxiosRequestConfig
-  ): Promise<APIResponse<T>> {
-    const response = await this.axiosInstance.post<APIResponse<T>>(url, data, config);
+  ): Promise<T> {
+    const response = await this.axiosInstance.post<T>(url, data, config);
     return response.data;
   }
 
@@ -101,13 +102,13 @@ class APIClient {
     url: string,
     data?: any,
     config?: AxiosRequestConfig
-  ): Promise<APIResponse<T>> {
-    const response = await this.axiosInstance.put<APIResponse<T>>(url, data, config);
+  ): Promise<T> {
+    const response = await this.axiosInstance.put<T>(url, data, config);
     return response.data;
   }
 
-  async delete<T>(url: string, config?: AxiosRequestConfig): Promise<APIResponse<T>> {
-    const response = await this.axiosInstance.delete<APIResponse<T>>(url, config);
+  async delete<T>(url: string, config?: AxiosRequestConfig): Promise<T> {
+    const response = await this.axiosInstance.delete<T>(url, config);
     return response.data;
   }
 

@@ -15,7 +15,7 @@ function ClusterSelector({ onClusterSelect }: ClusterSelectorProps) {
     queryKey: ['clusters'],
     queryFn: async () => {
       const response = await clustersAPI.list();
-      return response.data || [];
+      return response || [];
     },
   });
 
@@ -23,6 +23,11 @@ function ClusterSelector({ onClusterSelect }: ClusterSelectorProps) {
   const { user } = useAuthStore();
 
   const accessibleClusters = useMemo(() => {
+    // Admins and DBAs can see every cluster; other roles are limited to
+    // the clusters explicitly granted to them.
+    if (user?.role === 'admin' || user?.role === 'dba') {
+      return clusters;
+    }
     return clusters.filter((c) => user?.clusters.includes(c.name));
   }, [clusters, user]);
 

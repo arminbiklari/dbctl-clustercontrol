@@ -19,7 +19,7 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
     queryKey: ['replication-candidates', cluster],
     queryFn: async () => {
       const response = await replicationAPI.candidates(cluster);
-      return response.data || [];
+      return response || [];
     },
   });
 
@@ -196,10 +196,10 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
       </div>
 
       {/* Result */}
-      {changeMasterMutation.isSuccess && changeMasterMutation.data?.data && (
+      {changeMasterMutation.isSuccess && changeMasterMutation.data && (
         <div className="bg-db-success bg-opacity-20 border border-db-success rounded-lg p-4">
           <p className="font-semibold text-db-success">
-            Job Started: {changeMasterMutation.data.data.id}
+            Job Started: {changeMasterMutation.data.id}
           </p>
           <p className="text-sm text-db-muted mt-1">Check the Jobs tab for progress.</p>
         </div>

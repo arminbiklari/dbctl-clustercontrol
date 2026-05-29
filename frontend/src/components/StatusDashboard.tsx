@@ -14,7 +14,7 @@ function StatusDashboard({ cluster }: StatusDashboardProps) {
     queryKey: ['cluster-status', cluster],
     queryFn: async () => {
       const response = await clustersAPI.status(cluster);
-      return response.data;
+      return response;
     },
     refetchInterval: 10000, // Auto-refresh every 10s
   });
@@ -23,7 +23,7 @@ function StatusDashboard({ cluster }: StatusDashboardProps) {
     queryKey: ['cluster-metrics', cluster],
     queryFn: async () => {
       const response = await clustersAPI.metrics(cluster);
-      return response.data;
+      return response;
     },
     refetchInterval: 30000,
   });

@@ -13,7 +13,6 @@ import {
   QueryRequest,
   QueryResult,
   AuditEntry,
-  APIResponse,
 } from '@/types';
 
 // Clusters API

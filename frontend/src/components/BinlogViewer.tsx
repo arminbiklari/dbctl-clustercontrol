@@ -15,7 +15,7 @@ function BinlogViewer({ cluster }: BinlogViewerProps) {
     queryKey: ['binlog-status', cluster],
     queryFn: async () => {
       const response = await binlogAPI.status(cluster);
-      return response.data;
+      return response;
     },
   });
 
@@ -23,7 +23,7 @@ function BinlogViewer({ cluster }: BinlogViewerProps) {
     queryKey: ['binlog-events', cluster, limit, offset],
     queryFn: async () => {
       const response = await binlogAPI.events(cluster, limit, offset);
-      return response.data;
+      return response;
     },
   });
 

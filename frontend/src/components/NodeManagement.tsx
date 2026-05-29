@@ -16,7 +16,7 @@ function NodeManagement({ cluster }: NodeManagementProps) {
     queryKey: ['cluster-status', cluster],
     queryFn: async () => {
       const response = await clustersAPI.status(cluster);
-      return response.data;
+      return response;
     },
   });
 
