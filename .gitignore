@@ -1,0 +1,23 @@
+# Compiled binaries (root-level only)
+/dbctl
+/dbctld
+dist/
+
+# Config with real paths (may contain sensitive inventory paths)
+config.yaml
+config.local.yaml
+
+# Go build cache
+*.test
+*.out
+coverage.html
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Vault password files (never commit these)
+.vault_password
+*.vault_pass

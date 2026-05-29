@@ -1,0 +1,7 @@
+---
+all:
+  children:
+    mariadb:
+  vars:
+    ansible_port: 65422
+    ansible_user: "testuser"

@@ -1,0 +1,4 @@
+---
+mariadb:
+  vars:
+    mysql_exporter_user: mysqldexporter

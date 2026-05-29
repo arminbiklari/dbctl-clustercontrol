@@ -1,0 +1,39 @@
+---
+mariadb:
+  children:
+    test_cluster:
+
+test_cluster:
+  hosts:
+    vm-test-db001:
+      ansible_host: 10.0.0.1
+      mysql_cluster_name: test_cluster
+      _proxysql_reader_weight: 10
+    vm-test-db002:
+      ansible_host: 10.0.0.2
+      mysql_cluster_name: test_cluster
+      _proxysql_reader_weight: 50
+    vm-test-db003:
+      ansible_host: 10.0.0.3
+      mysql_cluster_name: test_cluster
+      _proxysql_reader_weight: 50
+      _is_backup_node: true
+    vm-test-db004:
+      ansible_host: 10.0.0.4
+      mysql_cluster_name: test_cluster
+      _proxysql_reader_weight: 50
+      _is_data_node: true
+
+  vars:
+    mysql_instance_name: test-instance
+    database_type: percona-cluster
+    mysql_databases:
+      - name: testdb
+      - name: testdb2
+    mysql_replication_user_password: !vault |
+              $ANSIBLE_VAULT;1.1;AES256;DBA
+              37646366366263366238636162373265343463333532373232623534663536383562326433333130
+              6536663132663133626230323163666433373061376364320a363430333566316661306663343036
+              33656336396435336533623961653736336138643436663534633636643237383337336264313363
+              6630626466383731630a366164613762653531363035303032653238666239323261633833343032
+              33643831613062313463656661393065626561313666666536363834633632363137

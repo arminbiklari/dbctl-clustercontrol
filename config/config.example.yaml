@@ -1,0 +1,56 @@
+# dbctl configuration example — copy to config.yaml and fill in your values.
+# Never commit config.yaml to git (it may reference sensitive paths).
+# All secrets are read from environment variables or the credential provider — never from this file.
+
+# Path to the Ansible inventory root directory (the parent of prod/, stage/, sotoon/).
+inventory_path: /path/to/inventories/dba/inventory
+
+# Which environment directory to read from (prod, stage, sotoon).
+environment: prod
+
+mysql:
+  # Default MySQL TCP port (can be overridden per cluster in inventory).
+  port: 3306
+
+  # TCP dial timeout in seconds.
+  connect_timeout: 5
+
+  # Per-query timeout in seconds.
+  query_timeout: 30
+
+  # MySQL username used for replication.
+  # Must match the mysql_replication_user variable in your Ansible inventory.
+  replication_user: replicator
+
+  # Set to true to require TLS on MySQL connections.
+  tls_enabled: false
+
+credentials:
+  # Phase 1: ansible_vault — decrypts !vault blocks from the inventory using env var key.
+  # Phase 2: hashicorp_vault — fetches secrets from HashiCorp Vault KV v2.
+  provider: ansible_vault
+
+  ansible_vault:
+    # Environment variable that holds the Ansible Vault password.
+    # Set this before running: export ANSIBLE_VAULT_PASSWORD="your-vault-password"
+    password_env_var: ANSIBLE_VAULT_PASSWORD
+
+  hashicorp_vault:
+    # Vault server address (Phase 2 only).
+    address: "https://vault.example.com"
+    # Environment variable holding the Vault token.
+    token_env_var: VAULT_TOKEN
+    # KV v2 mount path.
+    mount_path: secret
+    # Prefix for all secret paths (e.g., "dbctl/prod").
+    path_prefix: dbctl/prod
+
+log:
+  # Minimum log level: debug, info, warn, error.
+  level: info
+
+  # Output format: "console" (human-readable with color) or "json" (machine-readable).
+  format: console
+
+  # Optional: also write logs to this file path.
+  # file: /var/log/dbctl/dbctl.log
