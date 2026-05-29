@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/wallex/dbctl/cmd/dbctl/root"
+	"gitlab.ecoex.ir/a.biklari/dbctl/cmd/dbctl/root"
 )
 
 func main() {

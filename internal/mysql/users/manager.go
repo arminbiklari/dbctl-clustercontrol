@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	mysqlclient "github.com/wallex/dbctl/internal/mysql"
+	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 )
 
 // Account represents a MySQL user account.

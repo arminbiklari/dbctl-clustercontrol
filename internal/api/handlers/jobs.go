@@ -5,7 +5,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/wallex/dbctl/internal/jobs"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 )
 
 // JobHandler handles /api/v1/jobs/* endpoints.

@@ -9,35 +9,42 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/wallex/dbctl/internal/credentials"
-	"github.com/wallex/dbctl/internal/inventory"
-	"github.com/wallex/dbctl/internal/logger"
-	mysqlclient "github.com/wallex/dbctl/internal/mysql"
-	"github.com/wallex/dbctl/internal/mysql/users"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/users"
 )
 
 // UserHandler handles /api/v1/clusters/{cluster}/users/* endpoints.
+// All operations use the management (admin) user, not the replication user.
 type UserHandler struct {
 	clusters inventory.ClusterMap
-	creds    credentials.Provider
 	factory  *mysqlclient.NodeClientFactory
 	log      *logger.Logger
+	mgmtUser string
+	mgmtPwd  []byte
 }
 
 func NewUserHandler(
 	clusters inventory.ClusterMap,
-	creds credentials.Provider,
 	factory *mysqlclient.NodeClientFactory,
+	mgmtUser string,
+	mgmtPwd []byte,
 	log *logger.Logger,
 ) *UserHandler {
-	return &UserHandler{clusters: clusters, creds: creds, factory: factory, log: log}
+	return &UserHandler{
+		clusters: clusters,
+		factory:  factory,
+		log:      log,
+		mgmtUser: mgmtUser,
+		mgmtPwd:  mgmtPwd,
+	}
 }
 
-// List returns all MySQL user accounts on the cluster master node.
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
-	client, clusterName, err := h.masterClient(r)
+	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusNotFound, err.Error())
+		respondError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	defer client.Close()
@@ -45,8 +52,7 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	mgr := users.NewManager(client)
-	accounts, err := mgr.ListAccounts(ctx)
+	accounts, err := users.NewManager(client).ListAccounts(ctx)
 	if err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Msg("list users failed")
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -55,11 +61,10 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 	respondOK(w, accounts)
 }
 
-// Grants returns SHOW GRANTS output for a specific user.
 func (h *UserHandler) Grants(w http.ResponseWriter, r *http.Request) {
-	client, clusterName, err := h.masterClient(r)
+	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusNotFound, err.Error())
+		respondError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	defer client.Close()
@@ -73,8 +78,7 @@ func (h *UserHandler) Grants(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	mgr := users.NewManager(client)
-	grants, err := mgr.ShowGrants(ctx, username, host)
+	grants, err := users.NewManager(client).ShowGrants(ctx, username, host)
 	if err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Msg("show grants failed")
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -84,17 +88,16 @@ func (h *UserHandler) Grants(w http.ResponseWriter, r *http.Request) {
 }
 
 type createUserRequest struct {
-	Username   string              `json:"username"`
-	Host       string              `json:"host"`
-	Password   string              `json:"password"` // sent over HTTPS only
+	Username   string               `json:"username"`
+	Host       string               `json:"host"`
+	Password   string               `json:"password"`
 	Privileges []users.PrivilegeSpec `json:"privileges"`
 }
 
-// Create creates a new MySQL user.
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
-	client, clusterName, err := h.masterClient(r)
+	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusNotFound, err.Error())
+		respondError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	defer client.Close()
@@ -112,26 +115,24 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	mgr := users.NewManager(client)
-	createReq := users.CreateUserRequest{
+	if err := users.NewManager(client).CreateUser(ctx, users.CreateUserRequest{
 		Username:   req.Username,
 		Host:       req.Host,
 		Password:   []byte(req.Password),
 		Privileges: req.Privileges,
-	}
-	if err := mgr.CreateUser(ctx, createReq); err != nil {
+	}); err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Msg("create user failed")
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	respondCreated(w, map[string]string{"message": "user created", "username": req.Username})
+	h.log.Info().Str("cluster", clusterName).Str("user", req.Username+"@"+req.Host).Msg("user created")
+	respondCreated(w, map[string]string{"message": "user created", "username": req.Username, "host": req.Host})
 }
 
-// Drop removes a MySQL user.
 func (h *UserHandler) Drop(w http.ResponseWriter, r *http.Request) {
-	client, clusterName, err := h.masterClient(r)
+	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusNotFound, err.Error())
+		respondError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	defer client.Close()
@@ -145,25 +146,24 @@ func (h *UserHandler) Drop(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	mgr := users.NewManager(client)
-	if err := mgr.DropUser(ctx, username, host); err != nil {
+	if err := users.NewManager(client).DropUser(ctx, username, host); err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Msg("drop user failed")
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	h.log.Info().Str("cluster", clusterName).Str("user", username+"@"+host).Msg("user dropped")
 	respondOK(w, map[string]string{"message": "user dropped"})
 }
 
 type grantRequest struct {
-	Host       string              `json:"host"`
+	Host       string               `json:"host"`
 	Privileges []users.PrivilegeSpec `json:"privileges"`
 }
 
-// Grant applies additional privileges to an existing user.
 func (h *UserHandler) Grant(w http.ResponseWriter, r *http.Request) {
-	client, clusterName, err := h.masterClient(r)
+	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusNotFound, err.Error())
+		respondError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	defer client.Close()
@@ -181,8 +181,7 @@ func (h *UserHandler) Grant(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	mgr := users.NewManager(client)
-	if err := mgr.GrantPrivileges(ctx, username, req.Host, req.Privileges); err != nil {
+	if err := users.NewManager(client).GrantPrivileges(ctx, username, req.Host, req.Privileges); err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Msg("grant failed")
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -190,11 +189,10 @@ func (h *UserHandler) Grant(w http.ResponseWriter, r *http.Request) {
 	respondOK(w, map[string]string{"message": "privileges granted"})
 }
 
-// Revoke removes privileges from an existing user.
 func (h *UserHandler) Revoke(w http.ResponseWriter, r *http.Request) {
-	client, clusterName, err := h.masterClient(r)
+	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusNotFound, err.Error())
+		respondError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	defer client.Close()
@@ -212,8 +210,7 @@ func (h *UserHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	mgr := users.NewManager(client)
-	if err := mgr.RevokePrivileges(ctx, username, req.Host, req.Privileges); err != nil {
+	if err := users.NewManager(client).RevokePrivileges(ctx, username, req.Host, req.Privileges); err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Msg("revoke failed")
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -221,33 +218,43 @@ func (h *UserHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	respondOK(w, map[string]string{"message": "privileges revoked"})
 }
 
-// masterClient finds the first reachable node for a cluster and returns a client.
-// In a real cluster the master can be detected dynamically; here we use the
-// lowest-reader-weight node (designated writer in ProxySQL) as the starting point.
-func (h *UserHandler) masterClient(r *http.Request) (*mysqlclient.NodeClient, string, error) {
+// mgmtClient opens a connection to the cluster writer node using management user credentials.
+func (h *UserHandler) mgmtClient(r *http.Request) (*mysqlclient.NodeClient, string, error) {
+	if h.mgmtUser == "" {
+		return nil, "", fmt.Errorf("management user not configured (set mysql.management_user in config.yaml)")
+	}
+	if len(h.mgmtPwd) == 0 {
+		return nil, "", fmt.Errorf("management password not set (export DBCTL_MANAGEMENT_PASSWORD)")
+	}
+
 	name := chi.URLParam(r, "cluster")
 	c, ok := h.clusters[name]
 	if !ok {
-		return nil, "", fmt.Errorf("cluster not found: %s", name)
+		return nil, name, fmt.Errorf("cluster not found: %s", name)
 	}
 
-	// Find designated writer node (lowest _proxysql_reader_weight).
-	var targetNode *inventory.Node
-	for _, n := range c.Nodes {
-		if targetNode == nil || n.ProxySQLReaderWeight < targetNode.ProxySQLReaderWeight {
-			targetNode = n
-		}
-	}
-	if targetNode == nil {
+	node := writerNodeFor(c)
+	if node == nil {
 		return nil, name, fmt.Errorf("no nodes in cluster %s", name)
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	client, err := h.factory.Connect(ctx, targetNode, c.ReplicationUser, c.ReplicationPasswordVault)
+	client, err := h.factory.Connect(ctx, node, h.mgmtUser, h.mgmtPwd)
 	if err != nil {
-		return nil, name, err
+		return nil, name, fmt.Errorf("connecting to %s as management user: %w", node.Hostname, err)
 	}
 	return client, name, nil
+}
+
+// writerNodeFor returns the designated writer node (lowest _proxysql_reader_weight).
+func writerNodeFor(c *inventory.Cluster) *inventory.Node {
+	var target *inventory.Node
+	for _, n := range c.Nodes {
+		if target == nil || n.ProxySQLReaderWeight < target.ProxySQLReaderWeight {
+			target = n
+		}
+	}
+	return target
 }

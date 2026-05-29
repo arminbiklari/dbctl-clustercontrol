@@ -111,10 +111,10 @@ func TestRewriteVaultTags(t *testing.T) {
 	}
 }
 
-func TestExtractVaultSecret(t *testing.T) {
+func TestIsVaultSecret(t *testing.T) {
 	tests := []struct {
-		name    string
-		input   interface{}
+		name      string
+		input     interface{}
 		wantVault bool
 	}{
 		{
@@ -141,9 +141,9 @@ func TestExtractVaultSecret(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, isVault := extractVaultSecret(tt.input)
-			if isVault != tt.wantVault {
-				t.Errorf("extractVaultSecret(%v) isVault=%v, want %v", tt.input, isVault, tt.wantVault)
+			got := isVaultSecret(tt.input)
+			if got != tt.wantVault {
+				t.Errorf("isVaultSecret(%v) = %v, want %v", tt.input, got, tt.wantVault)
 			}
 		})
 	}

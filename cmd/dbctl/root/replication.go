@@ -9,8 +9,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wallex/dbctl/internal/cluster"
-	"github.com/wallex/dbctl/internal/mysql/replication"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cluster"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/replication"
 )
 
 func replicationCmd() *cobra.Command {
@@ -202,7 +202,7 @@ func printReplicationStatus(result *cluster.InspectResult) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(w, "NODE\tROLE\tIO\tSQL\tLAG(s)\tGTID CATCHUP\tSOURCE HOST\tERRORS")
 	for _, ni := range result.Nodes {
-		if ni.ConnectErr != nil {
+		if ni.ConnectError != "" {
 			fmt.Fprintf(w, "%s\tUNREACHABLE\t-\t-\t-\t-\t-\t-\n", ni.Node.Hostname)
 			continue
 		}

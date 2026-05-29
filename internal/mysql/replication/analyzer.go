@@ -94,8 +94,14 @@ func RankCandidates(statuses []*NodeStatus, nodeIsBackup, nodeIsData map[string]
 			continue
 		}
 
-		if ns.IsMaster {
+		if ns.Role == "master" || ns.IsMaster {
 			c.disqualify("node is the current master")
+			candidates = append(candidates, c)
+			continue
+		}
+
+		if ns.Role == "unknown" {
+			c.disqualify("node role unknown (SHOW REPLICA STATUS query failed)")
 			candidates = append(candidates, c)
 			continue
 		}

@@ -130,18 +130,14 @@ func extractGroups(raw map[string]interface{}) map[string]*rawGroup {
 	return result
 }
 
-// extractVaultSecret detects whether a raw value is an Ansible Vault block
-// (starts with $ANSIBLE_VAULT;) and wraps it in a VaultSecret.
-func extractVaultSecret(v interface{}) (VaultSecret, bool) {
+// isVaultSecret returns true if the value looks like an Ansible Vault block.
+// We no longer decrypt these — they are silently ignored in Phase 1.
+func isVaultSecret(v interface{}) bool {
 	s, ok := v.(string)
 	if !ok {
-		return EmptyVaultSecret, false
+		return false
 	}
-	trimmed := strings.TrimSpace(s)
-	if strings.HasPrefix(trimmed, "$ANSIBLE_VAULT;") {
-		return VaultSecret{Raw: trimmed}, true
-	}
-	return EmptyVaultSecret, false
+	return strings.HasPrefix(strings.TrimSpace(s), "$ANSIBLE_VAULT;")
 }
 
 // getString safely extracts a string value from a raw var map.
@@ -218,29 +214,6 @@ func getInt(m rawVarMap, key string) int {
 	return 0
 }
 
-// getVault extracts a VaultSecret from a raw var map by key.
-func getVault(m rawVarMap, key string) VaultSecret {
-	if m == nil {
-		return EmptyVaultSecret
-	}
-	v, ok := m[key]
-	if !ok {
-		return EmptyVaultSecret
-	}
-	vs, isVault := extractVaultSecret(v)
-	if !isVault {
-		return EmptyVaultSecret
-	}
-	return vs
-}
-
-// getHostVaultSecret extracts a VaultSecret from a rawHostVars map by key.
-func getHostVaultSecret(m rawHostVars, key string) VaultSecret {
-	if m == nil {
-		return EmptyVaultSecret
-	}
-	return getVault(rawVarMap(m), key)
-}
 
 // getDatabases extracts the mysql_databases list from a var map.
 func getDatabases(m rawVarMap) []string {

@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wallex/dbctl/internal/cluster"
-	"github.com/wallex/dbctl/internal/inventory"
-	mysqlclient "github.com/wallex/dbctl/internal/mysql"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cluster"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 )
 
 func clusterCmd() *cobra.Command {
@@ -115,7 +115,7 @@ func clusterInspectCmd() *cobra.Command {
 
 func loadInventory() (inventory.ClusterMap, error) {
 	loader := inventory.NewLoader(
-		fmt.Sprintf("%s/%s", cfg.InventoryPath, cfg.Environment),
+		cfg.InventoryPath,
 		cfg.MySQL.ReplicationUser,
 		cfg.MySQL.Port,
 	)
@@ -143,8 +143,8 @@ func buildManager(clusterName string) (*cluster.Manager, error) {
 	opts.QueryTimeout = time.Duration(cfg.MySQL.QueryTimeout) * time.Second
 	opts.TLSEnabled = cfg.MySQL.TLSEnabled
 
-	factory := mysqlclient.NewNodeClientFactory(credProv, opts)
-	return cluster.NewManager(c, credProv, factory, log), nil
+	factory := mysqlclient.NewNodeClientFactory(opts)
+	return cluster.NewManager(c, factory, cfg.MySQL.ReplicationUser, replPwd, log), nil
 }
 
 func printClusterStatus(result *cluster.InspectResult) {
@@ -152,7 +152,7 @@ func printClusterStatus(result *cluster.InspectResult) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(w, "NODE\tHOST\tROLE\tIO\tSQL\tLAG(s)\tVERSION")
 	for _, ni := range result.Nodes {
-		if ni.ConnectErr != nil {
+		if ni.ConnectError != "" {
 			fmt.Fprintf(w, "%s\t%s\tUNREACHABLE\t-\t-\t-\t-\n",
 				ni.Node.Hostname, ni.Node.Host)
 			continue
@@ -183,15 +183,12 @@ func printClusterInspect(result *cluster.InspectResult) {
 	printClusterStatus(result)
 
 	for _, ni := range result.Nodes {
-		if ni.ConnectErr != nil || ni.Status == nil {
+		if ni.ConnectError != "" || ni.Status == nil {
 			continue
 		}
 		fmt.Printf("── %s (%s) ──\n", ni.Node.Hostname, ni.Node.Host)
-		fmt.Printf("   Role:         %v\n", map[bool]string{true: "MASTER", false: "replica"}[ni.Status.IsMaster])
+		fmt.Printf("   Role:         %s\n", ni.Status.Role)
 		fmt.Printf("   Version:      %s\n", ni.Status.ServerVersion)
-		fmt.Printf("   GTID mode:    %s\n", ni.Status.GTIDMode)
-		fmt.Printf("   Read-only:    %v\n", ni.Status.ReadOnly)
-		fmt.Printf("   Super RO:     %v\n", ni.Status.SuperReadOnly)
 		if ni.Status.ReplicaStatus != nil {
 			rs := ni.Status.ReplicaStatus
 			fmt.Printf("   Source:       %s:%d\n", rs.SourceHost, rs.SourcePort)

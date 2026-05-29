@@ -7,64 +7,67 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
-	"github.com/wallex/dbctl/config"
-	"github.com/wallex/dbctl/internal/credentials"
-	"github.com/wallex/dbctl/internal/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/config"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 )
 
 var (
 	cfgFile string
 	cfg     *config.Config
 	log     *logger.Logger
-	credProv credentials.Provider
+	replPwd []byte // replication user password, zeroed by cleanup()
+	mgmtPwd []byte // management user password, zeroed by cleanup()
 )
 
-// rootCmd is the base command for the dbctl CLI.
 var rootCmd = &cobra.Command{
 	Use:   "dbctl",
-	Short: "MySQL cluster administration automation tool",
+	Short: "MySQL cluster administration CLI",
 	Long: `dbctl manages MySQL replication clusters sourced from Ansible inventory.
 
-It provides CLI operations for replication management, failover,
-DR setup, and cluster inspection — with a security-first design
-(no plaintext passwords in logs, config files, or memory).
+Credentials (never stored in config files):
+  DBCTL_REPLICATION_PASSWORD   replication user password
+  DBCTL_MANAGEMENT_PASSWORD    management (admin) user password
 
-Phase 1: Replication management (change-master, status, analyze).
-Future phases: backup management, user management, schema operations, UI.`,
+Configuration:
+  Set inventory_path in config.yaml or via DBCTL_INVENTORY_PATH env var.
+
+Examples:
+  dbctl cluster list
+  dbctl replication status wallex_staging_db
+  dbctl replication change-master wallex_staging_db --dry-run
+  dbctl user list wallex_staging_db`,
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		return initGlobals()
+		return initGlobals(cmd.Use)
 	},
 }
 
-// Execute runs the root command — called by main().
 func Execute() error {
 	return rootCmd.Execute()
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file path (default: ./config.yaml, ~/.dbctl/config.yaml, /etc/dbctl/config.yaml)")
-	rootCmd.PersistentFlags().String("inventory", "", "Ansible inventory root path (overrides config inventory_path)")
-	rootCmd.PersistentFlags().String("env", "", "inventory environment: prod, stage, sotoon (overrides config environment)")
-	rootCmd.PersistentFlags().String("log-level", "", "log level: debug, info, warn, error (overrides config log.level)")
-	rootCmd.PersistentFlags().String("log-format", "", "log format: console, json (overrides config log.format)")
+	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "",
+		"config file (default: ./config.yaml, ~/.dbctl/config.yaml, /etc/dbctl/config.yaml)")
+	rootCmd.PersistentFlags().String("inventory", "",
+		"Ansible inventory path — complete path to environment dir")
+	rootCmd.PersistentFlags().String("log-level", "", "log level: debug, info, warn, error")
+	rootCmd.PersistentFlags().String("log-format", "", "log format: console, json")
 
-	// Bind CLI flags to viper so config.Load() picks them up
-	viper.BindPFlag("inventory_path", rootCmd.PersistentFlags().Lookup("inventory"))    //nolint:errcheck
-	viper.BindPFlag("environment", rootCmd.PersistentFlags().Lookup("env"))              //nolint:errcheck
-	viper.BindPFlag("log.level", rootCmd.PersistentFlags().Lookup("log-level"))          //nolint:errcheck
-	viper.BindPFlag("log.format", rootCmd.PersistentFlags().Lookup("log-format"))        //nolint:errcheck
+	viper.BindPFlag("inventory_path", rootCmd.PersistentFlags().Lookup("inventory")) //nolint:errcheck
+	viper.BindPFlag("log.level", rootCmd.PersistentFlags().Lookup("log-level"))      //nolint:errcheck
+	viper.BindPFlag("log.format", rootCmd.PersistentFlags().Lookup("log-format"))    //nolint:errcheck
 
-	// Register subcommand groups
 	rootCmd.AddCommand(clusterCmd())
 	rootCmd.AddCommand(replicationCmd())
 	rootCmd.AddCommand(userCmd())
 }
 
-// initGlobals loads config, initialises logger and credential provider.
-// Called once before any subcommand runs via PersistentPreRunE.
-func initGlobals() error {
+// initGlobals loads config, logger, and passwords.
+// cmdUse is passed so we can skip password loading for commands that don't need them
+// (e.g., cluster list doesn't need MySQL connection).
+func initGlobals(cmdUse string) error {
 	var err error
 
 	cfg, err = config.Load(cfgFile)
@@ -79,18 +82,29 @@ func initGlobals() error {
 		return err
 	}
 
-	credProv, err = credentials.New(&cfg.Credentials)
+	// Load replication password (needed for most commands)
+	replPwd, err = cfg.MySQL.LoadReplicationPassword()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error initialising credentials: %v\n", err)
-		return err
+		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		// Don't fail — cluster list and topology commands work without it
+	}
+
+	// Load management password (only needed for user management commands)
+	if cfg.MySQL.ManagementUser != "" {
+		if pw, loadErr := cfg.MySQL.LoadManagementPassword(); loadErr == nil {
+			mgmtPwd = pw
+		}
 	}
 
 	return nil
 }
 
-// cleanup releases global resources — call at the end of each command.
+// cleanup zeroes credentials and releases resources.
 func cleanup() {
-	if credProv != nil {
-		credProv.Close() //nolint:errcheck
+	for i := range replPwd {
+		replPwd[i] = 0
+	}
+	for i := range mgmtPwd {
+		mgmtPwd[i] = 0
 	}
 }

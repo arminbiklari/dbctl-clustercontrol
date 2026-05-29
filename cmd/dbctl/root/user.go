@@ -10,9 +10,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wallex/dbctl/internal/inventory"
-	mysqlclient "github.com/wallex/dbctl/internal/mysql"
-	"github.com/wallex/dbctl/internal/mysql/users"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/users"
 )
 
 func userCmd() *cobra.Command {
@@ -36,7 +36,7 @@ func userListCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer cleanup()
-			client, err := clusterMasterClient(args[0])
+			client, err := clusterMgmtClient(args[0])
 			if err != nil {
 				return err
 			}
@@ -72,7 +72,7 @@ func userGrantsCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer cleanup()
-			client, err := clusterMasterClient(args[0])
+			client, err := clusterMgmtClient(args[0])
 			if err != nil {
 				return err
 			}
@@ -121,7 +121,7 @@ Examples:
 				return fmt.Errorf("password cannot be empty")
 			}
 
-			client, err := clusterMasterClient(args[0])
+			client, err := clusterMgmtClient(args[0])
 			if err != nil {
 				return err
 			}
@@ -178,7 +178,7 @@ func userDropCmd() *cobra.Command {
 				return nil
 			}
 
-			client, err := clusterMasterClient(args[0])
+			client, err := clusterMgmtClient(args[0])
 			if err != nil {
 				return err
 			}
@@ -201,9 +201,15 @@ func userDropCmd() *cobra.Command {
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
-// clusterMasterClient returns a MySQL client connected to the designated writer
-// node of the given cluster (lowest _proxysql_reader_weight).
-func clusterMasterClient(clusterName string) (*mysqlclient.NodeClient, error) {
+// clusterMgmtClient connects to the designated writer of a cluster using the management user.
+func clusterMgmtClient(clusterName string) (*mysqlclient.NodeClient, error) {
+	if cfg.MySQL.ManagementUser == "" {
+		return nil, fmt.Errorf("mysql.management_user is not set in config — required for user management commands")
+	}
+	if len(mgmtPwd) == 0 {
+		return nil, fmt.Errorf("management password not set — export DBCTL_MANAGEMENT_PASSWORD")
+	}
+
 	clusters, err := loadInventory()
 	if err != nil {
 		return nil, err
@@ -213,7 +219,6 @@ func clusterMasterClient(clusterName string) (*mysqlclient.NodeClient, error) {
 		return nil, fmt.Errorf("cluster %q not found", clusterName)
 	}
 
-	// Find designated writer node (lowest _proxysql_reader_weight)
 	var target *inventory.Node
 	for _, n := range c.Nodes {
 		if target == nil || n.ProxySQLReaderWeight < target.ProxySQLReaderWeight {
@@ -228,9 +233,9 @@ func clusterMasterClient(clusterName string) (*mysqlclient.NodeClient, error) {
 	opts.ConnectTimeout = time.Duration(cfg.MySQL.ConnectTimeout) * time.Second
 	opts.QueryTimeout = time.Duration(cfg.MySQL.QueryTimeout) * time.Second
 
-	factory := mysqlclient.NewNodeClientFactory(credProv, opts)
+	factory := mysqlclient.NewNodeClientFactory(opts)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	return factory.Connect(ctx, target, c.ReplicationUser, c.ReplicationPasswordVault)
+	return factory.Connect(ctx, target, cfg.MySQL.ManagementUser, mgmtPwd)
 }

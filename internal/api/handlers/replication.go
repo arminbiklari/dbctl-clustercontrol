@@ -8,35 +8,43 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/wallex/dbctl/internal/cluster"
-	"github.com/wallex/dbctl/internal/credentials"
-	"github.com/wallex/dbctl/internal/inventory"
-	"github.com/wallex/dbctl/internal/jobs"
-	"github.com/wallex/dbctl/internal/logger"
-	mysqlclient "github.com/wallex/dbctl/internal/mysql"
-	"github.com/wallex/dbctl/internal/mysql/replication"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cluster"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/replication"
 )
 
 // ReplicationHandler handles /api/v1/clusters/{cluster}/replication/* endpoints.
 type ReplicationHandler struct {
 	clusters inventory.ClusterMap
-	creds    credentials.Provider
 	factory  *mysqlclient.NodeClientFactory
+	replUser string
+	replPwd  []byte
 	jobs     *jobs.Manager
 	log      *logger.Logger
 }
 
 func NewReplicationHandler(
 	clusters inventory.ClusterMap,
-	creds credentials.Provider,
 	factory *mysqlclient.NodeClientFactory,
+	replUser string,
+	replPwd []byte,
 	jobMgr *jobs.Manager,
 	log *logger.Logger,
 ) *ReplicationHandler {
-	return &ReplicationHandler{clusters: clusters, creds: creds, factory: factory, jobs: jobMgr, log: log}
+	return &ReplicationHandler{
+		clusters: clusters,
+		factory:  factory,
+		replUser: replUser,
+		replPwd:  replPwd,
+		jobs:     jobMgr,
+		log:      log,
+	}
 }
 
-// Status returns replication status for all nodes.
+// Status returns live replication status for all nodes.
 func (h *ReplicationHandler) Status(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "cluster")
 	c, ok := h.clusters[name]
@@ -47,7 +55,7 @@ func (h *ReplicationHandler) Status(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	mgr := cluster.NewManager(c, h.creds, h.factory, h.log)
+	mgr := cluster.NewManager(c, h.factory, h.replUser, h.replPwd, h.log)
 	result, err := mgr.Inspect(ctx)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -67,7 +75,7 @@ func (h *ReplicationHandler) Candidates(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	mgr := cluster.NewManager(c, h.creds, h.factory, h.log)
+	mgr := cluster.NewManager(c, h.factory, h.replUser, h.replPwd, h.log)
 	inspection, err := mgr.Inspect(ctx)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -98,12 +106,12 @@ type changeMasterRequest struct {
 	WaitTimeout     int    `json:"wait_timeout"`
 }
 
-// ChangeMaster executes a change-master operation asynchronously and returns a job ID.
+// ChangeMaster executes a change-master operation asynchronously.
 func (h *ReplicationHandler) ChangeMaster(w http.ResponseWriter, r *http.Request) {
 	h.changeMasterInternal(w, r, false)
 }
 
-// ChangeMasterDryRun runs the change-master workflow in dry-run mode.
+// ChangeMasterDryRun runs the workflow in dry-run mode.
 func (h *ReplicationHandler) ChangeMasterDryRun(w http.ResponseWriter, r *http.Request) {
 	h.changeMasterInternal(w, r, true)
 }
@@ -117,9 +125,11 @@ func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http
 	}
 
 	var req changeMasterRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && r.ContentLength > 0 {
-		respondError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
-		return
+	if r.ContentLength > 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			respondError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+			return
+		}
 	}
 	if req.WaitTimeout == 0 {
 		req.WaitTimeout = 30
@@ -127,13 +137,12 @@ func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http
 
 	job := h.jobs.Create("change_master", name)
 
-	// Run asynchronously so the HTTP response returns immediately with the job ID.
 	go func() {
 		h.jobs.Start(job.ID)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		mgr := cluster.NewManager(c, h.creds, h.factory, h.log)
+		mgr := cluster.NewManager(c, h.factory, h.replUser, h.replPwd, h.log)
 		opts := cluster.ChangeMasterOptions{
 			PreferredMaster:           req.NewMaster,
 			DryRun:                    dryRun,
@@ -144,7 +153,6 @@ func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http
 		}
 		result, err := mgr.ChangeMaster(ctx, opts)
 
-		// Propagate job steps
 		if result != nil {
 			for _, s := range result.Steps {
 				status := "ok"

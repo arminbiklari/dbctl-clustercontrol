@@ -1,77 +1,60 @@
 package inventory
 
 // ClusterMap is the top-level structure returned by the loader.
-// Key is the cluster group name (e.g., "wallex_db", "blockchain_db").
+// Key is the Ansible group name (e.g., "wallex_db", "blockchain_db").
 type ClusterMap map[string]*Cluster
 
-// Cluster represents a single MySQL replication cluster as discovered from the Ansible inventory.
+// Cluster represents a MySQL replication cluster as discovered from the Ansible inventory.
+// It contains only topology and structural information — no credentials.
+// Credentials (passwords) are resolved at runtime from environment variables.
 type Cluster struct {
 	// Name is the Ansible group name (e.g., "wallex_db").
-	Name string
+	Name string `json:"name"`
 
-	// InstanceName is the logical database name (mysql_instance_name var).
-	InstanceName string
+	// InstanceName is the logical database instance name (mysql_instance_name var).
+	InstanceName string `json:"instance_name"`
 
 	// Nodes is the ordered list of cluster members.
-	Nodes []*Node
+	Nodes []*Node `json:"nodes"`
 
-	// ReplicationUser is the MySQL username for replication (default: "replicator").
-	ReplicationUser string
+	// ReplicationUser is the MySQL username for replication (from config, not inventory).
+	// Default: "infra-replication-user" (matches mysql_replication_user_username role default).
+	ReplicationUser string `json:"replication_user"`
 
-	// ReplicationPasswordVault holds the vault-encrypted replication password.
-	// It is decrypted on demand by the CredentialProvider.
-	ReplicationPasswordVault VaultSecret
-
-	// MySQLPort overrides the default MySQL port for this cluster (0 = use global default).
-	MySQLPort int
+	// MySQLPort is the default MySQL TCP port for this cluster (0 = use global default).
+	MySQLPort int `json:"mysql_port,omitempty"`
 
 	// Databases is the list of database names declared in this cluster.
-	Databases []string
+	Databases []string `json:"databases,omitempty"`
 }
 
 // Node represents a single MySQL host within a cluster.
 type Node struct {
-	// Hostname is the Ansible inventory hostname (e.g., "vm-at1-mariadb9111").
-	Hostname string
+	// Hostname is the Ansible inventory hostname (e.g., "vm-at1-mariadb85021").
+	Hostname string `json:"Hostname"`
 
 	// Host is the resolved IP address (ansible_host).
-	Host string
+	Host string `json:"Host"`
 
-	// Port is the MySQL TCP port (from cluster or global config).
-	Port int
+	// Port is the MySQL TCP port.
+	Port int `json:"Port"`
 
-	// SSHPort is the SSH port for this host (ansible_port from all.yaml, usually 65422).
-	SSHPort int
+	// SSHPort is the SSH port (ansible_port from all.yaml, typically 65422).
+	SSHPort int `json:"SSHPort"`
 
-	// ClusterName is the value of mysql_cluster_name host var.
-	ClusterName string
+	// ClusterName is the mysql_cluster_name host var value.
+	ClusterName string `json:"ClusterName"`
 
-	// ProxySQLReaderWeight is the _proxysql_reader_weight host var.
+	// ProxySQLReaderWeight is _proxysql_reader_weight.
 	// Lower = preferred writer; first sorted node with weight 10 is the designated writer.
-	ProxySQLReaderWeight int
+	ProxySQLReaderWeight int `json:"ProxySQLReaderWeight"`
 
 	// IsBackupNode reflects _is_backup_node: exclude from master candidacy by default.
-	IsBackupNode bool
+	IsBackupNode bool `json:"IsBackupNode"`
 
 	// IsDataNode reflects _is_data_node: excluded from ProxySQL readers.
-	IsDataNode bool
+	IsDataNode bool `json:"IsDataNode"`
 }
-
-// VaultSecret represents an Ansible Vault-encrypted value captured from a YAML !vault tag.
-// The raw ciphertext is stored and decrypted lazily by the CredentialProvider.
-type VaultSecret struct {
-	// Raw is the full vault block including the header line, exactly as it appears in YAML.
-	// Example: "$ANSIBLE_VAULT;1.1;AES256;DBA\n3764..."
-	Raw string
-
-	// IsEmpty returns true if no vault data was found (field was absent or nil in YAML).
-	empty bool
-}
-
-// IsEmpty returns true when the secret was not present in the inventory.
-func (v VaultSecret) IsEmpty() bool { return v.empty }
-
-var EmptyVaultSecret = VaultSecret{empty: true}
 
 // NodeRole describes the inferred role of a node in the replication topology.
 type NodeRole string

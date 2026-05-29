@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wallex/dbctl/internal/credentials"
-	"github.com/wallex/dbctl/internal/inventory"
-	mysqlclient "github.com/wallex/dbctl/internal/mysql"
-	"github.com/wallex/dbctl/internal/mysql/queries"
-	"github.com/wallex/dbctl/internal/mysql/replication"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/replication"
 )
 
 // ChangeMasterOptions controls the behaviour of the change-master workflow.
@@ -215,22 +213,18 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 	addStep(7, "wait_relay_log_flush", newMasterNode.Hostname, true, nil, "relay log applied, read-write enabled")
 
 	// ── Step 8: Point all other replicas to new master ─────────────────────
-	// Decrypt replication password once for all replicas
-	replPwd, err := m.credProv.DecryptVaultSecret(ctx, m.cluster.ReplicationPasswordVault)
-	if err != nil {
-		return result, fmt.Errorf("step 8 decrypt replication password: %w", err)
-	}
-	defer credentials.ZeroBytes(replPwd)
+	// Use the replication password already held by the Manager (from env var at startup).
+	replPwd := m.replPwd
 
 	for _, ni := range inspection.Nodes {
 		if ni.Node.Hostname == newMasterNode.Hostname {
 			continue // skip the new master itself
 		}
-		if ni.ConnectErr != nil {
+		if ni.ConnectError != "" {
 			result.ReplicasFailed = append(result.ReplicasFailed, ni.Node.Hostname)
 			opLog.Warn().
 				Str("node", ni.Node.Hostname).
-				Err(ni.ConnectErr).
+				Str("error", ni.ConnectError).
 				Msg("skipping unreachable node during replica reconfiguration")
 			continue
 		}
@@ -297,7 +291,7 @@ func (m *Manager) reconfigureReplica(
 	changeParams := queries.ChangeReplicationSourceParams{
 		SourceHost:     masterNode.Host,
 		SourcePort:     masterNode.Port,
-		SourceUser:     m.cluster.ReplicationUser,
+		SourceUser:     m.replUser,
 		SourcePassword: replPwd,
 		AutoPosition:   true,
 	}
@@ -321,7 +315,7 @@ func (m *Manager) reconfigureReplica(
 		m.log.WithNode(replicaNode.Hostname).Info().
 			Str("new_master_host", masterNode.Host).
 			Int("new_master_port", masterNode.Port).
-			Str("user", m.cluster.ReplicationUser).
+			Str("user", m.replUser).
 			Msg("DRY RUN: would execute CHANGE REPLICATION SOURCE TO")
 	}
 
@@ -397,10 +391,7 @@ func (m *Manager) execOnNode(ctx context.Context, node *inventory.Node, sql stri
 	return err
 }
 
-// connectNode opens a connection to a node using the cluster's replication credentials.
-func (m *Manager) connectNode(ctx context.Context, node *inventory.Node) (*mysqlclient.NodeClient, error) {
-	return m.factory.Connect(ctx, node, m.cluster.ReplicationUser, m.cluster.ReplicationPasswordVault)
-}
+// connectNode opens a connection to a node using the replication user credentials.
 
 // scanRowsToStatus is a thin wrapper used internally to avoid the full FetchNodeStatus overhead.
 func scanRowsToStatus(rows interface{ Columns() ([]string, error); Scan(...interface{}) error }) (*replication.Status, error) {

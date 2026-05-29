@@ -9,126 +9,124 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 
-	"github.com/wallex/dbctl/config"
-	"github.com/wallex/dbctl/internal/api"
-	"github.com/wallex/dbctl/internal/credentials"
-	"github.com/wallex/dbctl/internal/inventory"
-	"github.com/wallex/dbctl/internal/jobs"
-	"github.com/wallex/dbctl/internal/logger"
-	mysqlclient "github.com/wallex/dbctl/internal/mysql"
+	"gitlab.ecoex.ir/a.biklari/dbctl/config"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 )
 
-var (
-	cfgFile    string
-	listenAddr string
-	apiKey     string
-)
+var cfgFile string
 
 var rootCmd = &cobra.Command{
 	Use:   "dbctld",
-	Short: "dbctl daemon — REST API server and web control panel",
-	Long: `dbctld serves the dbctl REST API and the web-based control panel.
+	Short: "MySQL cluster management daemon — REST API + web control panel",
+	Long: `dbctld loads your Ansible inventory and serves a REST API + web UI.
 
-It loads the Ansible inventory at startup and exposes all cluster management
-operations over HTTP. The embedded web UI is served at /.
+All configuration is in config.yaml. Credentials come from environment variables:
+  DBCTL_REPLICATION_PASSWORD   MySQL replication user password
+  DBCTL_MANAGEMENT_PASSWORD    MySQL management (admin) user password
 
-Usage:
-  dbctld --inventory /path/to/inventory --listen :8080
-
-Environment variables:
-  ANSIBLE_VAULT_PASSWORD   Vault password for decrypting inventory secrets
-  DBCTL_API_KEY            Optional API key for request authentication
-  DBCTL_INVENTORY_PATH     Ansible inventory root path`,
+Quick start:
+  cp config/config.example.yaml config.yaml
+  # Edit config.yaml: set inventory_path, mysql.replication_user, mysql.management_user
+  export DBCTL_REPLICATION_PASSWORD="replication-user-password"
+  export DBCTL_MANAGEMENT_PASSWORD="admin-user-password"
+  dbctld --config config.yaml`,
 	RunE: run,
 }
 
 func init() {
-	rootCmd.Flags().StringVar(&cfgFile, "config", "", "config file path")
-	rootCmd.Flags().StringVar(&listenAddr, "listen", ":8080", "HTTP listen address (e.g. :8080 or 0.0.0.0:9000)")
-	rootCmd.Flags().String("inventory", "", "Ansible inventory root path")
-	rootCmd.Flags().String("env", "prod", "inventory environment: prod, stage, sotoon")
-	rootCmd.Flags().String("log-level", "info", "log level: debug, info, warn, error")
-	rootCmd.Flags().String("log-format", "console", "log format: console, json")
-
-	viper.BindPFlag("inventory_path", rootCmd.Flags().Lookup("inventory")) //nolint:errcheck
-	viper.BindPFlag("environment", rootCmd.Flags().Lookup("env"))           //nolint:errcheck
-	viper.BindPFlag("log.level", rootCmd.Flags().Lookup("log-level"))       //nolint:errcheck
-	viper.BindPFlag("log.format", rootCmd.Flags().Lookup("log-format"))     //nolint:errcheck
+	rootCmd.Flags().StringVar(&cfgFile, "config", "",
+		"config.yaml path (default: ./config.yaml, ~/.dbctl/config.yaml, /etc/dbctl/config.yaml)")
 }
 
 func run(cmd *cobra.Command, args []string) error {
-	// Load config
 	cfg, err := config.Load(cfgFile)
 	if err != nil {
-		return fmt.Errorf("loading config: %w", err)
+		return fmt.Errorf("config: %w", err)
 	}
 
-	// Logger
 	log, err := logger.New(cfg.Log.Level, cfg.Log.Format, cfg.Log.File)
 	if err != nil {
-		return fmt.Errorf("initialising logger: %w", err)
+		return fmt.Errorf("logger: %w", err)
 	}
 
-	// Credentials
-	credProv, err := credentials.New(&cfg.Credentials)
+	log.Info().
+		Str("inventory", cfg.InventoryPath).
+		Str("listen", cfg.Server.Listen).
+		Msg("dbctld starting")
+
+	// Load replication user password from env var
+	replPwd, err := cfg.MySQL.LoadReplicationPassword()
 	if err != nil {
-		return fmt.Errorf("initialising credentials: %w", err)
+		return fmt.Errorf("replication password: %w", err)
 	}
-	defer credProv.Close()
+	defer zeroBytes(replPwd)
 
-	// Load inventory
-	inventoryRoot := fmt.Sprintf("%s/%s", cfg.InventoryPath, cfg.Environment)
-	log.Info().Str("path", inventoryRoot).Msg("loading Ansible inventory")
+	// Load management user password from env var (optional — disables user management if absent)
+	var mgmtPwd []byte
+	if cfg.MySQL.ManagementUser != "" {
+		if pw, err := cfg.MySQL.LoadManagementPassword(); err != nil {
+			log.Warn().Err(err).Msg("management password not set — user management endpoints will return 503")
+		} else {
+			mgmtPwd = pw
+			defer zeroBytes(mgmtPwd)
+		}
+	}
 
-	loader := inventory.NewLoader(inventoryRoot, cfg.MySQL.ReplicationUser, cfg.MySQL.Port)
+	// Load Ansible inventory (topology only — no credential parsing)
+	log.Info().Str("path", cfg.InventoryPath).Msg("loading inventory")
+	loader := inventory.NewLoader(cfg.InventoryPath, cfg.MySQL.ReplicationUser, cfg.MySQL.Port)
 	clusters, err := loader.Load()
 	if err != nil {
-		return fmt.Errorf("loading inventory: %w", err)
+		return fmt.Errorf("inventory: %w", err)
 	}
 	log.Info().Int("clusters", len(clusters)).Msg("inventory loaded")
 
-	// MySQL client factory
+	// MySQL client factory (stateless — no stored passwords)
 	clientOpts := mysqlclient.DefaultClientOptions()
 	clientOpts.ConnectTimeout = time.Duration(cfg.MySQL.ConnectTimeout) * time.Second
 	clientOpts.QueryTimeout = time.Duration(cfg.MySQL.QueryTimeout) * time.Second
 	clientOpts.TLSEnabled = cfg.MySQL.TLSEnabled
-	factory := mysqlclient.NewNodeClientFactory(credProv, clientOpts)
-
-	// Job manager
-	jobMgr := jobs.NewManager()
-
-	// API key from env or flag
-	effectiveAPIKey := os.Getenv("DBCTL_API_KEY")
-	if apiKey != "" {
-		effectiveAPIKey = apiKey
-	}
+	factory := mysqlclient.NewNodeClientFactory(clientOpts)
 
 	// HTTP server
-	serverCfg := api.DefaultServerConfig()
-	serverCfg.ListenAddr = listenAddr
-	serverCfg.APIKey = effectiveAPIKey
+	srvCfg := api.DefaultServerConfig()
+	srvCfg.ListenAddr = cfg.Server.Listen
+	srvCfg.APIKey = cfg.Server.APIKey
 
 	deps := &api.Dependencies{
-		Clusters: clusters,
-		CredProv: credProv,
-		Factory:  factory,
-		Jobs:     jobMgr,
-		Log:      log,
+		Clusters:        clusters,
+		Factory:         factory,
+		Jobs:            jobs.NewManager(),
+		Log:             log,
+		ReplicationUser: cfg.MySQL.ReplicationUser,
+		ReplicationPwd:  replPwd,
+		ManagementUser:  cfg.MySQL.ManagementUser,
+		ManagementPwd:   mgmtPwd,
 	}
-	srv := api.New(serverCfg, deps)
 
-	// Graceful shutdown on SIGINT/SIGTERM
+	srv := api.New(srvCfg, deps)
+
+	log.Info().
+		Str("ui", "http://"+cfg.Server.Listen).
+		Str("api", "http://"+cfg.Server.Listen+"/api/v1").
+		Bool("auth", cfg.Server.APIKey != "").
+		Msg("dbctld ready")
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	log.Info().
-		Str("addr", listenAddr).
-		Str("ui", "http://"+listenAddr).
-		Msg("dbctld ready")
-
 	return srv.Start(ctx)
+}
+
+func zeroBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
 }
 
 func main() {

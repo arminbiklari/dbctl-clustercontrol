@@ -1,4 +1,4 @@
-module github.com/wallex/dbctl
+module gitlab.ecoex.ir/a.biklari/dbctl
 
 go 1.26.3
 

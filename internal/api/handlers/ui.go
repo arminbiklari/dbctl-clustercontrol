@@ -3,7 +3,7 @@ package handlers
 import (
 	"net/http"
 
-	"github.com/wallex/dbctl/web"
+	"gitlab.ecoex.ir/a.biklari/dbctl/web"
 )
 
 // UIHandler serves the embedded web control panel for all non-API routes.
