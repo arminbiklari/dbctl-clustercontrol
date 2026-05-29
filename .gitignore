@@ -3,6 +3,11 @@
 /dbctld
 dist/
 
+#Claude files
+./claude/*
+TEST_STATUS.md
+TESTING_GUIDE.md
+
 # Config with real paths (may contain sensitive inventory paths)
 config.yaml
 config.local.yaml
