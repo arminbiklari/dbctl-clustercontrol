@@ -1,0 +1,132 @@
+version: '3.8'
+
+services:
+  # Nginx Reverse Proxy & Web Server
+  nginx:
+    image: registry.ecoex.ir/docker-hub-proxy/nginx:latest
+    container_name: dbctl-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./docker/nginx/ssl:/etc/nginx/ssl:ro
+      - nginx-logs:/var/log/nginx
+    depends_on:
+      - dbctld
+    networks:
+      - dbctl-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # dbctld API Server
+  dbctld:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dbctl-api
+    expose:
+      - "8081"
+    environment:
+      # Database credentials from env file or secrets
+      DBCTL_REPLICATION_PASSWORD: ${DBCTL_REPLICATION_PASSWORD:-repl_password}
+      DBCTL_MANAGEMENT_PASSWORD: ${DBCTL_MANAGEMENT_PASSWORD:-mgmt_password}
+      # Security
+      HMAC_SECRET: ${HMAC_SECRET:-your-hmac-secret-change-in-production}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      # Logging
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      # Config
+      CONFIG_PATH: /etc/dbctl/config.yaml
+    volumes:
+      - ./config/config.yaml:/etc/dbctl/config.yaml:ro
+      - ./config/inventory.yaml:/etc/dbctl/inventory.yaml:ro
+      - dbctl-logs:/var/log/dbctl
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - dbctl-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8081/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    # Uncomment to limit resources
+    # deploy:
+    #   resources:
+    #     limits:
+    #       cpus: '1'
+    #       memory: 512M
+    #     reservations:
+    #       cpus: '0.5'
+    #       memory: 256M
+
+  # MySQL Test Instance (Optional)
+  mysql:
+    image: mysql:8.0
+    container_name: dbctl-mysql
+    expose:
+      - "3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_password}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-testdb}
+      MYSQL_USER: ${MYSQL_USER:-replication}
+      MYSQL_PASSWORD: ${DBCTL_REPLICATION_PASSWORD:-repl_password}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - dbctl-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    # Uncomment for production with persistent storage
+    # ports:
+    #   - "3306:3306"
+
+  # PostgreSQL (Optional - for future analytics)
+  # postgres:
+  #   image: postgres:15-alpine
+  #   container_name: dbctl-postgres
+  #   environment:
+  #     POSTGRES_USER: ${POSTGRES_USER:-dbctl}
+  #     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+  #     POSTGRES_DB: ${POSTGRES_DB:-dbctl_audit}
+  #   volumes:
+  #     - postgres-data:/var/lib/postgresql/data
+  #   networks:
+  #     - dbctl-network
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dbctl}"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+  #   restart: unless-stopped
+
+networks:
+  dbctl-network:
+    driver: bridge
+
+volumes:
+  mysql-data:
+    driver: local
+  postgres-data:
+    driver: local
+  nginx-logs:
+    driver: local
+  dbctl-logs:
+    driver: local

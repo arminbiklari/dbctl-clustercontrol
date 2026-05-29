@@ -12,10 +12,12 @@ import (
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
 )
 
 var cfgFile string
@@ -103,6 +105,8 @@ func run(cmd *cobra.Command, args []string) error {
 		Factory:         factory,
 		Jobs:            jobs.NewManager(),
 		Log:             log,
+		AuditLog:        audit.NewLogger(10000),
+		Executor:        query.NewExecutor(),
 		ReplicationUser: cfg.MySQL.ReplicationUser,
 		ReplicationPwd:  replPwd,
 		ManagementUser:  cfg.MySQL.ManagementUser,
