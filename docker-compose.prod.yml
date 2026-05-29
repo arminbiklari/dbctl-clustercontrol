@@ -1,0 +1,251 @@
+version: '3.8'
+
+# Production Docker Compose Configuration
+# Usage: docker-compose -f docker-compose.prod.yml up -d
+#
+# Features:
+# - TLS/SSL with Let's Encrypt
+# - Resource limits
+# - Log rotation
+# - Health checks
+# - Restart policies
+# - Non-root user execution
+# - Volume persistence
+
+services:
+  # Nginx with Certbot for Let's Encrypt
+  nginx:
+    image: nginx:alpine
+    container_name: dbctl-nginx-prod
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./docker/nginx/ssl:/etc/nginx/ssl:ro
+      - nginx-logs:/var/log/nginx
+      - letsencrypt:/etc/letsencrypt
+      - certbot-var-lib:/var/lib/letsencrypt
+    environment:
+      NGINX_HOST: ${NGINX_HOST:-localhost}
+      NGINX_PORT: ${NGINX_PORT:-80}
+    depends_on:
+      - dbctld
+    networks:
+      - dbctl-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+        reservations:
+          cpus: '0.5'
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Certbot for Let's Encrypt certificates
+  certbot:
+    image: certbot/certbot
+    container_name: dbctl-certbot
+    volumes:
+      - letsencrypt:/etc/letsencrypt
+      - certbot-var-lib:/var/lib/letsencrypt
+      - ./docker/certbot/entrypoint.sh:/entrypoint.sh:ro
+    environment:
+      CERTBOT_EMAIL: ${CERTBOT_EMAIL:-admin@example.com}
+      CERTBOT_DOMAIN: ${CERTBOT_DOMAIN:-example.com}
+      CERTBOT_RENEW_HOOK: "nginx -s reload"
+    depends_on:
+      - nginx
+    networks:
+      - dbctl-network
+    entrypoint: /bin/sh -c "trap exit TERM; while :; do certbot renew --quiet; sleep 12h & wait $${!}; done"
+    restart: unless-stopped
+    # Initial certificate request (uncomment for first run)
+    # command: certonly --webroot --webroot-path=/var/www/certbot -d ${CERTBOT_DOMAIN} -m ${CERTBOT_EMAIL} --agree-tos --non-interactive
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+  # dbctld API Server
+  dbctld:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dbctl-api-prod
+    expose:
+      - "8081"
+    environment:
+      # Database credentials
+      DBCTL_REPLICATION_PASSWORD: ${DBCTL_REPLICATION_PASSWORD}
+      DBCTL_MANAGEMENT_PASSWORD: ${DBCTL_MANAGEMENT_PASSWORD}
+      # Security
+      HMAC_SECRET: ${HMAC_SECRET}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      # Logging
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      # Config
+      CONFIG_PATH: /etc/dbctl/config.yaml
+    volumes:
+      - ./config/config.yaml:/etc/dbctl/config.yaml:ro
+      - ./config/inventory.yaml:/etc/dbctl/inventory.yaml:ro
+      - dbctl-logs:/var/log/dbctl
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - dbctl-network
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8081/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    restart: always
+    deploy:
+      replicas: 1  # Scale up for high availability
+      resources:
+        limits:
+          cpus: '2'
+          memory: 1G
+        reservations:
+          cpus: '1'
+          memory: 512M
+      update_config:
+        parallelism: 1
+        delay: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+        labels: "service=dbctld"
+
+  # MySQL Server (Production)
+  mysql:
+    image: mysql:8.0
+    container_name: dbctl-mysql-prod
+    expose:
+      - "3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-testdb}
+      MYSQL_USER: ${MYSQL_USER:-replication}
+      MYSQL_PASSWORD: ${DBCTL_REPLICATION_PASSWORD}
+      MYSQL_ALLOW_EMPTY_PASSWORD: "false"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./docker/mysql/my.cnf:/etc/mysql/conf.d/my.cnf:ro
+    networks:
+      - dbctl-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: always
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 2G
+        reservations:
+          cpus: '1'
+          memory: 1G
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "5"
+        labels: "service=mysql"
+    # Production: expose if external access needed
+    # ports:
+    #   - "3306:3306"
+
+  # Prometheus for monitoring (Optional)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: dbctl-prometheus
+    volumes:
+      - ./docker/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - dbctl-network
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 512M
+
+  # Grafana for dashboards (Optional)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: dbctl-grafana
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_INSTALL_PLUGINS: 'grafana-clock-panel,grafana-simple-json-datasource,grafana-worldmap-panel'
+    volumes:
+      - grafana-storage:/var/lib/grafana
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+    ports:
+      - "3000:3000"
+    networks:
+      - dbctl-network
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+networks:
+  dbctl-network:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br_dbctl
+
+volumes:
+  mysql-data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: ${MYSQL_DATA_PATH:-./data/mysql}
+  nginx-logs:
+    driver: local
+  dbctl-logs:
+    driver: local
+  letsencrypt:
+    driver: local
+  certbot-var-lib:
+    driver: local
+  prometheus-data:
+    driver: local
+  grafana-storage:
+    driver: local

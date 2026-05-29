@@ -1,0 +1,98 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    @apply transition-colors duration-150;
+  }
+
+  html {
+    @apply scroll-smooth;
+  }
+
+  body {
+    @apply bg-db-bg text-db-text font-sans antialiased;
+  }
+
+  button:disabled {
+    @apply cursor-not-allowed;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply px-3 py-2 rounded font-medium transition-colors disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply bg-db-accent text-white hover:opacity-90;
+  }
+
+  .btn-danger {
+    @apply bg-db-danger text-white hover:opacity-90;
+  }
+
+  .btn-ghost {
+    @apply bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20;
+  }
+
+  .input {
+    @apply px-3 py-2 rounded bg-db-bg border border-db-border text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent;
+  }
+
+  .card {
+    @apply bg-db-surface border border-db-border rounded-lg p-4;
+  }
+
+  .badge {
+    @apply px-2 py-1 rounded text-xs font-semibold;
+  }
+
+  .badge-success {
+    @apply bg-db-success bg-opacity-20 text-db-success;
+  }
+
+  .badge-warning {
+    @apply bg-db-warning bg-opacity-20 text-db-warning;
+  }
+
+  .badge-danger {
+    @apply bg-db-danger bg-opacity-20 text-db-danger;
+  }
+
+  .status-dot {
+    @apply inline-block w-2 h-2 rounded-full mr-2;
+  }
+
+  .status-dot-healthy {
+    @apply bg-db-success;
+  }
+
+  .status-dot-warning {
+    @apply bg-db-warning;
+  }
+
+  .status-dot-error {
+    @apply bg-db-danger;
+  }
+}
+
+/* Scrollbar styling */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a2d3a;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #4f8ef7;
+}

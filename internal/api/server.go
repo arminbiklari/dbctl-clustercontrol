@@ -11,10 +11,12 @@ import (
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api/handlers"
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
 )
 
 // ServerConfig holds HTTP server settings.
@@ -43,6 +45,8 @@ type Dependencies struct {
 	Factory  *mysqlclient.NodeClientFactory
 	Jobs     *jobs.Manager
 	Log      *logger.Logger
+	AuditLog *audit.Logger
+	Executor *query.Executor
 
 	// Replication user credentials (from DBCTL_REPLICATION_PASSWORD env var).
 	ReplicationUser string
@@ -84,6 +88,28 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Get("/{cluster}", clusterH.Get)
 			r.Get("/{cluster}/status", clusterH.Status)
 			r.Get("/{cluster}/nodes", clusterH.ListNodes)
+
+			// New: Metrics endpoint
+			metricsH := handlers.NewMetricsHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
+			r.Get("/{cluster}/metrics", metricsH.GetMetrics)
+
+			// New: Binlog endpoints
+			binlogH := handlers.NewBinlogHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
+			r.Get("/{cluster}/binlog/status", binlogH.GetBinlogStatus)
+			r.Get("/{cluster}/binlog/events", binlogH.GetBinlogEvents)
+
+			// New: Node management endpoints
+			nodeH := handlers.NewNodeHandler(deps.Clusters, deps.Factory, deps.Jobs, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
+			r.Route("/{cluster}/nodes", func(r chi.Router) {
+				r.Get("/{hostname}", nodeH.GetNodeDetail)
+				r.Post("/{hostname}/action", nodeH.NodeAction)
+				r.Get("/{hostname}/variables", nodeH.GetVariables)
+				r.Post("/{hostname}/variables", nodeH.SetVariable)
+			})
+
+			// New: Remote query execution
+			queryH := handlers.NewQueryHandler(deps.Clusters, deps.Factory, deps.ManagementUser, deps.ManagementPwd, deps.AuditLog, deps.Executor, deps.Log)
+			r.Post("/{cluster}/nodes/{hostname}/query", queryH.ExecuteQuery)
 		})
 
 		replH := handlers.NewReplicationHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Jobs, deps.Log)
@@ -108,6 +134,22 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		r.Route("/jobs", func(r chi.Router) {
 			r.Get("/", jobH.List)
 			r.Get("/{id}", jobH.Get)
+		})
+
+		// New: Audit log endpoints
+		auditH := handlers.NewAuditHandler(deps.AuditLog, deps.Log)
+		r.Route("/audit", func(r chi.Router) {
+			r.Get("/log", auditH.ListAuditLog)
+		})
+
+		// New: Query validation and whitelist
+		r.Post("/query/validate", func(w http.ResponseWriter, r *http.Request) {
+			queryH := handlers.NewQueryHandler(deps.Clusters, deps.Factory, deps.ManagementUser, deps.ManagementPwd, deps.AuditLog, deps.Executor, deps.Log)
+			queryH.ValidateQuery(w, r)
+		})
+		r.Get("/query/whitelist", func(w http.ResponseWriter, r *http.Request) {
+			queryH := handlers.NewQueryHandler(deps.Clusters, deps.Factory, deps.ManagementUser, deps.ManagementPwd, deps.AuditLog, deps.Executor, deps.Log)
+			queryH.GetWhitelist(w, r)
 		})
 	})
 
