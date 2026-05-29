@@ -59,6 +59,7 @@ func init() {
 	// Register subcommand groups
 	rootCmd.AddCommand(clusterCmd())
 	rootCmd.AddCommand(replicationCmd())
+	rootCmd.AddCommand(userCmd())
 }
 
 // initGlobals loads config, initialises logger and credential provider.

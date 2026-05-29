@@ -1,0 +1,170 @@
+package users
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	mysqlclient "github.com/wallex/dbctl/internal/mysql"
+)
+
+// Account represents a MySQL user account.
+type Account struct {
+	Username        string `json:"username"`
+	Host            string `json:"host"`
+	AccountLocked   bool   `json:"account_locked"`
+	PasswordExpired bool   `json:"password_expired"`
+}
+
+// Grant represents a single GRANT statement for an account.
+type Grant struct {
+	Username string `json:"username"`
+	Host     string `json:"host"`
+	GrantSQL string `json:"grant_sql"`
+}
+
+// CreateUserRequest holds input for user creation.
+type CreateUserRequest struct {
+	Username   string   `json:"username"`
+	Host       string   `json:"host"`
+	Password   []byte   `json:"-"` // never serialised
+	Privileges []PrivilegeSpec `json:"privileges"`
+}
+
+// PrivilegeSpec defines a set of privileges on a db.table.
+type PrivilegeSpec struct {
+	DB         string   `json:"db"`
+	Table      string   `json:"table"`
+	Privileges []string `json:"privileges"`
+}
+
+// Manager handles MySQL user management operations on a single node.
+type Manager struct {
+	client *mysqlclient.NodeClient
+}
+
+// NewManager creates a user Manager for the given connected node.
+func NewManager(client *mysqlclient.NodeClient) *Manager {
+	return &Manager{client: client}
+}
+
+// ListAccounts returns all MySQL user accounts on this node.
+func (m *Manager) ListAccounts(ctx context.Context) ([]Account, error) {
+	rows, err := m.client.QueryContext(ctx, QueryShowUsers)
+	if err != nil {
+		return nil, fmt.Errorf("listing accounts: %w", err)
+	}
+	defer rows.Close()
+
+	var accounts []Account
+	for rows.Next() {
+		var a Account
+		var locked, expired string
+		if err := rows.Scan(&a.Username, &a.Host, &locked, &expired); err != nil {
+			return nil, fmt.Errorf("scanning account row: %w", err)
+		}
+		a.AccountLocked = locked == "Y"
+		a.PasswordExpired = expired == "Y"
+		accounts = append(accounts, a)
+	}
+	return accounts, rows.Err()
+}
+
+// ShowGrants returns the GRANT statements for a specific user@host.
+func (m *Manager) ShowGrants(ctx context.Context, username, host string) ([]Grant, error) {
+	query := fmt.Sprintf(QueryShowGrantsFmt, username, host)
+	rows, err := m.client.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("show grants for %s@%s: %w", username, host, err)
+	}
+	defer rows.Close()
+
+	var grants []Grant
+	for rows.Next() {
+		var grantSQL string
+		if err := rows.Scan(&grantSQL); err != nil {
+			return nil, err
+		}
+		grants = append(grants, Grant{
+			Username: username,
+			Host:     host,
+			GrantSQL: grantSQL,
+		})
+	}
+	return grants, rows.Err()
+}
+
+// CreateUser creates a MySQL user and applies the given privilege specs.
+// The password is zeroed from memory before the function returns.
+func (m *Manager) CreateUser(ctx context.Context, req CreateUserRequest) error {
+	defer zeroSlice(req.Password)
+
+	// CREATE USER
+	createSQL := BuildCreateUser(req.Username, req.Host, req.Password)
+	if _, err := m.client.ExecContext(ctx, createSQL); err != nil {
+		return fmt.Errorf("create user %s@%s: %w", req.Username, req.Host, err)
+	}
+
+	// Apply grants
+	for _, priv := range req.Privileges {
+		grantSQL := BuildGrant(priv.Privileges, priv.DB, priv.Table, req.Username, req.Host)
+		if _, err := m.client.ExecContext(ctx, grantSQL); err != nil {
+			return fmt.Errorf("grant on %s.%s: %w", priv.DB, priv.Table, err)
+		}
+	}
+
+	if _, err := m.client.ExecContext(ctx, QueryFlushPrivileges); err != nil {
+		return fmt.Errorf("flush privileges: %w", err)
+	}
+	return nil
+}
+
+// DropUser removes a MySQL user account.
+func (m *Manager) DropUser(ctx context.Context, username, host string) error {
+	sql := fmt.Sprintf(QueryDropUserFmt, username, host)
+	if _, err := m.client.ExecContext(ctx, sql); err != nil {
+		return fmt.Errorf("drop user %s@%s: %w", username, host, err)
+	}
+	_, err := m.client.ExecContext(ctx, QueryFlushPrivileges)
+	return err
+}
+
+// GrantPrivileges applies additional grants to an existing user.
+func (m *Manager) GrantPrivileges(ctx context.Context, username, host string, privs []PrivilegeSpec) error {
+	for _, p := range privs {
+		grantSQL := BuildGrant(p.Privileges, p.DB, p.Table, username, host)
+		if _, err := m.client.ExecContext(ctx, grantSQL); err != nil {
+			return fmt.Errorf("grant %v on %s.%s to %s@%s: %w",
+				strings.Join(p.Privileges, ","), p.DB, p.Table, username, host, err)
+		}
+	}
+	_, err := m.client.ExecContext(ctx, QueryFlushPrivileges)
+	return err
+}
+
+// RevokePrivileges removes grants from a user.
+func (m *Manager) RevokePrivileges(ctx context.Context, username, host string, privs []PrivilegeSpec) error {
+	for _, p := range privs {
+		revokeSQL := BuildRevoke(p.Privileges, p.DB, p.Table, username, host)
+		if _, err := m.client.ExecContext(ctx, revokeSQL); err != nil {
+			return fmt.Errorf("revoke %v on %s.%s from %s@%s: %w",
+				strings.Join(p.Privileges, ","), p.DB, p.Table, username, host, err)
+		}
+	}
+	_, err := m.client.ExecContext(ctx, QueryFlushPrivileges)
+	return err
+}
+
+// ChangePassword updates the password for an existing user.
+func (m *Manager) ChangePassword(ctx context.Context, username, host string, newPassword []byte) error {
+	defer zeroSlice(newPassword)
+	sql := BuildAlterUserPassword(username, host, newPassword)
+	_, err := m.client.ExecContext(ctx, sql)
+	return err
+}
+
+func zeroSlice(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}

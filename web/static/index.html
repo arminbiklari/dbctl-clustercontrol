@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>dbctl — MySQL Cluster Control Panel</title>
+  <style>
+    /* ── Reset & Base ───────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg:       #0f1117;
+      --surface:  #1a1d27;
+      --border:   #2a2d3a;
+      --accent:   #4f8ef7;
+      --accent2:  #7c3aed;
+      --green:    #22c55e;
+      --yellow:   #f59e0b;
+      --red:      #ef4444;
+      --text:     #e2e8f0;
+      --muted:    #64748b;
+      --sidebar:  200px;
+    }
+    html, body { height: 100%; background: var(--bg); color: var(--text); font-family: 'Inter', system-ui, sans-serif; font-size: 14px; }
+
+    /* ── Layout ─────────────────────────────────────────────── */
+    #app { display: flex; height: 100vh; overflow: hidden; }
+
+    /* Sidebar */
+    #sidebar {
+      width: var(--sidebar); min-width: var(--sidebar);
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex; flex-direction: column;
+      overflow-y: auto;
+    }
+    #sidebar .logo {
+      padding: 18px 16px 14px;
+      font-weight: 700; font-size: 16px; color: var(--accent);
+      border-bottom: 1px solid var(--border);
+      letter-spacing: 0.5px;
+    }
+    #sidebar .logo span { color: var(--muted); font-weight: 400; font-size: 11px; display: block; margin-top: 2px; }
+    #cluster-list { flex: 1; padding: 8px 0; }
+    .cluster-item {
+      padding: 9px 16px; cursor: pointer; border-left: 3px solid transparent;
+      transition: background 0.15s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .cluster-item:hover { background: rgba(79,142,247,0.07); }
+    .cluster-item.active { border-left-color: var(--accent); background: rgba(79,142,247,0.12); color: var(--accent); }
+    .cluster-item .ci-name { font-weight: 500; font-size: 13px; }
+    .cluster-item .ci-nodes { font-size: 11px; color: var(--muted); margin-top: 1px; }
+    #sidebar-footer { padding: 12px 16px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+
+    /* Main area */
+    #main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    #topbar {
+      height: 50px; background: var(--surface); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; padding: 0 20px; gap: 16px;
+    }
+    #topbar h1 { font-size: 15px; font-weight: 600; flex: 1; }
+    #topbar .badge { font-size: 11px; background: var(--border); padding: 2px 8px; border-radius: 99px; color: var(--muted); }
+    #content { flex: 1; overflow-y: auto; padding: 20px; }
+
+    /* Tabs */
+    .tabs { display: flex; gap: 4px; margin-bottom: 20px; border-bottom: 1px solid var(--border); padding-bottom: 0; }
+    .tab {
+      padding: 8px 14px; cursor: pointer; font-size: 13px; color: var(--muted);
+      border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color 0.15s;
+    }
+    .tab:hover { color: var(--text); }
+    .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+    /* Cards */
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    .card-title { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; }
+
+    /* Status dots */
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+    .dot-green  { background: var(--green); box-shadow: 0 0 6px var(--green); }
+    .dot-yellow { background: var(--yellow); box-shadow: 0 0 6px var(--yellow); }
+    .dot-red    { background: var(--red); box-shadow: 0 0 6px var(--red); }
+    .dot-gray   { background: var(--muted); }
+
+    /* Tables */
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; padding: 8px 12px; color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+    td { padding: 10px 12px; border-bottom: 1px solid rgba(42,45,58,0.5); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+
+    /* Badges */
+    .badge-master  { background: rgba(79,142,247,0.15); color: var(--accent);  padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+    .badge-replica { background: rgba(100,116,139,0.15); color: var(--muted);  padding: 2px 8px; border-radius: 4px; font-size: 11px; }
+    .badge-down    { background: rgba(239,68,68,0.15);   color: var(--red);    padding: 2px 8px; border-radius: 4px; font-size: 11px; }
+    .badge-ok      { background: rgba(34,197,94,0.15);   color: var(--green);  padding: 2px 8px; border-radius: 4px; font-size: 11px; }
+    .badge-warn    { background: rgba(245,158,11,0.15);  color: var(--yellow); padding: 2px 8px; border-radius: 4px; font-size: 11px; }
+
+    /* Buttons */
+    .btn { padding: 7px 14px; border-radius: 6px; border: none; cursor: pointer; font-size: 13px; font-weight: 500; transition: opacity 0.15s; }
+    .btn:hover { opacity: 0.85; }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-primary  { background: var(--accent); color: #fff; }
+    .btn-danger   { background: var(--red); color: #fff; }
+    .btn-ghost    { background: var(--border); color: var(--text); }
+    .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+    /* Forms */
+    .form-row { display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+    .form-group { display: flex; flex-direction: column; gap: 4px; min-width: 160px; }
+    label { font-size: 11px; color: var(--muted); font-weight: 500; text-transform: uppercase; letter-spacing: 0.3px; }
+    input, select {
+      background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 7px 10px; font-size: 13px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+
+    /* Alert / toast */
+    #toast {
+      position: fixed; bottom: 24px; right: 24px; padding: 12px 18px; border-radius: 8px;
+      font-size: 13px; font-weight: 500; max-width: 320px;
+      transition: opacity 0.3s; z-index: 999;
+    }
+    #toast.success { background: rgba(34,197,94,0.9); color: #fff; }
+    #toast.error   { background: rgba(239,68,68,0.9); color: #fff; }
+    #toast.hidden  { opacity: 0; pointer-events: none; }
+
+    /* Spinner */
+    .spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.6s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Job step list */
+    .step-list { list-style: none; }
+    .step-list li { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; border-bottom: 1px solid var(--border); }
+    .step-list li:last-child { border-bottom: none; }
+    .step-num { width: 24px; height: 24px; border-radius: 50%; background: var(--border); display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex-shrink: 0; }
+    .step-ok   { background: rgba(34,197,94,0.2); color: var(--green); }
+    .step-fail { background: rgba(239,68,68,0.2); color: var(--red); }
+
+    /* Responsive flex utility */
+    .flex { display: flex; }
+    .items-center { align-items: center; }
+    .gap-8 { gap: 8px; }
+    .gap-12 { gap: 12px; }
+    .ml-auto { margin-left: auto; }
+    .mt-4 { margin-top: 4px; }
+    .mt-12 { margin-top: 12px; }
+    .text-muted { color: var(--muted); }
+    .text-sm { font-size: 12px; }
+    .font-mono { font-family: 'JetBrains Mono', 'Fira Code', monospace; }
+    .empty { text-align: center; padding: 40px; color: var(--muted); }
+  </style>
+</head>
+<body>
+<div id="app">
+  <!-- Sidebar -->
+  <nav id="sidebar">
+    <div class="logo">dbctl <span>MySQL Control Panel</span></div>
+    <div id="cluster-list"><div class="empty text-sm">Loading...</div></div>
+    <div id="sidebar-footer">v0.1.0 · Phase 1+2</div>
+  </nav>
+
+  <!-- Main -->
+  <div id="main">
+    <div id="topbar">
+      <h1 id="page-title">Select a cluster</h1>
+      <span id="refresh-badge" class="badge" style="display:none">Auto-refresh: 10s</span>
+      <button class="btn btn-ghost btn-sm" onclick="refreshClusters()">↺ Refresh</button>
+    </div>
+    <div id="content">
+      <div class="empty">
+        <p style="font-size:24px;margin-bottom:8px">⚡</p>
+        <p>Select a cluster from the sidebar to view its status.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div id="toast" class="hidden"></div>
+
+<script>
+// ── State ────────────────────────────────────────────────────────────────────
+const state = {
+  clusters: [],
+  selectedCluster: null,
+  activeTab: 'overview',
+  refreshTimer: null,
+  jobs: [],
+};
+
+// ── API ──────────────────────────────────────────────────────────────────────
+const API = '/api/v1';
+
+async function apiFetch(path, opts = {}) {
+  const res = await fetch(API + path, {
+    headers: { 'Content-Type': 'application/json', ...opts.headers },
+    ...opts,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(err.error || res.statusText);
+  }
+  return res.json();
+}
+
+// ── Init ─────────────────────────────────────────────────────────────────────
+async function init() {
+  await refreshClusters();
+  // Auto-refresh status every 10s
+  state.refreshTimer = setInterval(() => {
+    if (state.selectedCluster && state.activeTab === 'overview') refreshStatus();
+    if (state.activeTab === 'jobs') refreshJobs();
+  }, 10000);
+}
+
+async function refreshClusters() {
+  try {
+    const clusters = await apiFetch('/clusters');
+    state.clusters = clusters || [];
+    renderSidebar();
+    if (state.selectedCluster) selectCluster(state.selectedCluster);
+  } catch (e) {
+    showToast('error', 'Failed to load clusters: ' + e.message);
+  }
+}
+
+// ── Sidebar ──────────────────────────────────────────────────────────────────
+function renderSidebar() {
+  const el = document.getElementById('cluster-list');
+  if (!state.clusters.length) {
+    el.innerHTML = '<div class="empty text-sm">No clusters found</div>';
+    return;
+  }
+  el.innerHTML = state.clusters.map(c => `
+    <div class="cluster-item ${c.name === state.selectedCluster ? 'active' : ''}" onclick="selectCluster('${c.name}')">
+      <div class="ci-name">${c.name}</div>
+      <div class="ci-nodes">${c.node_count} nodes · ${c.database_count} DBs</div>
+    </div>
+  `).join('');
+}
+
+// ── Cluster view ─────────────────────────────────────────────────────────────
+async function selectCluster(name) {
+  state.selectedCluster = name;
+  state.activeTab = 'overview';
+  renderSidebar();
+  document.getElementById('page-title').textContent = name;
+  document.getElementById('refresh-badge').style.display = '';
+  renderTabs();
+  await refreshStatus();
+}
+
+function renderTabs() {
+  const tabs = ['overview', 'replication', 'users', 'jobs'];
+  document.getElementById('content').innerHTML = `
+    <div class="tabs">
+      ${tabs.map(t => `<div class="tab ${t === state.activeTab ? 'active' : ''}" onclick="switchTab('${t}')">${capitalize(t)}</div>`).join('')}
+    </div>
+    <div id="tab-body"></div>
+  `;
+}
+
+async function switchTab(tab) {
+  state.activeTab = tab;
+  renderTabs(); // re-render tabs to update active
+  switch (tab) {
+    case 'overview':    await refreshStatus(); break;
+    case 'replication': await renderReplicationTab(); break;
+    case 'users':       await renderUsersTab(); break;
+    case 'jobs':        await refreshJobs(); break;
+  }
+}
+
+// ── Overview Tab ─────────────────────────────────────────────────────────────
+async function refreshStatus() {
+  const body = document.getElementById('tab-body');
+  if (!body) return;
+  body.innerHTML = '<div class="spinner" style="margin:20px auto;display:block"></div>';
+  try {
+    const result = await apiFetch(`/clusters/${state.selectedCluster}/status`);
+    renderOverview(result);
+  } catch (e) {
+    body.innerHTML = `<div class="empty">Error: ${e.message}</div>`;
+  }
+}
+
+function renderOverview(result) {
+  const body = document.getElementById('tab-body');
+  if (!body) return;
+
+  const nodes = result.Nodes || [];
+  const clusterInfo = state.clusters.find(c => c.name === state.selectedCluster) || {};
+
+  const statsHTML = `
+    <div class="flex gap-12" style="margin-bottom:16px">
+      ${statCard('Cluster', result.ClusterName)}
+      ${statCard('Instance', result.InstanceName || '—')}
+      ${statCard('Nodes', nodes.length)}
+      ${statCard('Healthy', nodes.filter(n => n.Status?.ReplicaStatus?.IORunning === 'Yes').length + ' / ' + nodes.length)}
+    </div>
+  `;
+
+  const rows = nodes.map(ni => {
+    if (ni.ConnectErr) {
+      return `<tr>
+        <td>${ni.Node.Hostname}</td>
+        <td>${ni.Node.Host}:${ni.Node.Port}</td>
+        <td><span class="badge-down">DOWN</span></td>
+        <td colspan="4" style="color:var(--red)">Unreachable: ${ni.ConnectErr}</td>
+      </tr>`;
+    }
+    const s = ni.Status;
+    const rs = s?.ReplicaStatus;
+    const role = s?.IsMaster ? '<span class="badge-master">MASTER</span>' : '<span class="badge-replica">replica</span>';
+    const io = rs ? statusBadge(rs.IORunning === 'Yes') : '—';
+    const sql = rs ? statusBadge(rs.SQLRunning === 'Yes') : '—';
+    const lag = rs ? (rs.SecondsBehindSource >= 0 ? lagBadge(rs.SecondsBehindSource) : '—') : '—';
+    const gtid = rs ? (rs.GTIDCaughtUp ? '<span class="badge-ok">✓</span>' : '<span class="badge-warn">behind</span>') : '—';
+    const ver = s?.ServerVersion || '—';
+    return `<tr>
+      <td><span class="dot ${s?.Reachable ? 'dot-green' : 'dot-red'}"></span>${ni.Node.Hostname}</td>
+      <td class="text-muted font-mono" style="font-size:12px">${ni.Node.Host}:${ni.Node.Port}</td>
+      <td>${role}</td>
+      <td>${io}</td>
+      <td>${sql}</td>
+      <td>${lag}</td>
+      <td>${gtid}</td>
+      <td class="text-muted text-sm">${ver}</td>
+    </tr>`;
+  }).join('');
+
+  body.innerHTML = statsHTML + `
+    <div class="card">
+      <div class="card-title">Node Status</div>
+      <table>
+        <thead><tr>
+          <th>Hostname</th><th>Address</th><th>Role</th>
+          <th>IO Thread</th><th>SQL Thread</th><th>Lag</th><th>GTID</th><th>Version</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function statCard(label, value) {
+  return `<div class="card" style="flex:1;min-width:100px;text-align:center">
+    <div class="text-muted text-sm" style="margin-bottom:4px">${label}</div>
+    <div style="font-size:18px;font-weight:600">${value}</div>
+  </div>`;
+}
+
+function statusBadge(ok) {
+  return ok ? '<span class="badge-ok">Yes</span>' : '<span class="badge-warn">No</span>';
+}
+
+function lagBadge(seconds) {
+  if (seconds === 0) return '<span class="badge-ok">0s</span>';
+  if (seconds < 10) return `<span class="badge-warn">${seconds}s</span>`;
+  return `<span class="badge-down">${seconds}s</span>`;
+}
+
+// ── Replication Tab ──────────────────────────────────────────────────────────
+async function renderReplicationTab() {
+  const body = document.getElementById('tab-body');
+  body.innerHTML = '<div class="spinner" style="margin:20px auto;display:block"></div>';
+  try {
+    const [statusResult, candidates] = await Promise.all([
+      apiFetch(`/clusters/${state.selectedCluster}/status`),
+      apiFetch(`/clusters/${state.selectedCluster}/replication/candidates`),
+    ]);
+    renderReplication(statusResult, candidates);
+  } catch (e) {
+    body.innerHTML = `<div class="empty">Error: ${e.message}</div>`;
+  }
+}
+
+function renderReplication(result, candidates) {
+  const body = document.getElementById('tab-body');
+  const eligible = (candidates || []).filter(c => c.Eligible);
+  const bestCandidate = eligible[0];
+
+  const candidateRows = (candidates || []).map(c => {
+    const eligBadge = c.Eligible ? '<span class="badge-ok">Eligible</span>' : '<span class="badge-down">Disqualified</span>';
+    const reasons = [...(c.Reasons||[]), ...(c.Disqualifications||[])].join('; ');
+    return `<tr>
+      <td>${c.NodeStatus?.Hostname || '—'}</td>
+      <td>${eligBadge}</td>
+      <td style="font-weight:600">${c.Score}</td>
+      <td class="text-muted text-sm">${reasons}</td>
+    </tr>`;
+  }).join('');
+
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-title">Change Master / Failover</div>
+      <div class="form-row">
+        <div class="form-group">
+          <label>New Master Node</label>
+          <select id="cm-new-master">
+            <option value="">Auto-select (recommended)</option>
+            ${eligible.map(c => `<option value="${c.NodeStatus?.Hostname}">${c.NodeStatus?.Hostname} (score: ${c.Score})</option>`).join('')}
+          </select>
+        </div>
+        <div class="form-group">
+          <label style="visibility:hidden">.</label>
+          <div class="flex gap-8">
+            <label style="display:flex;align-items:center;gap:6px;text-transform:none;font-size:13px">
+              <input type="checkbox" id="cm-skip-check"> Skip master check
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;text-transform:none;font-size:13px">
+              <input type="checkbox" id="cm-allow-backup"> Allow backup nodes
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="flex gap-8 mt-4">
+        <button class="btn btn-ghost" onclick="changeMaster(true)">▶ Dry Run</button>
+        <button class="btn btn-danger" onclick="changeMaster(false)">⚡ Execute Change Master</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Candidate Ranking</div>
+      ${eligible.length === 0 ? '<div class="empty text-sm">No eligible candidates</div>' : `
+      <table>
+        <thead><tr><th>Node</th><th>Eligibility</th><th>Score</th><th>Reasons</th></tr></thead>
+        <tbody>${candidateRows}</tbody>
+      </table>`}
+    </div>
+  `;
+}
+
+async function changeMaster(dryRun) {
+  const newMaster = document.getElementById('cm-new-master').value;
+  const skipCheck = document.getElementById('cm-skip-check').checked;
+  const allowBackup = document.getElementById('cm-allow-backup').checked;
+  const endpoint = dryRun ? '/change-master/dry-run' : '/change-master';
+
+  try {
+    const result = await apiFetch(`/clusters/${state.selectedCluster}/replication${endpoint}`, {
+      method: 'POST',
+      body: JSON.stringify({ new_master: newMaster, skip_master_check: skipCheck, allow_backup_node: allowBackup }),
+    });
+    showToast('success', `Job started: ${result.job_id}. Check the Jobs tab.`);
+    switchTab('jobs');
+  } catch (e) {
+    showToast('error', 'Change master failed: ' + e.message);
+  }
+}
+
+// ── Users Tab ────────────────────────────────────────────────────────────────
+async function renderUsersTab() {
+  const body = document.getElementById('tab-body');
+  body.innerHTML = '<div class="spinner" style="margin:20px auto;display:block"></div>';
+  try {
+    const accounts = await apiFetch(`/clusters/${state.selectedCluster}/users`);
+    renderUsers(accounts || []);
+  } catch (e) {
+    body.innerHTML = `<div class="empty">Error loading users: ${e.message}</div>`;
+  }
+}
+
+function renderUsers(accounts) {
+  const body = document.getElementById('tab-body');
+  const rows = accounts.map(a => `<tr>
+    <td class="font-mono">${a.username}</td>
+    <td class="font-mono text-muted">${a.host}</td>
+    <td>${a.account_locked ? '<span class="badge-warn">Locked</span>' : '<span class="badge-ok">Active</span>'}</td>
+    <td>${a.password_expired ? '<span class="badge-warn">Expired</span>' : '—'}</td>
+    <td>
+      <button class="btn btn-ghost btn-sm" onclick="showGrants('${a.username}','${a.host}')">Grants</button>
+      <button class="btn btn-danger btn-sm" style="margin-left:4px" onclick="dropUser('${a.username}','${a.host}')">Drop</button>
+    </td>
+  </tr>`).join('');
+
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-title">Create User</div>
+      <div class="form-row">
+        <div class="form-group"><label>Username</label><input id="nu-user" placeholder="app_user"></div>
+        <div class="form-group"><label>Host</label><input id="nu-host" placeholder="172.16.95.0/24" value="%"></div>
+        <div class="form-group"><label>Password</label><input id="nu-pass" type="password" placeholder="••••••••"></div>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="createUser()">＋ Create User</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">User Accounts (${accounts.length})</div>
+      ${accounts.length === 0 ? '<div class="empty text-sm">No accounts found</div>' : `
+      <table>
+        <thead><tr><th>Username</th><th>Host</th><th>Status</th><th>Password</th><th>Actions</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`}
+    </div>
+    <div id="grants-panel"></div>
+  `;
+}
+
+async function createUser() {
+  const username = document.getElementById('nu-user').value.trim();
+  const host = document.getElementById('nu-host').value.trim();
+  const password = document.getElementById('nu-pass').value;
+  if (!username || !host || !password) { showToast('error', 'All fields required'); return; }
+  try {
+    await apiFetch(`/clusters/${state.selectedCluster}/users`, {
+      method: 'POST',
+      body: JSON.stringify({ username, host, password }),
+    });
+    showToast('success', `User ${username}@${host} created`);
+    renderUsersTab();
+  } catch (e) {
+    showToast('error', 'Create user failed: ' + e.message);
+  }
+}
+
+async function dropUser(username, host) {
+  if (!confirm(`Drop user ${username}@${host}?`)) return;
+  try {
+    await apiFetch(`/clusters/${state.selectedCluster}/users/${encodeURIComponent(username)}?host=${encodeURIComponent(host)}`, { method: 'DELETE' });
+    showToast('success', `User ${username}@${host} dropped`);
+    renderUsersTab();
+  } catch (e) {
+    showToast('error', 'Drop user failed: ' + e.message);
+  }
+}
+
+async function showGrants(username, host) {
+  try {
+    const grants = await apiFetch(`/clusters/${state.selectedCluster}/users/${encodeURIComponent(username)}/grants?host=${encodeURIComponent(host)}`);
+    const panel = document.getElementById('grants-panel');
+    panel.innerHTML = `
+      <div class="card">
+        <div class="card-title flex items-center">Grants for ${username}@${host} <button class="btn btn-ghost btn-sm ml-auto" onclick="document.getElementById('grants-panel').innerHTML=''">✕</button></div>
+        ${(grants||[]).map(g => `<div style="font-family:monospace;font-size:12px;padding:4px 0;border-bottom:1px solid var(--border);color:var(--muted)">${g.grant_sql}</div>`).join('')}
+      </div>`;
+    panel.scrollIntoView({ behavior: 'smooth' });
+  } catch (e) {
+    showToast('error', 'Show grants failed: ' + e.message);
+  }
+}
+
+// ── Jobs Tab ─────────────────────────────────────────────────────────────────
+async function refreshJobs() {
+  const body = document.getElementById('tab-body');
+  if (!body) return;
+  try {
+    const jobs = await apiFetch('/jobs');
+    state.jobs = jobs || [];
+    renderJobs();
+  } catch (e) {
+    if (body) body.innerHTML = `<div class="empty">Error: ${e.message}</div>`;
+  }
+}
+
+function renderJobs() {
+  const body = document.getElementById('tab-body');
+  if (!body) return;
+  const clusterJobs = state.jobs.filter(j => !state.selectedCluster || j.cluster === state.selectedCluster);
+  const rows = clusterJobs.map(j => {
+    const statusBadge = {
+      pending: '<span class="badge-warn">pending</span>',
+      running: '<span class="badge-ok"><span class="spinner" style="width:10px;height:10px;margin-right:4px"></span>running</span>',
+      done:    '<span class="badge-ok">done</span>',
+      failed:  '<span class="badge-down">failed</span>',
+    }[j.status] || j.status;
+
+    return `<tr onclick="toggleJobSteps('${j.id}')" style="cursor:pointer">
+      <td class="font-mono text-sm">${j.id}</td>
+      <td>${j.type}</td>
+      <td class="text-muted">${j.cluster}</td>
+      <td>${statusBadge}</td>
+      <td class="text-muted text-sm">${j.error || '—'}</td>
+      <td class="text-muted text-sm">${formatTime(j.started_at)}</td>
+    </tr>
+    <tr id="steps-${j.id}" style="display:none">
+      <td colspan="6">
+        <ul class="step-list" style="padding:8px 12px">
+          ${(j.steps||[]).map(s => `
+            <li>
+              <span class="step-num ${s.status === 'ok' ? 'step-ok' : s.status === 'failed' ? 'step-fail' : ''}">${s.number}</span>
+              <span>${s.name}</span>
+              ${s.target ? `<span class="text-muted text-sm">→ ${s.target}</span>` : ''}
+              ${s.detail ? `<span class="text-muted text-sm">${s.detail}</span>` : ''}
+            </li>`).join('')}
+        </ul>
+      </td>
+    </tr>`;
+  }).join('');
+
+  body.innerHTML = `
+    <div class="card">
+      <div class="card-title">Operations Log</div>
+      ${clusterJobs.length === 0 ? '<div class="empty text-sm">No jobs yet</div>' : `
+      <table>
+        <thead><tr><th>ID</th><th>Type</th><th>Cluster</th><th>Status</th><th>Error</th><th>Started</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`}
+    </div>`;
+}
+
+function toggleJobSteps(id) {
+  const el = document.getElementById('steps-' + id);
+  if (el) el.style.display = el.style.display === 'none' ? 'table-row' : 'none';
+}
+
+// ── Utilities ────────────────────────────────────────────────────────────────
+function capitalize(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+function formatTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  return d.toLocaleTimeString();
+}
+
+let toastTimer;
+function showToast(type, msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = type;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = 'hidden'; }, 4000);
+}
+
+// ── Start ────────────────────────────────────────────────────────────────────
+init();
+</script>
+</body>
+</html>

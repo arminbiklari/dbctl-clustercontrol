@@ -3,7 +3,7 @@
 # All secrets are read from environment variables or the credential provider — never from this file.
 
 # Path to the Ansible inventory root directory (the parent of prod/, stage/, sotoon/).
-inventory_path: /path/to/inventories/dba/inventory
+inventory_path: /Users/arminbiklari/Documents/wallex/projects/inventories/dba/inventory/stage/mariadb/clusters/wallex_staging.yaml
 
 # Which environment directory to read from (prod, stage, sotoon).
 environment: prod
