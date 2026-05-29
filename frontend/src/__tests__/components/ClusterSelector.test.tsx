@@ -30,11 +30,20 @@ vi.mock('@/stores/cluster', () => ({
   }),
 }));
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: false },
-  },
-});
+// A fresh QueryClient per render avoids cross-test cache bleed (e.g. the
+// "never resolves" loading test leaving a pending ['clusters'] query cached).
+function renderSelector() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, gcTime: 0, staleTime: 0 },
+    },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ClusterSelector />
+    </QueryClientProvider>
+  );
+}
 
 describe('ClusterSelector', () => {
   beforeEach(() => {
@@ -46,39 +55,28 @@ describe('ClusterSelector', () => {
       new Promise(() => {}) // Never resolves
     );
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ClusterSelector />
-      </QueryClientProvider>
-    );
+    renderSelector();
 
     expect(screen.getByText(/loading clusters/i)).toBeInTheDocument();
   });
 
   it('renders cluster list when data loads', async () => {
-    vi.mocked(endpoints.clustersAPI.list).mockResolvedValue({
-      data: [
-        {
-          name: 'cluster1',
-          node_count: 3,
-          database_count: 5,
-          replication_user: 'repl',
-        },
-        {
-          name: 'cluster2',
-          node_count: 2,
-          database_count: 3,
-          replication_user: 'repl',
-        },
-      ],
-      timestamp: new Date().toISOString(),
-    });
+    vi.mocked(endpoints.clustersAPI.list).mockResolvedValue([
+      {
+        name: 'cluster1',
+        node_count: 3,
+        database_count: 5,
+        replication_user: 'repl',
+      },
+      {
+        name: 'cluster2',
+        node_count: 2,
+        database_count: 3,
+        replication_user: 'repl',
+      },
+    ]);
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ClusterSelector />
-      </QueryClientProvider>
-    );
+    renderSelector();
 
     await waitFor(() => {
       expect(screen.getByText('cluster1')).toBeInTheDocument();
@@ -87,29 +85,22 @@ describe('ClusterSelector', () => {
   });
 
   it('filters clusters by search term', async () => {
-    vi.mocked(endpoints.clustersAPI.list).mockResolvedValue({
-      data: [
-        {
-          name: 'production-db',
-          node_count: 3,
-          database_count: 5,
-          replication_user: 'repl',
-        },
-        {
-          name: 'staging-db',
-          node_count: 2,
-          database_count: 3,
-          replication_user: 'repl',
-        },
-      ],
-      timestamp: new Date().toISOString(),
-    });
+    vi.mocked(endpoints.clustersAPI.list).mockResolvedValue([
+      {
+        name: 'production-db',
+        node_count: 3,
+        database_count: 5,
+        replication_user: 'repl',
+      },
+      {
+        name: 'staging-db',
+        node_count: 2,
+        database_count: 3,
+        replication_user: 'repl',
+      },
+    ]);
 
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ClusterSelector />
-      </QueryClientProvider>
-    );
+    renderSelector();
 
     await waitFor(() => {
       expect(screen.getByText('production-db')).toBeInTheDocument();

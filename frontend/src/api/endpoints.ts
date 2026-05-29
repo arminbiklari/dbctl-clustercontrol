@@ -2,6 +2,7 @@ import apiClient from './client';
 import {
   ClusterConfig,
   ClusterStatus,
+  InstanceStatus,
   ClusterMetrics,
   BinlogStatus,
   BinlogEvent,
@@ -15,11 +16,71 @@ import {
   AuditEntry,
 } from '@/types';
 
+// The dbctld API serializes Go structs with PascalCase keys for the live
+// inspection result (InspectResult / NodeStatus / CandidateScore). The UI
+// components consume the normalized snake_case shapes declared in types/, so
+// these helpers translate the raw payloads at the boundary.
+function normalizeInstanceStatus(ni: any): InstanceStatus {
+  const node = ni?.node ?? ni?.Node ?? {};
+  const s = ni?.status ?? ni?.Status ?? {};
+  const rs = s?.ReplicaStatus ?? null;
+  const ms = s?.MasterStatus ?? null;
+  return {
+    hostname: s?.Hostname ?? node?.Hostname ?? '',
+    host: s?.Host ?? node?.Host ?? '',
+    port: node?.Port ?? 0,
+    reachable: s?.Reachable ?? false,
+    is_master: s?.IsMaster ?? false,
+    server_version: s?.ServerVersion ?? '',
+    uptime: 0,
+    connect_error: ni?.connect_error ?? ni?.ConnectError ?? '',
+    replica_status: rs
+      ? {
+          io_running: rs.IORunning,
+          sql_running: rs.SQLRunning,
+          seconds_behind_source: rs.SecondsBehindSource,
+          gtid_caught_up: rs.GTIDCaughtUp,
+          relay_log_file: rs.RelayLogFile,
+          relay_log_pos: rs.ExecMasterLogPos,
+          executed_gtid_set: rs.ExecutedGTIDSet,
+          retrieved_gtid_set: rs.RetrievedGTIDSet,
+        }
+      : undefined,
+    binlog_coordinates: ms
+      ? { binlog_file: ms.File, binlog_pos: ms.Position, gtid_set: ms.GTIDSet }
+      : undefined,
+  };
+}
+
+function normalizeClusterStatus(raw: any): ClusterStatus {
+  const nodes = raw?.Nodes ?? raw?.nodes ?? [];
+  return {
+    cluster_name: raw?.ClusterName ?? raw?.cluster_name ?? '',
+    instance_name: raw?.InstanceName ?? raw?.instance_name,
+    nodes: nodes.map(normalizeInstanceStatus),
+    timestamp: raw?.timestamp ?? new Date().toISOString(),
+  };
+}
+
+function normalizeCandidate(raw: any): ReplicationCandidate {
+  const ns = raw?.NodeStatus ?? raw?.node_status ?? null;
+  return {
+    node_status: ns ? normalizeInstanceStatus({ status: ns }) : undefined,
+    eligible: raw?.Eligible ?? raw?.eligible ?? false,
+    score: raw?.Score ?? raw?.score ?? 0,
+    reasons: raw?.Reasons ?? raw?.reasons ?? [],
+    disqualifications: raw?.Disqualifications ?? raw?.disqualifications ?? [],
+  };
+}
+
 // Clusters API
 export const clustersAPI = {
   list: () => apiClient.get<ClusterConfig[]>('/clusters'),
   get: (cluster: string) => apiClient.get<ClusterConfig>(`/clusters/${cluster}`),
-  status: (cluster: string) => apiClient.get<ClusterStatus>(`/clusters/${cluster}/status`),
+  status: async (cluster: string): Promise<ClusterStatus> => {
+    const raw = await apiClient.get<any>(`/clusters/${cluster}/status`);
+    return normalizeClusterStatus(raw);
+  },
   metrics: (cluster: string) => apiClient.get<ClusterMetrics>(`/clusters/${cluster}/metrics`),
 };
 
@@ -70,8 +131,10 @@ export const queryAPI = {
 export const replicationAPI = {
   status: (cluster: string) =>
     apiClient.get(`/clusters/${cluster}/replication`),
-  candidates: (cluster: string) =>
-    apiClient.get<ReplicationCandidate[]>(`/clusters/${cluster}/replication/candidates`),
+  candidates: async (cluster: string): Promise<ReplicationCandidate[]> => {
+    const raw = await apiClient.get<any[]>(`/clusters/${cluster}/replication/candidates`);
+    return (raw ?? []).map(normalizeCandidate);
+  },
   changeMaster: (cluster: string, data: any) =>
     apiClient.post<Job>(`/clusters/${cluster}/replication/change-master`, data),
   changeMasterDryRun: (cluster: string, data: any) =>

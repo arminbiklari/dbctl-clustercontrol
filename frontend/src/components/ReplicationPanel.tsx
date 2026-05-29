@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { replicationAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
@@ -12,7 +12,6 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
   const [selectedMaster, setSelectedMaster] = useState('');
   const [skipCheck, setSkipCheck] = useState(false);
   const [allowBackup, setAllowBackup] = useState(false);
-  const [isDryRun, setIsDryRun] = useState(true);
   const { user } = useAuthStore();
 
   const { data: candidates = [] } = useQuery({

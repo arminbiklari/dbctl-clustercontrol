@@ -83,33 +83,33 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		r.Get("/health", healthHandler)
 
 		clusterH := handlers.NewClusterHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
+		metricsH := handlers.NewMetricsHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
+		binlogH := handlers.NewBinlogHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
+		nodeH := handlers.NewNodeHandler(deps.Clusters, deps.Factory, deps.Jobs, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
+		queryH := handlers.NewQueryHandler(deps.Clusters, deps.Factory, deps.ManagementUser, deps.ManagementPwd, deps.AuditLog, deps.Executor, deps.Log)
+
+		// All per-cluster routes live under a single "/{cluster}" subrouter.
+		// Registering "/{cluster}/nodes" as both a Get and a Route on the same
+		// router corrupts sibling routes (metrics/binlog), so nodes is a nested
+		// subrouter here instead.
 		r.Route("/clusters", func(r chi.Router) {
 			r.Get("/", clusterH.List)
-			r.Get("/{cluster}", clusterH.Get)
-			r.Get("/{cluster}/status", clusterH.Status)
-			r.Get("/{cluster}/nodes", clusterH.ListNodes)
+			r.Route("/{cluster}", func(r chi.Router) {
+				r.Get("/", clusterH.Get)
+				r.Get("/status", clusterH.Status)
+				r.Get("/metrics", metricsH.GetMetrics)
+				r.Get("/binlog/status", binlogH.GetBinlogStatus)
+				r.Get("/binlog/events", binlogH.GetBinlogEvents)
 
-			// New: Metrics endpoint
-			metricsH := handlers.NewMetricsHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
-			r.Get("/{cluster}/metrics", metricsH.GetMetrics)
-
-			// New: Binlog endpoints
-			binlogH := handlers.NewBinlogHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
-			r.Get("/{cluster}/binlog/status", binlogH.GetBinlogStatus)
-			r.Get("/{cluster}/binlog/events", binlogH.GetBinlogEvents)
-
-			// New: Node management endpoints
-			nodeH := handlers.NewNodeHandler(deps.Clusters, deps.Factory, deps.Jobs, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
-			r.Route("/{cluster}/nodes", func(r chi.Router) {
-				r.Get("/{hostname}", nodeH.GetNodeDetail)
-				r.Post("/{hostname}/action", nodeH.NodeAction)
-				r.Get("/{hostname}/variables", nodeH.GetVariables)
-				r.Post("/{hostname}/variables", nodeH.SetVariable)
+				r.Route("/nodes", func(r chi.Router) {
+					r.Get("/", clusterH.ListNodes)
+					r.Get("/{hostname}", nodeH.GetNodeDetail)
+					r.Post("/{hostname}/action", nodeH.NodeAction)
+					r.Get("/{hostname}/variables", nodeH.GetVariables)
+					r.Post("/{hostname}/variables", nodeH.SetVariable)
+					r.Post("/{hostname}/query", queryH.ExecuteQuery)
+				})
 			})
-
-			// New: Remote query execution
-			queryH := handlers.NewQueryHandler(deps.Clusters, deps.Factory, deps.ManagementUser, deps.ManagementPwd, deps.AuditLog, deps.Executor, deps.Log)
-			r.Post("/{cluster}/nodes/{hostname}/query", queryH.ExecuteQuery)
 		})
 
 		replH := handlers.NewReplicationHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Jobs, deps.Log)

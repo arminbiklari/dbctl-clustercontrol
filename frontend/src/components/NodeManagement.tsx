@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { clustersAPI } from '@/api/endpoints';
-import { nodesAPI } from '@/api/endpoints';
 import { Search, MoreVertical } from 'lucide-react';
 
 interface NodeManagementProps {

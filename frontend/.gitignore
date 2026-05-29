@@ -4,3 +4,8 @@ node_modules
 .env
 .env.local
 .DS_Store
+
+# TypeScript / build artifacts
+*.tsbuildinfo
+vite.config.js
+vite.config.d.ts

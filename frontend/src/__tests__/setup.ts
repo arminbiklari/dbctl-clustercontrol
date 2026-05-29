@@ -24,7 +24,7 @@ Object.defineProperty(window, 'localStorage', {
 });
 
 // Mock fetch if needed
-global.fetch = vi.fn();
+globalThis.fetch = vi.fn();
 
 beforeAll(() => {
   // Setup any global test configuration

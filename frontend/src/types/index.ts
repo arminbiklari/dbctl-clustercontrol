@@ -29,6 +29,7 @@ export interface InstanceStatus {
   is_master: boolean;
   server_version: string;
   uptime: number;
+  connect_error?: string;
   replica_status?: ReplicaStatus;
   binlog_coordinates?: BinlogCoordinates;
 }

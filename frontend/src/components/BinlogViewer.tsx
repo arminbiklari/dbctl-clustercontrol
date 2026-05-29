@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { binlogAPI } from '@/api/endpoints';
 import { RefreshCw } from 'lucide-react';
@@ -9,7 +9,7 @@ interface BinlogViewerProps {
 
 function BinlogViewer({ cluster }: BinlogViewerProps) {
   const [limit, setLimit] = useState(50);
-  const [offset, setOffset] = useState(0);
+  const [offset] = useState(0);
 
   const { data: status, isLoading: statusLoading, refetch: refetchStatus } = useQuery({
     queryKey: ['binlog-status', cluster],
