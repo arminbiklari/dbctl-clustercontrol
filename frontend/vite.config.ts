@@ -15,9 +15,11 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          'react-vendor': ['react', 'react-dom', 'react-router-dom'],
-          'query-vendor': ['@tanstack/react-query'],
-          'chart-vendor': ['recharts'],
+          'react-vendor':  ['react', 'react-dom', 'react-router-dom'],
+          'query-vendor':  ['@tanstack/react-query'],
+          'mui-vendor':    ['@mui/material', '@mui/icons-material'],
+          'mui-charts':    ['@mui/x-charts'],
+          'chart-vendor':  ['recharts'],
         },
       },
     },
@@ -25,7 +27,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://localhost:8081',
+        target: `http://localhost:${process.env.VITE_API_PORT || 8082}`,
         changeOrigin: true,
       },
     },

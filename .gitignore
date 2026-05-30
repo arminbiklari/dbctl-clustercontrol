@@ -7,6 +7,8 @@ dist/
 .claude/
 TEST_STATUS.md
 TESTING_GUIDE.md
+CLAUDE.md
+VAULT_SETUP.md
 
 # Config with real paths (may contain sensitive inventory paths)
 config.yaml

@@ -10,14 +10,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cluster"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 )
 
 func clusterCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cluster",
-		Short: "Cluster discovery and status commands",
+		Short: "Cluster status commands",
 	}
 	cmd.AddCommand(clusterListCmd())
 	cmd.AddCommand(clusterStatusCmd())
@@ -25,25 +24,23 @@ func clusterCmd() *cobra.Command {
 	return cmd
 }
 
-// ── cluster list ──────────────────────────────────────────────────────────────
-
 func clusterListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List all MySQL clusters discovered from the Ansible inventory",
+		Short: "List all MySQL clusters in the config database",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer cleanup()
 
-			clusters, err := loadInventory()
+			summaries, err := repo.List(context.Background())
 			if err != nil {
-				return err
+				return fmt.Errorf("listing clusters: %w", err)
 			}
 
 			w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-			fmt.Fprintln(w, "CLUSTER\tINSTANCE NAME\tNODES\tREPL USER")
-			for name, c := range clusters {
+			fmt.Fprintln(w, "CLUSTER\tINSTANCE NAME\tNODES\tBACKEND")
+			for _, s := range summaries {
 				fmt.Fprintf(w, "%s\t%s\t%d\t%s\n",
-					name, c.InstanceName, len(c.Nodes), c.ReplicationUser)
+					s.Name, s.InstanceName, s.NodeCount, s.CredBackend)
 			}
 			w.Flush()
 			return nil
@@ -51,100 +48,70 @@ func clusterListCmd() *cobra.Command {
 	}
 }
 
-// ── cluster status ────────────────────────────────────────────────────────────
-
 func clusterStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status <cluster-name>",
-		Short: "Show per-node connectivity and replication status for a cluster",
+		Short: "Show per-node connectivity and replication status",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer cleanup()
-
-			clusterName := args[0]
-			mgr, err := buildManager(clusterName)
+			mgr, err := buildManager(args[0])
 			if err != nil {
 				return err
 			}
-
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-
 			result, err := mgr.Inspect(ctx)
 			if err != nil {
 				return fmt.Errorf("inspect failed: %w", err)
 			}
-
 			printClusterStatus(result)
 			return nil
 		},
 	}
 }
 
-// ── cluster inspect ───────────────────────────────────────────────────────────
-
 func clusterInspectCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "inspect <cluster-name>",
-		Short: "Print full topology and replication details for a cluster",
+		Short: "Print full topology and replication details",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer cleanup()
-
-			clusterName := args[0]
-			mgr, err := buildManager(clusterName)
+			mgr, err := buildManager(args[0])
 			if err != nil {
 				return err
 			}
-
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-
 			result, err := mgr.Inspect(ctx)
 			if err != nil {
 				return fmt.Errorf("inspect failed: %w", err)
 			}
-
 			printClusterInspect(result)
 			return nil
 		},
 	}
 }
 
-// ── helpers ───────────────────────────────────────────────────────────────────
-
-func loadInventory() (inventory.ClusterMap, error) {
-	loader := inventory.NewLoader(
-		cfg.InventoryPath,
-		cfg.MySQL.ReplicationUser,
-		cfg.MySQL.Port,
-	)
-	clusters, err := loader.Load()
-	if err != nil {
-		return nil, fmt.Errorf("loading inventory: %w", err)
-	}
-	log.Info().Int("count", len(clusters)).Msg("clusters loaded from inventory")
-	return clusters, nil
-}
-
 func buildManager(clusterName string) (*cluster.Manager, error) {
-	clusters, err := loadInventory()
+	c, err := repo.Get(context.Background(), clusterName)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cluster %q not found: %w", clusterName, err)
 	}
 
-	c, ok := clusters[clusterName]
-	if !ok {
-		return nil, fmt.Errorf("cluster %q not found in inventory; run `dbctl cluster list` to see available clusters", clusterName)
+	replUser, replPwd, err := credProvider.GetReplicationPassword(context.Background(), c)
+	if err != nil {
+		return nil, fmt.Errorf("credential error: %w", err)
 	}
 
 	opts := mysqlclient.DefaultClientOptions()
 	opts.ConnectTimeout = time.Duration(cfg.MySQL.ConnectTimeout) * time.Second
 	opts.QueryTimeout = time.Duration(cfg.MySQL.QueryTimeout) * time.Second
 	opts.TLSEnabled = cfg.MySQL.TLSEnabled
-
 	factory := mysqlclient.NewNodeClientFactory(opts)
-	return cluster.NewManager(c, factory, cfg.MySQL.ReplicationUser, replPwd, log), nil
+
+	return cluster.NewManager(c, factory, replUser, replPwd, log), nil
 }
 
 func printClusterStatus(result *cluster.InspectResult) {
@@ -153,8 +120,7 @@ func printClusterStatus(result *cluster.InspectResult) {
 	fmt.Fprintln(w, "NODE\tHOST\tROLE\tIO\tSQL\tLAG(s)\tVERSION")
 	for _, ni := range result.Nodes {
 		if ni.ConnectError != "" {
-			fmt.Fprintf(w, "%s\t%s\tUNREACHABLE\t-\t-\t-\t-\n",
-				ni.Node.Hostname, ni.Node.Host)
+			fmt.Fprintf(w, "%s\t%s\tUNREACHABLE\t-\t-\t-\t-\n", ni.Node.Hostname, ni.Node.Host)
 			continue
 		}
 		s := ni.Status
@@ -162,18 +128,16 @@ func printClusterStatus(result *cluster.InspectResult) {
 		if s.IsMaster {
 			role = "MASTER"
 		}
-		ioRunning, sqlRunning := "-", "-"
-		lag := "-"
+		ioRunning, sqlRunning, lagStr := "-", "-", "-"
 		if s.ReplicaStatus != nil {
 			ioRunning = s.ReplicaStatus.IORunning
 			sqlRunning = s.ReplicaStatus.SQLRunning
 			if s.ReplicaStatus.SecondsBehindSource >= 0 {
-				lag = fmt.Sprintf("%d", s.ReplicaStatus.SecondsBehindSource)
+				lagStr = fmt.Sprintf("%d", s.ReplicaStatus.SecondsBehindSource)
 			}
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-			ni.Node.Hostname, ni.Node.Host, role,
-			ioRunning, sqlRunning, lag, s.ServerVersion)
+			ni.Node.Hostname, ni.Node.Host, role, ioRunning, sqlRunning, lagStr, s.ServerVersion)
 	}
 	w.Flush()
 	fmt.Println()
@@ -181,34 +145,20 @@ func printClusterStatus(result *cluster.InspectResult) {
 
 func printClusterInspect(result *cluster.InspectResult) {
 	printClusterStatus(result)
-
 	for _, ni := range result.Nodes {
 		if ni.ConnectError != "" || ni.Status == nil {
 			continue
 		}
 		fmt.Printf("── %s (%s) ──\n", ni.Node.Hostname, ni.Node.Host)
-		fmt.Printf("   Role:         %s\n", ni.Status.Role)
-		fmt.Printf("   Version:      %s\n", ni.Status.ServerVersion)
+		fmt.Printf("   Version: %s\n", ni.Status.ServerVersion)
 		if ni.Status.ReplicaStatus != nil {
 			rs := ni.Status.ReplicaStatus
-			fmt.Printf("   Source:       %s:%d\n", rs.SourceHost, rs.SourcePort)
-			fmt.Printf("   IO running:   %s\n", rs.IORunning)
-			fmt.Printf("   SQL running:  %s\n", rs.SQLRunning)
-			fmt.Printf("   Lag (sec):    %d\n", rs.SecondsBehindSource)
-			fmt.Printf("   GTID catchup: %v\n", rs.GTIDCaughtUp)
-			fmt.Printf("   Auto pos:     %v\n", rs.AutoPosition)
-			if rs.LastIOErrno != 0 {
-				fmt.Printf("   IO error:     [%d] %s\n", rs.LastIOErrno, rs.LastIOError)
-			}
-			if rs.LastSQLErrno != 0 {
-				fmt.Printf("   SQL error:    [%d] %s\n", rs.LastSQLErrno, rs.LastSQLError)
-			}
+			fmt.Printf("   Source:  %s:%d\n", rs.SourceHost, rs.SourcePort)
+			fmt.Printf("   IO/SQL:  %s/%s  Lag: %ds\n", rs.IORunning, rs.SQLRunning, rs.SecondsBehindSource)
 		}
 		if ni.Status.MasterStatus != nil {
 			ms := ni.Status.MasterStatus
-			fmt.Printf("   Binlog file:  %s\n", ms.File)
-			fmt.Printf("   Binlog pos:   %d\n", ms.Position)
-			fmt.Printf("   Master GTID:  %s\n", ms.GTIDSet)
+			fmt.Printf("   Binlog:  %s@%d\n", ms.File, ms.Position)
 		}
 		fmt.Println()
 	}

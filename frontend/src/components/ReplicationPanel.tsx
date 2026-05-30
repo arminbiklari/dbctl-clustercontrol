@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { replicationAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
 import { AlertTriangle, Zap } from 'lucide-react';
+import JobsPanel from './JobsPanel';
 
 interface ReplicationPanelProps {
   cluster: string;
@@ -13,6 +14,7 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
   const [skipCheck, setSkipCheck] = useState(false);
   const [allowBackup, setAllowBackup] = useState(false);
   const { user } = useAuthStore();
+  const queryClient = useQueryClient();
 
   const { data: candidates = [] } = useQuery({
     queryKey: ['replication-candidates', cluster],
@@ -37,6 +39,10 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
           allow_backup_node: allowBackup,
         });
       }
+    },
+    onSuccess: () => {
+      // Refresh the inline jobs list so the new job appears immediately.
+      queryClient.invalidateQueries({ queryKey: ['jobs'] });
     },
   });
 
@@ -194,22 +200,24 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
         )}
       </div>
 
-      {/* Result */}
-      {changeMasterMutation.isSuccess && changeMasterMutation.data && (
-        <div className="bg-db-success bg-opacity-20 border border-db-success rounded-lg p-4">
-          <p className="font-semibold text-db-success">
-            Job Started: {changeMasterMutation.data.id}
+      {/* Job started / error notice */}
+      {changeMasterMutation.isSuccess && (
+        <div className="bg-db-success bg-opacity-20 border border-db-success rounded-lg p-3">
+          <p className="font-semibold text-db-success text-sm">
+            ✓ Job started — live progress below
           </p>
-          <p className="text-sm text-db-muted mt-1">Check the Jobs tab for progress.</p>
+        </div>
+      )}
+      {changeMasterMutation.isError && (
+        <div className="bg-db-danger bg-opacity-20 border border-db-danger rounded-lg p-3">
+          <p className="font-semibold text-db-danger text-sm">
+            Failed to start job: {String(changeMasterMutation.error)}
+          </p>
         </div>
       )}
 
-      {changeMasterMutation.isError && (
-        <div className="bg-db-danger bg-opacity-20 border border-db-danger rounded-lg p-4">
-          <p className="font-semibold text-db-danger">Error</p>
-          <p className="text-sm text-db-muted mt-1">{String(changeMasterMutation.error)}</p>
-        </div>
-      )}
+      {/* Inline jobs (live, auto-polling every 3s) */}
+      <JobsPanel cluster={cluster} />
     </div>
   );
 }

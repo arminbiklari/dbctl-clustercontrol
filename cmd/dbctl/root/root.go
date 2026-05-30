@@ -1,6 +1,7 @@
 package root
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -8,38 +9,38 @@ import (
 	"github.com/spf13/viper"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 )
 
 var (
-	cfgFile string
-	cfg     *config.Config
-	log     *logger.Logger
-	replPwd []byte // replication user password, zeroed by cleanup()
-	mgmtPwd []byte // management user password, zeroed by cleanup()
+	cfgFile      string
+	cfg          *config.Config
+	log          *logger.Logger
+	pool         *store.Pool
+	repo         store.ClusterRepo
+	credProvider credentials.Provider
 )
 
 var rootCmd = &cobra.Command{
 	Use:   "dbctl",
 	Short: "MySQL cluster administration CLI",
-	Long: `dbctl manages MySQL replication clusters sourced from Ansible inventory.
-
-Credentials (never stored in config files):
-  DBCTL_REPLICATION_PASSWORD   replication user password
-  DBCTL_MANAGEMENT_PASSWORD    management (admin) user password
+	Long: `dbctl manages MySQL replication clusters via the dbctld config database.
 
 Configuration:
-  Set inventory_path in config.yaml or via DBCTL_INVENTORY_PATH env var.
+  Reads database connection from config.yaml (database.* section).
+  Credentials backend is configured in credentials.* section.
 
 Examples:
   dbctl cluster list
-  dbctl replication status wallex_staging_db
-  dbctl replication change-master wallex_staging_db --dry-run
-  dbctl user list wallex_staging_db`,
+  dbctl replication status my-cluster
+  dbctl replication change-master my-cluster --dry-run
+  dbctl user list my-cluster`,
 	SilenceErrors: true,
 	SilenceUsage:  true,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		return initGlobals(cmd.Use)
+		return initGlobals()
 	},
 }
 
@@ -50,24 +51,18 @@ func Execute() error {
 func init() {
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "",
 		"config file (default: ./config.yaml, ~/.dbctl/config.yaml, /etc/dbctl/config.yaml)")
-	rootCmd.PersistentFlags().String("inventory", "",
-		"Ansible inventory path — complete path to environment dir")
 	rootCmd.PersistentFlags().String("log-level", "", "log level: debug, info, warn, error")
 	rootCmd.PersistentFlags().String("log-format", "", "log format: console, json")
 
-	viper.BindPFlag("inventory_path", rootCmd.PersistentFlags().Lookup("inventory")) //nolint:errcheck
-	viper.BindPFlag("log.level", rootCmd.PersistentFlags().Lookup("log-level"))      //nolint:errcheck
-	viper.BindPFlag("log.format", rootCmd.PersistentFlags().Lookup("log-format"))    //nolint:errcheck
+	viper.BindPFlag("log.level", rootCmd.PersistentFlags().Lookup("log-level"))   //nolint:errcheck
+	viper.BindPFlag("log.format", rootCmd.PersistentFlags().Lookup("log-format")) //nolint:errcheck
 
 	rootCmd.AddCommand(clusterCmd())
 	rootCmd.AddCommand(replicationCmd())
 	rootCmd.AddCommand(userCmd())
 }
 
-// initGlobals loads config, logger, and passwords.
-// cmdUse is passed so we can skip password loading for commands that don't need them
-// (e.g., cluster list doesn't need MySQL connection).
-func initGlobals(cmdUse string) error {
+func initGlobals() error {
 	var err error
 
 	cfg, err = config.Load(cfgFile)
@@ -82,29 +77,34 @@ func initGlobals(cmdUse string) error {
 		return err
 	}
 
-	// Load replication password (needed for most commands)
-	replPwd, err = cfg.MySQL.LoadReplicationPassword()
+	dbCfg := cfg.Database.ToStoreConfig()
+	dsn, err := dbCfg.DSN()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
-		// Don't fail — cluster list and topology commands work without it
+		fmt.Fprintf(os.Stderr, "PostgreSQL DSN error: %v\n", err)
+		return err
 	}
 
-	// Load management password (only needed for user management commands)
-	if cfg.MySQL.ManagementUser != "" {
-		if pw, loadErr := cfg.MySQL.LoadManagementPassword(); loadErr == nil {
-			mgmtPwd = pw
-		}
+	pool, err = store.NewPool(context.Background(), dsn)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "PostgreSQL connection error: %v\n", err)
+		return err
+	}
+
+	repo = store.NewClusterRepo(pool)
+	credProvider, err = credentials.New(credentials.Config{
+		Backend:          cfg.Credentials.Backend,
+		EncryptionKeyEnv: cfg.Credentials.EncryptionKeyEnv,
+	}, repo, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "credential provider error: %v\n", err)
+		return err
 	}
 
 	return nil
 }
 
-// cleanup zeroes credentials and releases resources.
 func cleanup() {
-	for i := range replPwd {
-		replPwd[i] = 0
-	}
-	for i := range mgmtPwd {
-		mgmtPwd[i] = 0
+	if pool != nil {
+		pool.Close()
 	}
 }

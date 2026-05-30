@@ -86,7 +86,7 @@ function ClusterSelector({ onClusterSelect }: ClusterSelectorProps) {
           >
             <div className="font-medium">{cluster.name}</div>
             <div className="text-xs text-db-muted mt-1">
-              {cluster.node_count} nodes • {cluster.database_count} DBs
+              {cluster.node_count} node{cluster.node_count !== 1 ? 's' : ''} • {cluster.cred_backend === 'vault_db_engine' ? 'Vault creds' : 'DBs'}
             </div>
           </button>
         ))}

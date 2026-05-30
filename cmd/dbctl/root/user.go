@@ -10,7 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/users"
 )
@@ -26,8 +26,6 @@ func userCmd() *cobra.Command {
 	cmd.AddCommand(userDropCmd())
 	return cmd
 }
-
-// ── user list ─────────────────────────────────────────────────────────────────
 
 func userListCmd() *cobra.Command {
 	return &cobra.Command{
@@ -45,8 +43,7 @@ func userListCmd() *cobra.Command {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 
-			mgr := users.NewManager(client)
-			accounts, err := mgr.ListAccounts(ctx)
+			accounts, err := users.NewManager(client).ListAccounts(ctx)
 			if err != nil {
 				return err
 			}
@@ -61,8 +58,6 @@ func userListCmd() *cobra.Command {
 		},
 	}
 }
-
-// ── user grants ───────────────────────────────────────────────────────────────
 
 func userGrantsCmd() *cobra.Command {
 	var host string
@@ -81,8 +76,7 @@ func userGrantsCmd() *cobra.Command {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 
-			mgr := users.NewManager(client)
-			grants, err := mgr.ShowGrants(ctx, args[1], host)
+			grants, err := users.NewManager(client).ShowGrants(ctx, args[1], host)
 			if err != nil {
 				return err
 			}
@@ -96,24 +90,14 @@ func userGrantsCmd() *cobra.Command {
 	return cmd
 }
 
-// ── user create ───────────────────────────────────────────────────────────────
-
 func userCreateCmd() *cobra.Command {
 	var host, privs, db, table string
-
 	cmd := &cobra.Command{
 		Use:   "create <cluster-name> <username>",
 		Short: "Create a MySQL user account",
-		Long: `Create a MySQL user and optionally grant privileges.
-
-Examples:
-  dbctl user create wallex_db app_user --host "172.16.95.0/24" --password
-  dbctl user create wallex_db ro_user --host "%" --priv SELECT --db exchange-wallex --table "*"`,
-		Args: cobra.ExactArgs(2),
+		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer cleanup()
-
-			// Read password from stdin to avoid shell history exposure.
 			fmt.Print("Enter password for new user: ")
 			var password string
 			fmt.Scanln(&password)
@@ -139,8 +123,7 @@ Examples:
 				}}
 			}
 
-			mgr := users.NewManager(client)
-			if err := mgr.CreateUser(ctx, users.CreateUserRequest{
+			if err := users.NewManager(client).CreateUser(ctx, users.CreateUserRequest{
 				Username:   args[1],
 				Host:       host,
 				Password:   []byte(password),
@@ -152,14 +135,12 @@ Examples:
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&host, "host", "%", "MySQL host value (e.g. '172.16.95.0/24')")
-	cmd.Flags().StringVar(&privs, "priv", "", "comma-separated privileges to grant (e.g. SELECT,INSERT)")
+	cmd.Flags().StringVar(&host, "host", "%", "MySQL host value")
+	cmd.Flags().StringVar(&privs, "priv", "", "comma-separated privileges to grant")
 	cmd.Flags().StringVar(&db, "db", "*", "database to grant on")
 	cmd.Flags().StringVar(&table, "table", "*", "table to grant on")
 	return cmd
 }
-
-// ── user drop ─────────────────────────────────────────────────────────────────
 
 func userDropCmd() *cobra.Command {
 	var host string
@@ -169,7 +150,6 @@ func userDropCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			defer cleanup()
-
 			fmt.Printf("Drop user %s@%s from cluster %s? [y/N] ", args[1], host, args[0])
 			var confirm string
 			fmt.Scanln(&confirm)
@@ -187,46 +167,43 @@ func userDropCmd() *cobra.Command {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 
-			mgr := users.NewManager(client)
-			if err := mgr.DropUser(ctx, args[1], host); err != nil {
+			if err := users.NewManager(client).DropUser(ctx, args[1], host); err != nil {
 				return err
 			}
 			fmt.Printf("User %s@%s dropped.\n", args[1], host)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&host, "host", "%", "MySQL host value for the user account")
+	cmd.Flags().StringVar(&host, "host", "%", "MySQL host value")
 	return cmd
 }
 
-// ── helpers ───────────────────────────────────────────────────────────────────
-
-// clusterMgmtClient connects to the designated writer of a cluster using the management user.
 func clusterMgmtClient(clusterName string) (*mysqlclient.NodeClient, error) {
-	if cfg.MySQL.ManagementUser == "" {
-		return nil, fmt.Errorf("mysql.management_user is not set in config — required for user management commands")
-	}
-	if len(mgmtPwd) == 0 {
-		return nil, fmt.Errorf("management password not set — export DBCTL_MANAGEMENT_PASSWORD")
-	}
-
-	clusters, err := loadInventory()
+	c, err := repo.Get(context.Background(), clusterName)
 	if err != nil {
-		return nil, err
-	}
-	c, ok := clusters[clusterName]
-	if !ok {
-		return nil, fmt.Errorf("cluster %q not found", clusterName)
+		return nil, fmt.Errorf("cluster %q: %w", clusterName, err)
 	}
 
-	var target *inventory.Node
+	mgmtUser, mgmtPwd, err := credProvider.GetManagementPassword(context.Background(), c)
+	if err != nil {
+		return nil, fmt.Errorf("management credential error: %w", err)
+	}
+	defer credentials.ZeroBytes(mgmtPwd)
+
+	var target *struct{ Hostname, Host string; Port int }
 	for _, n := range c.Nodes {
-		if target == nil || n.ProxySQLReaderWeight < target.ProxySQLReaderWeight {
-			target = n
+		if target == nil || n.ProxySQLReaderWeight < target.Port {
+			target = &struct{ Hostname, Host string; Port int }{n.Hostname, n.Host, n.ProxySQLReaderWeight}
 		}
 	}
-	if target == nil {
+	if len(c.Nodes) == 0 {
 		return nil, fmt.Errorf("no nodes found in cluster %q", clusterName)
+	}
+	node := c.Nodes[0]
+	for _, n := range c.Nodes {
+		if n.ProxySQLReaderWeight < node.ProxySQLReaderWeight {
+			node = n
+		}
 	}
 
 	opts := mysqlclient.DefaultClientOptions()
@@ -237,5 +214,9 @@ func clusterMgmtClient(clusterName string) (*mysqlclient.NodeClient, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	return factory.Connect(ctx, target, cfg.MySQL.ManagementUser, mgmtPwd)
+	return factory.Connect(ctx, mysqlclient.NodeAddr{
+		Hostname: node.Hostname,
+		Host:     node.Host,
+		Port:     node.Port,
+	}, mgmtUser, mgmtPwd)
 }

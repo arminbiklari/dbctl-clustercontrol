@@ -11,16 +11,34 @@ function NodeManagement({ cluster }: NodeManagementProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'master' | 'replica'>('all');
 
-  const { data: status, isLoading } = useQuery({
+  const { data: status, isLoading, error } = useQuery({
     queryKey: ['cluster-status', cluster],
     queryFn: async () => {
       const response = await clustersAPI.status(cluster);
       return response;
     },
+    retry: false,
   });
 
   if (isLoading) {
     return <div className="text-center py-8 text-db-muted">Loading nodes...</div>;
+  }
+
+  if (error) {
+    const axiosErr = error as any;
+    const apiMsg: string = axiosErr?.response?.data?.error ?? String(error);
+    const isCredential = apiMsg.toLowerCase().includes('credential') ||
+      apiMsg.toLowerCase().includes('decrypt') ||
+      axiosErr?.response?.status === 503;
+    return (
+      <div className="p-6 rounded-lg bg-db-surface border border-db-danger text-db-danger text-sm">
+        <strong>{isCredential ? 'Credential Error' : 'Connection Error'}</strong>
+        <p className="mt-1 text-db-muted">{isCredential
+          ? 'Cannot load nodes — cluster credentials are not configured. Go to Settings to configure them.'
+          : apiMsg}
+        </p>
+      </div>
+    );
   }
 
   if (!status || !status.nodes) {

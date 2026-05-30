@@ -25,12 +25,15 @@ function normalizeInstanceStatus(ni: any): InstanceStatus {
   const s = ni?.status ?? ni?.Status ?? {};
   const rs = s?.ReplicaStatus ?? null;
   const ms = s?.MasterStatus ?? null;
+  const isMaster: boolean = s?.IsMaster ?? false;
+  const role: string = s?.Role ?? (isMaster ? 'master' : rs ? 'replica' : 'unknown');
   return {
     hostname: s?.Hostname ?? node?.Hostname ?? '',
     host: s?.Host ?? node?.Host ?? '',
     port: node?.Port ?? 0,
     reachable: s?.Reachable ?? false,
-    is_master: s?.IsMaster ?? false,
+    role,
+    is_master: isMaster,
     server_version: s?.ServerVersion ?? '',
     uptime: 0,
     connect_error: ni?.connect_error ?? ni?.ConnectError ?? '',

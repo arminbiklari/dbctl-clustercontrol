@@ -6,18 +6,19 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/spf13/cobra"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	vaultpkg "gitlab.ecoex.ir/a.biklari/dbctl/internal/vault"
 )
 
 var cfgFile string
@@ -25,17 +26,23 @@ var cfgFile string
 var rootCmd = &cobra.Command{
 	Use:   "dbctld",
 	Short: "MySQL cluster management daemon — REST API + web control panel",
-	Long: `dbctld loads your Ansible inventory and serves a REST API + web UI.
+	Long: `dbctld connects to its PostgreSQL config database and serves a REST API + web UI.
 
-All configuration is in config.yaml. Credentials come from environment variables:
-  DBCTL_REPLICATION_PASSWORD   MySQL replication user password
-  DBCTL_MANAGEMENT_PASSWORD    MySQL management (admin) user password
+All cluster topology and credential metadata is stored in PostgreSQL.
+Passwords are either AES-256-GCM encrypted in PostgreSQL (store backend)
+or issued dynamically by the Vault Database Secret Engine (vault_db_engine backend).
 
-Quick start:
+Quick start (store backend, dev):
   cp config/config.example.yaml config.yaml
-  # Edit config.yaml: set inventory_path, mysql.replication_user, mysql.management_user
-  export DBCTL_REPLICATION_PASSWORD="replication-user-password"
-  export DBCTL_MANAGEMENT_PASSWORD="admin-user-password"
+  export DBCTL_DB_USER=dbctld
+  export DBCTL_DB_PASSWORD=devpassword
+  export DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+  docker-compose up -d postgres
+  dbctld --config config.yaml
+
+Quick start (vault_db_engine backend, production):
+  export VAULT_TOKEN=hvs.xxxxx   # or use VAULT_ROLE_ID + VAULT_SECRET_ID
+  # Set vault.enabled: true in config.yaml
   dbctld --config config.yaml`,
 	RunE: run,
 }
@@ -57,60 +64,82 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	log.Info().
-		Str("inventory", cfg.InventoryPath).
 		Str("listen", cfg.Server.Listen).
+		Bool("vault", cfg.Vault.Enabled).
+		Str("cred_backend", cfg.Credentials.Backend).
 		Msg("dbctld starting")
 
-	// Load replication user password from env var
-	replPwd, err := cfg.MySQL.LoadReplicationPassword()
-	if err != nil {
-		return fmt.Errorf("replication password: %w", err)
-	}
-	defer zeroBytes(replPwd)
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
 
-	// Load management user password from env var (optional — disables user management if absent)
-	var mgmtPwd []byte
-	if cfg.MySQL.ManagementUser != "" {
-		if pw, err := cfg.MySQL.LoadManagementPassword(); err != nil {
-			log.Warn().Err(err).Msg("management password not set — user management endpoints will return 503")
-		} else {
-			mgmtPwd = pw
-			defer zeroBytes(mgmtPwd)
+	// ── Step 1: Connect to PostgreSQL ─────────────────────────────────────────
+	dbCfg := cfg.Database.ToStoreConfig()
+	dsn, err := dbCfg.DSN()
+	if err != nil {
+		return fmt.Errorf("building PostgreSQL DSN: %w", err)
+	}
+	log.Info().
+		Str("host", cfg.Database.Host).
+		Int("port", cfg.Database.Port).
+		Str("db", cfg.Database.Name).
+		Msg("connecting to PostgreSQL")
+
+	pool, err := store.NewPool(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("PostgreSQL: %w", err)
+	}
+	defer pool.Close()
+	log.Info().Msg("PostgreSQL connected")
+
+	// ── Step 2: Run schema migrations ─────────────────────────────────────────
+	if err := store.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("schema migration: %w", err)
+	}
+	log.Info().Msg("schema migrations complete")
+
+	// ── Step 3: Vault client (optional) ──────────────────────────────────────
+	var vc *vaultpkg.Client
+	if cfg.Vault.Enabled {
+		log.Info().Str("address", cfg.Vault.Address).Msg("connecting to Vault")
+		vc, err = vaultpkg.NewClient(cfg.Vault.ToVaultConfig())
+		if err != nil {
+			return fmt.Errorf("vault: %w", err)
 		}
+		log.Info().Msg("Vault authenticated")
+	} else {
+		log.Info().Msg("Vault disabled — using store credential backend")
 	}
 
-	// Load Ansible inventory (topology only — no credential parsing)
-	log.Info().Str("path", cfg.InventoryPath).Msg("loading inventory")
-	loader := inventory.NewLoader(cfg.InventoryPath, cfg.MySQL.ReplicationUser, cfg.MySQL.Port)
-	clusters, err := loader.Load()
+	// ── Step 4: Credential provider ───────────────────────────────────────────
+	repo := store.NewClusterRepo(pool)
+	credProvider, err := credentials.New(credentials.Config{
+		Backend:          cfg.Credentials.Backend,
+		EncryptionKeyEnv: cfg.Credentials.EncryptionKeyEnv,
+	}, repo, vc)
 	if err != nil {
-		return fmt.Errorf("inventory: %w", err)
+		return fmt.Errorf("credential provider: %w", err)
 	}
-	log.Info().Int("clusters", len(clusters)).Msg("inventory loaded")
+	log.Info().Str("backend", cfg.Credentials.Backend).Msg("credential provider ready")
 
-	// MySQL client factory (stateless — no stored passwords)
+	// ── Step 5: MySQL client factory ──────────────────────────────────────────
 	clientOpts := mysqlclient.DefaultClientOptions()
-	clientOpts.ConnectTimeout = time.Duration(cfg.MySQL.ConnectTimeout) * time.Second
-	clientOpts.QueryTimeout = time.Duration(cfg.MySQL.QueryTimeout) * time.Second
-	clientOpts.TLSEnabled = cfg.MySQL.TLSEnabled
 	factory := mysqlclient.NewNodeClientFactory(clientOpts)
 
-	// HTTP server
+	// ── Step 6: HTTP server ───────────────────────────────────────────────────
 	srvCfg := api.DefaultServerConfig()
 	srvCfg.ListenAddr = cfg.Server.Listen
 	srvCfg.APIKey = cfg.Server.APIKey
 
 	deps := &api.Dependencies{
-		Clusters:        clusters,
-		Factory:         factory,
-		Jobs:            jobs.NewManager(),
-		Log:             log,
-		AuditLog:        audit.NewLogger(10000),
-		Executor:        query.NewExecutor(),
-		ReplicationUser: cfg.MySQL.ReplicationUser,
-		ReplicationPwd:  replPwd,
-		ManagementUser:  cfg.MySQL.ManagementUser,
-		ManagementPwd:   mgmtPwd,
+		Repo:     repo,
+		Pool:     pool,
+		Factory:  factory,
+		Creds:    credProvider,
+		Vault:    vc,
+		Jobs:     jobs.NewManager(),
+		Log:      log,
+		AuditLog: audit.NewLogger(10000),
+		Executor: query.NewExecutor(),
 	}
 
 	srv := api.New(srvCfg, deps)
@@ -121,16 +150,7 @@ func run(cmd *cobra.Command, args []string) error {
 		Bool("auth", cfg.Server.APIKey != "").
 		Msg("dbctld ready")
 
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
-
 	return srv.Start(ctx)
-}
-
-func zeroBytes(b []byte) {
-	for i := range b {
-		b[i] = 0
-	}
 }
 
 func main() {

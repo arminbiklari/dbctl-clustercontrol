@@ -1,235 +1,230 @@
 import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { queryAPI } from '@/api/endpoints';
+import { queryAPI, nodesAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
 import { Play, AlertTriangle, Download } from 'lucide-react';
 
-interface QueryExecutorProps {
-  cluster: string;
-}
+interface Props { cluster: string; }
 
-function QueryExecutor({ cluster }: QueryExecutorProps) {
-  const [query, setQuery] = useState('SELECT 1;');
+export default function QueryExecutor({ cluster }: Props) {
+  const [query, setQuery] = useState('SHOW PROCESSLIST;');
   const [selectedNode, setSelectedNode] = useState('');
-  const [isWhitelistMode, setIsWhitelistMode] = useState(true);
-  const [timeout, setTimeout] = useState(30);
+  const [isWhitelistMode, setIsWhitelistMode] = useState(false);
+  const [timeoutSec, setTimeoutSec] = useState(30);
   const { user } = useAuthStore();
 
-  // Fetch whitelist queries
+  // Load nodes for the current cluster → dropdown
+  const { data: nodes = [] } = useQuery({
+    queryKey: ['cluster-nodes', cluster],
+    queryFn: () => nodesAPI.list(cluster) as Promise<any[]>,
+  });
+
+  // Whitelist queries
   const { data: whitelist = [] } = useQuery({
     queryKey: ['query-whitelist'],
-    queryFn: async () => {
-      const response = await queryAPI.getWhitelist();
-      return response || [];
-    },
+    queryFn: () => queryAPI.getWhitelist(),
     enabled: isWhitelistMode,
   });
 
-  // Execute query mutation
   const executeQuery = useMutation({
-    mutationFn: async () => {
-      return await queryAPI.execute(cluster, selectedNode, {
+    mutationFn: () =>
+      queryAPI.execute(cluster, selectedNode, {
         query,
-        timeout,
+        timeout: timeoutSec,
         is_whitelist: isWhitelistMode,
-      });
-    },
+      }),
   });
 
   const handleExecute = () => {
     if (!selectedNode) {
-      alert('Please select a node');
+      alert('Please select a target node from the dropdown.');
       return;
     }
     executeQuery.mutate();
   };
 
-  const handleDownloadResults = () => {
-    if (!executeQuery.data?.rows) return;
-
+  const handleDownloadCSV = () => {
+    if (!executeQuery.data?.rows?.length) return;
+    const cols = executeQuery.data.columns;
     const csv = [
-      executeQuery.data.columns.join(','),
-      ...executeQuery.data.rows.map((row) =>
-        executeQuery.data!.columns.map((col) => row[col]).join(',')
-      ),
+      cols.join(','),
+      ...executeQuery.data.rows.map(row => cols.map(c => JSON.stringify(row[c] ?? '')).join(',')),
     ].join('\n');
-
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = window.URL.createObjectURL(blob);
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `query-results-${new Date().toISOString()}.csv`;
+    a.download = `query-${cluster}-${Date.now()}.csv`;
     a.click();
+    URL.revokeObjectURL(url);
   };
 
-  // Check permissions
-  const canExecuteQueries = user?.role === 'dba' || user?.role === 'admin';
+  const canExecute = user?.role === 'dba' || user?.role === 'admin';
 
-  if (!canExecuteQueries) {
+  if (!canExecute) {
     return (
       <div className="bg-db-surface border border-db-danger rounded-lg p-6 text-center">
         <AlertTriangle className="w-12 h-12 text-db-danger mx-auto mb-3" />
         <h3 className="text-lg font-semibold text-db-text mb-2">Access Denied</h3>
-        <p className="text-db-muted">
-          Only DBA and Admin roles can execute queries. Your role: <strong>{user?.role}</strong>
-        </p>
+        <p className="text-db-muted">Only DBA and Admin roles can execute queries.</p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6">
-      {/* Node Selection */}
+    <div className="space-y-4">
+
+      {/* Node selector */}
       <div className="bg-db-surface border border-db-border rounded-lg p-4">
-        <label className="block text-db-muted text-xs font-semibold uppercase mb-3">
+        <label className="block text-xs font-semibold uppercase text-db-muted mb-2">
           Target Node
         </label>
-        <input
-          type="text"
-          placeholder="Enter node hostname..."
-          value={selectedNode}
-          onChange={(e) => setSelectedNode(e.target.value)}
-          className="w-full px-3 py-2 rounded bg-db-bg border border-db-border text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent"
-        />
+        {nodes.length > 0 ? (
+          <select
+            value={selectedNode}
+            onChange={e => setSelectedNode(e.target.value)}
+            className="w-full px-3 py-2 rounded bg-db-bg border border-db-border text-db-text focus:outline-none focus:border-db-accent"
+          >
+            <option value="">— select a node —</option>
+            {nodes.map((n: any) => (
+              <option key={n.hostname ?? n.Hostname} value={n.hostname ?? n.Hostname}>
+                {n.hostname ?? n.Hostname}  ({n.host ?? n.Host}:{n.port ?? n.Port})
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            type="text"
+            placeholder="Enter node hostname (no nodes loaded)"
+            value={selectedNode}
+            onChange={e => setSelectedNode(e.target.value)}
+            className="w-full px-3 py-2 rounded bg-db-bg border border-db-border text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent"
+          />
+        )}
       </div>
 
-      {/* Query Mode */}
+      {/* Mode selector */}
       <div className="bg-db-surface border border-db-border rounded-lg p-4">
-        <div className="flex items-center gap-4 mb-4">
+        <div className="flex items-center gap-6 mb-3">
           <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="radio"
-              checked={isWhitelistMode}
-              onChange={() => setIsWhitelistMode(true)}
-              className="w-4 h-4"
-            />
-            <span className="text-db-text text-sm">Whitelist Mode (Safe)</span>
+            <input type="radio" checked={!isWhitelistMode} onChange={() => setIsWhitelistMode(false)} className="accent-db-accent" />
+            <span className="text-sm text-db-text">Free Form</span>
+            <span className="text-xs text-db-muted">(SELECT / SHOW / EXPLAIN allowed)</span>
           </label>
           <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="radio"
-              checked={!isWhitelistMode}
-              onChange={() => setIsWhitelistMode(false)}
-              className="w-4 h-4"
-            />
-            <span className="text-db-text text-sm">Free Form</span>
+            <input type="radio" checked={isWhitelistMode} onChange={() => setIsWhitelistMode(true)} className="accent-db-accent" />
+            <span className="text-sm text-db-text">Whitelist Mode</span>
+            <span className="text-xs text-db-muted">(predefined safe queries)</span>
           </label>
         </div>
 
         {isWhitelistMode && whitelist.length > 0 && (
-          <div className="mb-4">
-            <label className="block text-db-muted text-xs font-semibold uppercase mb-2">
-              Predefined Queries
-            </label>
-            <select
-              onChange={(e) => {
-                const selected = whitelist.find((q) => q.name === e.target.value);
-                if (selected) setQuery(selected.query);
-              }}
-              className="w-full px-3 py-2 rounded bg-db-bg border border-db-border text-db-text focus:outline-none focus:border-db-accent"
-            >
-              <option value="">Select a query...</option>
-              {whitelist.map((q) => (
-                <option key={q.name} value={q.name}>
-                  {q.name} {q.description ? `— ${q.description}` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+          <select
+            onChange={e => {
+              const q = whitelist.find(w => w.name === e.target.value);
+              if (q) setQuery(q.query);
+            }}
+            className="w-full px-3 py-2 rounded bg-db-bg border border-db-border text-db-text focus:outline-none focus:border-db-accent"
+          >
+            <option value="">— select a predefined query —</option>
+            {whitelist.map(q => (
+              <option key={q.name} value={q.name}>
+                {q.name}{q.description ? ` — ${q.description}` : ''}
+              </option>
+            ))}
+          </select>
         )}
       </div>
 
-      {/* Query Editor */}
+      {/* Query editor */}
       <div className="bg-db-surface border border-db-border rounded-lg p-4">
-        <label className="block text-db-muted text-xs font-semibold uppercase mb-3">Query</label>
+        <label className="block text-xs font-semibold uppercase text-db-muted mb-2">Query</label>
         <textarea
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="w-full h-48 px-3 py-2 rounded bg-db-bg border border-db-border text-db-text font-mono text-sm focus:outline-none focus:border-db-accent"
-          placeholder="SELECT * FROM ...;"
+          onChange={e => setQuery(e.target.value)}
+          rows={8}
+          className="w-full px-3 py-2 rounded bg-db-bg border border-db-border text-db-text font-mono text-sm focus:outline-none focus:border-db-accent resize-y"
+          placeholder="SELECT * FROM information_schema.TABLES LIMIT 20;"
+          spellCheck={false}
         />
       </div>
 
-      {/* Execution Controls */}
-      <div className="flex items-center gap-4">
+      {/* Controls */}
+      <div className="flex items-end gap-4">
         <div>
-          <label className="block text-db-muted text-xs font-semibold uppercase mb-2">
-            Timeout (seconds)
-          </label>
+          <label className="block text-xs font-semibold uppercase text-db-muted mb-1">Timeout (s)</label>
           <input
-            type="number"
-            value={timeout}
-            onChange={(e) => setTimeout(Number(e.target.value))}
-            min="1"
-            max="300"
+            type="number" min={1} max={300} value={timeoutSec}
+            onChange={e => setTimeoutSec(Number(e.target.value))}
             className="w-20 px-3 py-2 rounded bg-db-bg border border-db-border text-db-text focus:outline-none focus:border-db-accent"
           />
         </div>
         <div className="flex-1" />
         <button
           onClick={handleExecute}
-          disabled={executeQuery.isPending}
-          className="flex items-center gap-2 px-4 py-2 rounded bg-db-accent text-white hover:opacity-90 disabled:opacity-50"
+          disabled={executeQuery.isPending || !selectedNode}
+          className="flex items-center gap-2 px-5 py-2 rounded bg-db-accent text-white hover:opacity-90 disabled:opacity-50 font-medium"
         >
           <Play className="w-4 h-4" />
-          {executeQuery.isPending ? 'Executing...' : 'Execute'}
+          {executeQuery.isPending ? 'Executing…' : 'Execute'}
         </button>
       </div>
 
-      {/* Results */}
-      {executeQuery.isSuccess && executeQuery.data && (
-        <div className="bg-db-surface border border-db-border rounded-lg p-4">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-db-muted text-xs font-semibold uppercase">Results</h3>
-              <p className="text-xs text-db-muted mt-1">
-                {executeQuery.data.rows.length} rows • {executeQuery.data.execution_time_ms}ms
-              </p>
-            </div>
-            <button
-              onClick={handleDownloadResults}
-              className="flex items-center gap-2 px-3 py-2 rounded bg-db-border hover:bg-db-accent hover:bg-opacity-20 text-db-accent text-sm"
-            >
-              <Download className="w-4 h-4" />
-              Download CSV
-            </button>
-          </div>
-
-          <div className="overflow-x-auto max-h-96 overflow-y-auto">
-            <table className="w-full text-xs">
-              <thead className="sticky top-0 bg-db-bg">
-                <tr className="border-b border-db-border">
-                  {executeQuery.data.columns.map((col) => (
-                    <th key={col} className="text-left py-2 px-3 text-db-muted font-semibold">
-                      {col}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {executeQuery.data.rows.map((row, idx) => (
-                  <tr key={idx} className="border-b border-db-border hover:bg-db-bg">
-                    {executeQuery.data!.columns.map((col) => (
-                      <td key={col} className="py-2 px-3 text-db-text font-mono">
-                        {String(row[col] ?? '—')}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+      {/* Error */}
+      {executeQuery.isError && (
+        <div className="bg-red-950 border border-red-700 rounded-lg p-4 text-red-300">
+          <p className="font-semibold text-sm">Query Error</p>
+          <p className="text-sm mt-1 font-mono break-all">{String(executeQuery.error)}</p>
         </div>
       )}
 
-      {executeQuery.isError && (
-        <div className="bg-db-danger bg-opacity-20 border border-db-danger rounded-lg p-4 text-db-danger">
-          <p className="font-semibold">Query Error</p>
-          <p className="text-sm mt-2">{String(executeQuery.error)}</p>
+      {/* Results */}
+      {executeQuery.isSuccess && executeQuery.data && (
+        <div className="bg-db-surface border border-db-border rounded-lg overflow-hidden">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-db-border">
+            <div>
+              <span className="text-xs font-semibold uppercase text-db-muted">Results</span>
+              <span className="ml-3 text-xs text-db-muted">
+                {executeQuery.data.rows.length} rows · {executeQuery.data.execution_time_ms}ms
+              </span>
+            </div>
+            {executeQuery.data.rows.length > 0 && (
+              <button
+                onClick={handleDownloadCSV}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-db-border text-db-accent text-xs hover:opacity-80"
+              >
+                <Download className="w-3.5 h-3.5" />
+                CSV
+              </button>
+            )}
+          </div>
+          {executeQuery.data.rows.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm text-db-muted">Query returned 0 rows.</p>
+          ) : (
+            <div className="overflow-x-auto max-h-96 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-db-bg">
+                  <tr className="border-b border-db-border">
+                    {executeQuery.data.columns.map(col => (
+                      <th key={col} className="text-left py-2 px-3 text-db-muted font-semibold whitespace-nowrap">{col}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {executeQuery.data.rows.map((row, i) => (
+                    <tr key={i} className="border-b border-db-border hover:bg-db-bg">
+                      {executeQuery.data!.columns.map(col => (
+                        <td key={col} className="py-2 px-3 font-mono text-db-text whitespace-nowrap max-w-xs truncate" title={String(row[col] ?? '')}>
+                          {row[col] == null ? <span className="text-db-muted italic">NULL</span> : String(row[col])}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>
   );
 }
-
-export default QueryExecutor;
