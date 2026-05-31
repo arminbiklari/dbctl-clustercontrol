@@ -42,7 +42,7 @@ type Step struct {
 }
 
 // Manager stores and manages in-memory jobs.
-// In future phases this can be backed by a database for persistence across restarts.
+// Future phases can add PostgreSQL persistence for job history across restarts.
 type Manager struct {
 	mu   sync.RWMutex
 	jobs map[string]*Job

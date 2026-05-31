@@ -318,3 +318,96 @@ export interface NodeFilter {
   role?: 'master' | 'replica';
   status?: 'healthy' | 'lagging' | 'down';
 }
+
+// ── DBA Operations ────────────────────────────────────────────────────
+
+// Process Management
+export interface ProcessEntry {
+  id: number;
+  user: string;
+  host: string;
+  db: string;
+  command: string;
+  time_sec: number;
+  state: string;
+  info: string;
+  time_ms: number;
+  rows_sent: number;
+  rows_examined: number;
+}
+
+// Schema Browser
+export interface SchemaInfo {
+  name: string;
+}
+
+export interface TableStat {
+  name: string;
+  engine: string;
+  row_count: number;
+  avg_row_length: number;
+  data_length_mb: number;
+  index_length_mb: number;
+  free_length_mb: number;
+  collation: string;
+  comment: string;
+}
+
+export interface IndexInfo {
+  table: string;
+  non_unique: number;
+  key_name: string;
+  seq_in_index: number;
+  column_name: string;
+  collation: string;
+  cardinality: number;
+  index_type: string;
+  comment: string;
+  visible: string;
+}
+
+export interface TableDDL {
+  table: string;
+  ddl: string;
+}
+
+// Slow Query Analysis
+export interface SlowQueryDigest {
+  digest: string;
+  schema_name: string;
+  query_sample: string;
+  exec_count: number;
+  total_latency_ms: number;
+  avg_latency_ms: number;
+  max_latency_ms: number;
+  avg_rows_examined: number;
+  avg_rows_sent: number;
+}
+
+export interface SlowQuerySnapshot {
+  id: number;
+  cluster_name: string;
+  node_hostname: string;
+  snapshot_at: string;
+  digest: string;
+  schema_name?: string;
+  query_sample?: string;
+  exec_count?: number;
+  total_latency_ms?: number;
+  avg_latency_ms?: number;
+  max_latency_ms?: number;
+  avg_rows_examined?: number;
+  avg_rows_sent?: number;
+}
+
+// Variables Management
+export interface VariableChange {
+  id: number;
+  cluster_name: string;
+  node_hostname: string;
+  variable_name: string;
+  old_value?: string;
+  new_value: string;
+  changed_by: string;
+  changed_at: string;
+}

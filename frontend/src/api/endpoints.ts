@@ -14,6 +14,14 @@ import {
   QueryRequest,
   QueryResult,
   AuditEntry,
+  ProcessEntry,
+  SchemaInfo,
+  TableStat,
+  IndexInfo,
+  TableDDL,
+  SlowQueryDigest,
+  SlowQuerySnapshot,
+  VariableChange,
 } from '@/types';
 
 // The dbctld API serializes Go structs with PascalCase keys for the live
@@ -106,6 +114,10 @@ export const nodesAPI = {
       variable_name: variable,
       new_value: value,
     }),
+  getVariableHistory: (cluster: string, hostname: string, limit: number = 100) =>
+    apiClient.get<VariableChange[]>(
+      `/clusters/${cluster}/nodes/${hostname}/variables/history?limit=${limit}`
+    ),
 };
 
 // Binlog API
@@ -165,6 +177,11 @@ export const usersAPI = {
     apiClient.delete(
       `/clusters/${cluster}/users/${username}/grants?host=${host}&database=${database}`
     ),
+  changePassword: (cluster: string, username: string, host: string, newPassword: string) =>
+    apiClient.put(
+      `/clusters/${cluster}/users/${username}/password`,
+      { host, new_password: newPassword }
+    ),
 };
 
 // Jobs API
@@ -188,6 +205,65 @@ export const auditAPI = {
     if (filters?.offset) params.append('offset', filters.offset.toString());
     return apiClient.get<AuditEntry[]>(
       `/audit/log${params.toString() ? '?' + params.toString() : ''}`
+    );
+  },
+};
+
+// ── DBA Operations APIs ────────────────────────────────────────────────
+
+// Process List API
+export const processlistAPI = {
+  list: (cluster: string, hostname: string) =>
+    apiClient.get<{ processes: ProcessEntry[]; count: number }>(
+      `/clusters/${cluster}/nodes/${hostname}/processlist`
+    ),
+  kill: (cluster: string, hostname: string, id: number, killType: 'connection' | 'query') =>
+    apiClient.post<Job>(
+      `/clusters/${cluster}/nodes/${hostname}/processlist/${id}/kill`,
+      { kill_type: killType }
+    ),
+};
+
+// Schema API
+export const schemaAPI = {
+  listSchemas: (cluster: string, hostname: string) =>
+    apiClient.get<SchemaInfo[]>(
+      `/clusters/${cluster}/nodes/${hostname}/schemas`
+    ),
+  listTables: (cluster: string, hostname: string, db: string) =>
+    apiClient.get<TableStat[]>(
+      `/clusters/${cluster}/nodes/${hostname}/schemas/${db}/tables`
+    ),
+  getIndexes: (cluster: string, hostname: string, db: string, table: string) =>
+    apiClient.get<IndexInfo[]>(
+      `/clusters/${cluster}/nodes/${hostname}/schemas/${db}/tables/${table}/indexes`
+    ),
+  getTableDDL: (cluster: string, hostname: string, db: string, table: string) =>
+    apiClient.get<TableDDL>(
+      `/clusters/${cluster}/nodes/${hostname}/schemas/${db}/tables/${table}/ddl`
+    ),
+};
+
+// Slow Query API
+export const slowQueryAPI = {
+  list: (cluster: string, hostname: string, sort?: string, limit?: number) => {
+    const params = new URLSearchParams();
+    if (sort) params.append('sort', sort);
+    if (limit) params.append('limit', limit.toString());
+    return apiClient.get<SlowQueryDigest[]>(
+      `/clusters/${cluster}/nodes/${hostname}/slow-queries${params.toString() ? '?' + params.toString() : ''}`
+    );
+  },
+  takeSnapshot: (cluster: string, hostname: string) =>
+    apiClient.post(
+      `/clusters/${cluster}/nodes/${hostname}/slow-queries/snapshot`,
+      {}
+    ),
+  history: (cluster: string, hours?: number) => {
+    const params = new URLSearchParams();
+    if (hours) params.append('hours', hours.toString());
+    return apiClient.get<SlowQuerySnapshot[]>(
+      `/clusters/${cluster}/slow-queries/history${params.toString() ? '?' + params.toString() : ''}`
     );
   },
 };

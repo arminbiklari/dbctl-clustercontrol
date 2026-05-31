@@ -289,3 +289,68 @@ func (h *MetricsHandler) fetchGlobalStatus(ctx context.Context, node *store.Node
 	}
 	return result, rows.Err()
 }
+
+// GetInnoDBStatus returns the SHOW ENGINE INNODB STATUS output for a node.
+func (h *MetricsHandler) GetInnoDBStatus(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	hostname := chi.URLParam(r, "hostname")
+
+	c, err := h.repo.Get(r.Context(), clusterName)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "cluster not found")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Find the node
+	var targetNode *store.Node
+	for _, n := range c.Nodes {
+		if n.Hostname == hostname {
+			targetNode = n
+			break
+		}
+	}
+	if targetNode == nil {
+		respondError(w, http.StatusNotFound, "node not found")
+		return
+	}
+
+	// Get credentials
+	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+		return
+	}
+	defer credentials.ZeroBytes(mgmtPwd)
+
+	// Connect to node
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
+		Hostname: targetNode.Hostname,
+		Host:     targetNode.Host,
+		Port:     targetNode.Port,
+	}, mgmtUser, mgmtPwd)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "connection error: "+err.Error())
+		return
+	}
+	defer client.Close()
+
+	// Query SHOW ENGINE INNODB STATUS
+	var engine, status string
+	err = client.QueryRowContext(ctx, queries.ShowEngineInnoDBStatus).Scan(&engine, &status)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "query error: "+err.Error())
+		return
+	}
+
+	respondOK(w, map[string]string{
+		"engine": engine,
+		"status": status,
+	})
+}

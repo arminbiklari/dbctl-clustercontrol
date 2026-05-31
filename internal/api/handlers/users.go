@@ -212,6 +212,51 @@ func (h *UserHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	respondOK(w, map[string]string{"message": "privileges revoked"})
 }
 
+// ChangePassword changes the password for a user.
+func (h *UserHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	username := chi.URLParam(r, "username")
+
+	type changePassRequest struct {
+		Host        string `json:"host"`
+		NewPassword string `json:"new_password"`
+	}
+	var req changePassRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+
+	if req.Host == "" {
+		req.Host = "%"
+	}
+
+	if req.NewPassword == "" {
+		respondError(w, http.StatusBadRequest, "new_password is required")
+		return
+	}
+
+	client, _, err := h.mgmtClient(r)
+	if err != nil {
+		h.log.Error().Err(err).Str("cluster", clusterName).Msg("mgmt client error")
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	newPwd := []byte(req.NewPassword)
+	if err := users.NewManager(client).ChangePassword(ctx, username, req.Host, newPwd); err != nil {
+		h.log.Error().Err(err).Str("cluster", clusterName).Str("user", username).Msg("change password failed")
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	respondOK(w, map[string]string{"message": "password changed successfully"})
+}
+
 // mgmtClient opens a connection to the cluster writer node using management credentials.
 func (h *UserHandler) mgmtClient(r *http.Request) (*mysqlclient.NodeClient, string, error) {
 	name := chi.URLParam(r, "cluster")

@@ -204,3 +204,316 @@ func (h *ReplicationHandler) clusterOrError(w http.ResponseWriter, r *http.Reque
 	}
 	return c, nil
 }
+
+// SetReplicationDelay sets the replication delay on a replica node.
+func (h *ReplicationHandler) SetReplicationDelay(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	hostname := chi.URLParam(r, "hostname")
+
+	type delayRequest struct {
+		DelaySec int `json:"delay_seconds"`
+	}
+	var req delayRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+
+	c, err := h.clusterOrError(w, r, clusterName)
+	if err != nil {
+		return
+	}
+
+	// Find the node
+	var targetNode *store.Node
+	for _, n := range c.Nodes {
+		if n.Hostname == hostname {
+			targetNode = n
+			break
+		}
+	}
+	if targetNode == nil {
+		respondError(w, http.StatusNotFound, "node not found")
+		return
+	}
+
+	job := h.jobs.Create("set_replication_delay", clusterName)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+
+		h.jobs.Start(job.ID)
+		h.jobs.AddStep(job.ID, jobs.Step{
+			Number: 1, Name: "Setting replication delay", Target: hostname, Status: "running",
+		})
+
+		// Get management credentials
+		mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(ctx, c)
+		if err != nil {
+			h.jobs.AddStep(job.ID, jobs.Step{
+				Number: 1, Name: "Credential error", Target: hostname, Status: "failed", Detail: err.Error(),
+			})
+			h.jobs.Fail(job.ID, err)
+			return
+		}
+		defer credentials.ZeroBytes(mgmtPwd)
+
+		// Connect to node
+		client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
+			Hostname: targetNode.Hostname,
+			Host:     targetNode.Host,
+			Port:     targetNode.Port,
+		}, mgmtUser, mgmtPwd)
+		if err != nil {
+			h.jobs.AddStep(job.ID, jobs.Step{
+				Number: 1, Name: "Connection error", Target: hostname, Status: "failed", Detail: err.Error(),
+			})
+			h.jobs.Fail(job.ID, err)
+			return
+		}
+		defer client.Close()
+
+		// Detect MySQL version
+		var version string
+		err = client.QueryRowContext(ctx, "SELECT VERSION()").Scan(&version)
+		if err != nil {
+			h.jobs.AddStep(job.ID, jobs.Step{
+				Number: 1, Name: "Version detection failed", Target: hostname, Status: "failed", Detail: err.Error(),
+			})
+			h.jobs.Fail(job.ID, err)
+			return
+		}
+
+		// Build appropriate SQL for version
+		var delaySql string
+		if version[0] == '8' {
+			delaySql = `CHANGE REPLICATION SOURCE TO SOURCE_DELAY = ` + string(rune(req.DelaySec))
+		} else {
+			delaySql = `CHANGE MASTER TO MASTER_DELAY = ` + string(rune(req.DelaySec))
+		}
+
+		_, err = client.ExecContext(ctx, delaySql)
+		if err != nil {
+			h.jobs.AddStep(job.ID, jobs.Step{
+				Number: 1, Name: "Delay config failed", Target: hostname, Status: "failed", Detail: err.Error(),
+			})
+			h.jobs.Fail(job.ID, err)
+			return
+		}
+
+		h.jobs.AddStep(job.ID, jobs.Step{
+			Number: 1, Name: "Replication delay configured", Target: hostname, Status: "ok",
+		})
+
+		h.jobs.Complete(job.ID, map[string]interface{}{
+			"delay_seconds": req.DelaySec,
+		})
+	}()
+
+	respondOK(w, job)
+}
+
+// StopReplica stops replication on a node.
+func (h *ReplicationHandler) StopReplica(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	hostname := chi.URLParam(r, "hostname")
+
+	type replicaRequest struct {
+		Channel string `json:"channel,omitempty"`
+	}
+	var req replicaRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+
+	c, err := h.clusterOrError(w, r, clusterName)
+	if err != nil {
+		return
+	}
+
+	// Find the node
+	var targetNode *store.Node
+	for _, n := range c.Nodes {
+		if n.Hostname == hostname {
+			targetNode = n
+			break
+		}
+	}
+	if targetNode == nil {
+		respondError(w, http.StatusNotFound, "node not found")
+		return
+	}
+
+	job := h.jobs.Create("stop_replica", clusterName)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+
+		h.jobs.Start(job.ID)
+		h.jobs.AddStep(job.ID, jobs.Step{
+			Number: 1, Name: "Stopping replication", Target: hostname, Status: "running",
+		})
+
+		// Get management credentials
+		mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(ctx, c)
+		if err != nil {
+			h.jobs.AddStep(job.ID, jobs.Step{
+				Number: 1, Name: "Credential error", Target: hostname, Status: "failed", Detail: err.Error(),
+			})
+			h.jobs.Fail(job.ID, err)
+			return
+		}
+		defer credentials.ZeroBytes(mgmtPwd)
+
+		// Connect to node
+		client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
+			Hostname: targetNode.Hostname,
+			Host:     targetNode.Host,
+			Port:     targetNode.Port,
+		}, mgmtUser, mgmtPwd)
+		if err != nil {
+			h.jobs.AddStep(job.ID, jobs.Step{
+				Number: 1, Name: "Connection error", Target: hostname, Status: "failed", Detail: err.Error(),
+			})
+			h.jobs.Fail(job.ID, err)
+			return
+		}
+		defer client.Close()
+
+		// Execute STOP REPLICA (try 8.0 first, then fallback to 5.7)
+		stopSql := `STOP REPLICA`
+		if req.Channel != "" {
+			stopSql += ` FOR CHANNEL '` + req.Channel + `'`
+		}
+
+		_, err = client.ExecContext(ctx, stopSql)
+		if err != nil {
+			// Try 5.7 syntax
+			stopSql = `STOP SLAVE`
+			if req.Channel != "" {
+				stopSql += ` FOR CHANNEL '` + req.Channel + `'`
+			}
+			_, err = client.ExecContext(ctx, stopSql)
+			if err != nil {
+				h.jobs.AddStep(job.ID, jobs.Step{
+					Number: 1, Name: "Stop replica failed", Target: hostname, Status: "failed", Detail: err.Error(),
+				})
+				h.jobs.Fail(job.ID, err)
+				return
+			}
+		}
+
+		h.jobs.AddStep(job.ID, jobs.Step{
+			Number: 1, Name: "Replication stopped", Target: hostname, Status: "ok",
+		})
+
+		h.jobs.Complete(job.ID, nil)
+	}()
+
+	respondOK(w, job)
+}
+
+// StartReplica starts replication on a node.
+func (h *ReplicationHandler) StartReplica(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	hostname := chi.URLParam(r, "hostname")
+
+	type replicaRequest struct {
+		Channel string `json:"channel,omitempty"`
+	}
+	var req replicaRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+
+	c, err := h.clusterOrError(w, r, clusterName)
+	if err != nil {
+		return
+	}
+
+	// Find the node
+	var targetNode *store.Node
+	for _, n := range c.Nodes {
+		if n.Hostname == hostname {
+			targetNode = n
+			break
+		}
+	}
+	if targetNode == nil {
+		respondError(w, http.StatusNotFound, "node not found")
+		return
+	}
+
+	job := h.jobs.Create("start_replica", clusterName)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+
+		h.jobs.Start(job.ID)
+		h.jobs.AddStep(job.ID, jobs.Step{
+			Number: 1, Name: "Starting replication", Target: hostname, Status: "running",
+		})
+
+		// Get management credentials
+		mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(ctx, c)
+		if err != nil {
+			h.jobs.AddStep(job.ID, jobs.Step{
+				Number: 1, Name: "Credential error", Target: hostname, Status: "failed", Detail: err.Error(),
+			})
+			h.jobs.Fail(job.ID, err)
+			return
+		}
+		defer credentials.ZeroBytes(mgmtPwd)
+
+		// Connect to node
+		client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
+			Hostname: targetNode.Hostname,
+			Host:     targetNode.Host,
+			Port:     targetNode.Port,
+		}, mgmtUser, mgmtPwd)
+		if err != nil {
+			h.jobs.AddStep(job.ID, jobs.Step{
+				Number: 1, Name: "Connection error", Target: hostname, Status: "failed", Detail: err.Error(),
+			})
+			h.jobs.Fail(job.ID, err)
+			return
+		}
+		defer client.Close()
+
+		// Execute START REPLICA (try 8.0 first, then fallback to 5.7)
+		startSql := `START REPLICA`
+		if req.Channel != "" {
+			startSql += ` FOR CHANNEL '` + req.Channel + `'`
+		}
+
+		_, err = client.ExecContext(ctx, startSql)
+		if err != nil {
+			// Try 5.7 syntax
+			startSql = `START SLAVE`
+			if req.Channel != "" {
+				startSql += ` FOR CHANNEL '` + req.Channel + `'`
+			}
+			_, err = client.ExecContext(ctx, startSql)
+			if err != nil {
+				h.jobs.AddStep(job.ID, jobs.Step{
+					Number: 1, Name: "Start replica failed", Target: hostname, Status: "failed", Detail: err.Error(),
+				})
+				h.jobs.Fail(job.ID, err)
+				return
+			}
+		}
+
+		h.jobs.AddStep(job.ID, jobs.Step{
+			Number: 1, Name: "Replication started", Target: hostname, Status: "ok",
+		})
+
+		h.jobs.Complete(job.ID, nil)
+	}()
+
+	respondOK(w, job)
+}
