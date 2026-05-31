@@ -90,3 +90,32 @@ type NodeInput struct {
 	IsBackupNode         bool
 	IsDataNode           bool
 }
+
+// VariableChange represents a single SET GLOBAL operation audit trail entry.
+type VariableChange struct {
+	ID            int64     `json:"id"`
+	ClusterName   string    `json:"cluster_name"`
+	NodeHostname  string    `json:"node_hostname"`
+	VariableName  string    `json:"variable_name"`
+	OldValue      *string   `json:"old_value"`
+	NewValue      string    `json:"new_value"`
+	ChangedBy     string    `json:"changed_by"`
+	ChangedAt     time.Time `json:"changed_at"`
+}
+
+// SlowQuerySnapshot represents a periodic snapshot of slow query digest data from performance_schema.
+type SlowQuerySnapshot struct {
+	ID              int64    `json:"id"`
+	ClusterName     string   `json:"cluster_name"`
+	NodeHostname    string   `json:"node_hostname"`
+	SnapshotAt      time.Time `json:"snapshot_at"`
+	Digest          string   `json:"digest"`
+	SchemaName      *string  `json:"schema_name"`
+	QuerySample     *string  `json:"query_sample"`
+	ExecCount       *int64   `json:"exec_count"`
+	TotalLatencyMs  *float64 `json:"total_latency_ms"`
+	AvgLatencyMs    *float64 `json:"avg_latency_ms"`
+	MaxLatencyMs    *float64 `json:"max_latency_ms"`
+	AvgRowsExamined *float64 `json:"avg_rows_examined"`
+	AvgRowsSent     *float64 `json:"avg_rows_sent"`
+}

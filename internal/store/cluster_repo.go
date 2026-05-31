@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,14 @@ type ClusterRepo interface {
 	SetEncryptedManagementPassword(ctx context.Context, clusterID uuid.UUID, enc []byte) error
 	// GetEncryptedPasswords returns the stored encrypted blobs; either may be nil.
 	GetEncryptedPasswords(ctx context.Context, clusterID uuid.UUID) (replEnc, mgmtEnc []byte, err error)
+
+	// Variable changes audit trail
+	InsertVariableChange(ctx context.Context, vc *VariableChange) error
+	ListVariableChanges(ctx context.Context, clusterName, nodeHostname string, limit int) ([]*VariableChange, error)
+
+	// Slow query snapshots
+	InsertSlowQuerySnapshot(ctx context.Context, s *SlowQuerySnapshot) error
+	ListSlowQuerySnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*SlowQuerySnapshot, error)
 }
 
 type pgClusterRepo struct{ pool *Pool }
@@ -344,4 +353,142 @@ func (r *pgClusterRepo) GetEncryptedPasswords(ctx context.Context, clusterID uui
 		return nil, nil, fmt.Errorf("cluster id %s: %w", clusterID, ErrNotFound)
 	}
 	return replEnc, mgmtEnc, err
+}
+
+// ── Variable Changes (Audit Trail) ────────────────────────────────────────────
+
+func (r *pgClusterRepo) InsertVariableChange(ctx context.Context, vc *VariableChange) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO variable_changes (cluster_name, node_hostname, variable_name, old_value, new_value, changed_by, changed_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`, vc.ClusterName, vc.NodeHostname, vc.VariableName, vc.OldValue, vc.NewValue, vc.ChangedBy, vc.ChangedAt)
+	return err
+}
+
+func (r *pgClusterRepo) ListVariableChanges(ctx context.Context, clusterName, nodeHostname string, limit int) ([]*VariableChange, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, cluster_name, node_hostname, variable_name, old_value, new_value, changed_by, changed_at
+		FROM variable_changes
+		WHERE cluster_name = $1 AND node_hostname = $2
+		ORDER BY changed_at DESC
+		LIMIT $3
+	`, clusterName, nodeHostname, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var changes []*VariableChange
+	for rows.Next() {
+		vc := &VariableChange{}
+		if err := rows.Scan(&vc.ID, &vc.ClusterName, &vc.NodeHostname, &vc.VariableName, &vc.OldValue, &vc.NewValue, &vc.ChangedBy, &vc.ChangedAt); err != nil {
+			return nil, err
+		}
+		changes = append(changes, vc)
+	}
+	return changes, rows.Err()
+}
+
+// ── Slow Query Snapshots ──────────────────────────────────────────────────────
+
+func (r *pgClusterRepo) InsertSlowQuerySnapshot(ctx context.Context, s *SlowQuerySnapshot) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO slow_query_snapshots (cluster_name, node_hostname, snapshot_at, digest, schema_name, query_sample,
+										  exec_count, total_latency_ms, avg_latency_ms, max_latency_ms, avg_rows_examined, avg_rows_sent)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	`, s.ClusterName, s.NodeHostname, s.SnapshotAt, s.Digest, s.SchemaName, s.QuerySample,
+		s.ExecCount, s.TotalLatencyMs, s.AvgLatencyMs, s.MaxLatencyMs, s.AvgRowsExamined, s.AvgRowsSent)
+	return err
+}
+
+func (r *pgClusterRepo) ListSlowQuerySnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*SlowQuerySnapshot, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, cluster_name, node_hostname, snapshot_at, digest, schema_name, query_sample,
+			   exec_count, total_latency_ms, avg_latency_ms, max_latency_ms, avg_rows_examined, avg_rows_sent
+		FROM slow_query_snapshots
+		WHERE cluster_name = $1 AND node_hostname = $2 AND snapshot_at >= $3
+		ORDER BY snapshot_at DESC
+	`, clusterName, nodeHostname, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var snapshots []*SlowQuerySnapshot
+	for rows.Next() {
+		s := &SlowQuerySnapshot{}
+		if err := rows.Scan(&s.ID, &s.ClusterName, &s.NodeHostname, &s.SnapshotAt, &s.Digest, &s.SchemaName, &s.QuerySample,
+			&s.ExecCount, &s.TotalLatencyMs, &s.AvgLatencyMs, &s.MaxLatencyMs, &s.AvgRowsExamined, &s.AvgRowsSent); err != nil {
+			return nil, err
+		}
+		snapshots = append(snapshots, s)
+	}
+	return snapshots, rows.Err()
+}
+
+// ── Jobs (Persistence) ───────────────────────────────────────────────────────
+// These methods implement the jobs.Store interface for persisting job data to PostgreSQL.
+
+// JobRow represents a job row in the database (for type compatibility).
+type JobRow struct {
+	ID        string
+	Type      string
+	Cluster   string
+	Status    string
+	StartedAt time.Time
+	UpdatedAt time.Time
+	FinishedAt *time.Time
+	ErrorMsg  *string
+	Result    *string
+	CreatedAt time.Time
+}
+
+// StepRow represents a job step row in the database (for type compatibility).
+type StepRow struct {
+	Number    int
+	Name      string
+	Target    string
+	Status    string
+	Detail    *string
+	Timestamp time.Time
+}
+
+func (r *pgClusterRepo) InsertJob(ctx context.Context, jobID, jobType, cluster string, startedAt time.Time) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO jobs (id, job_type, cluster_name, status, started_at, updated_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`, jobID, jobType, cluster, "pending", startedAt, startedAt, startedAt)
+	return err
+}
+
+func (r *pgClusterRepo) UpdateJob(ctx context.Context, jobID, status, errorMsg string, finishedAt *time.Time, resultJSON []byte, updatedAt time.Time) error {
+	var resultVal interface{} = nil
+	if len(resultJSON) > 0 {
+		resultVal = resultJSON
+	}
+
+	errorPtr := (*string)(nil)
+	if errorMsg != "" {
+		errorPtr = &errorMsg
+	}
+
+	_, err := r.pool.Exec(ctx, `
+		UPDATE jobs
+		SET status = $1, updated_at = $2, finished_at = $3, error_msg = $4, result = $5
+		WHERE id = $6
+	`, status, updatedAt, finishedAt, errorPtr, resultVal, jobID)
+	return err
+}
+
+func (r *pgClusterRepo) AppendJobStep(ctx context.Context, jobID string, stepNumber int, stepName, target, status, detail string, ts time.Time) error {
+	detailPtr := (*string)(nil)
+	if detail != "" {
+		detailPtr = &detail
+	}
+
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO job_steps (job_id, step_number, name, target, status, detail, ts)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`, jobID, stepNumber, stepName, target, status, detailPtr, ts)
+	return err
 }

@@ -11,6 +11,12 @@ import BinlogViewer from './components/BinlogViewer';
 import QueryExecutor from './components/QueryExecutor';
 import ReplicationPanel from './components/ReplicationPanel';
 import JobsPanel from './components/JobsPanel';
+import { VariablesEditor } from './components/VariablesEditor';
+import { ProcessList } from './components/ProcessList';
+import { SchemaExplorer } from './components/SchemaExplorer';
+import { SlowQueryAnalyzer } from './components/SlowQueryAnalyzer';
+import { UserManagement } from './components/UserManagement';
+import { AuditLog } from './components/AuditLog';
 import SettingsPage from './pages/SettingsPage';
 import Logo from './components/Logo';
 import { useAuthStore } from './stores/auth';
@@ -26,7 +32,7 @@ const queryClient = new QueryClient({
   },
 });
 
-type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'settings';
+type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'variables' | 'processlist' | 'schema' | 'slowqueries' | 'users' | 'audit' | 'settings';
 
 function App() {
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
@@ -160,6 +166,66 @@ function App() {
                 >
                   Jobs
                 </button>
+                <button
+                  onClick={() => setCurrentView('variables')}
+                  className={`px-3 py-1 rounded text-sm ${
+                    currentView === 'variables'
+                      ? 'bg-db-accent text-white'
+                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                  }`}
+                >
+                  Variables
+                </button>
+                <button
+                  onClick={() => setCurrentView('processlist')}
+                  className={`px-3 py-1 rounded text-sm ${
+                    currentView === 'processlist'
+                      ? 'bg-db-accent text-white'
+                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                  }`}
+                >
+                  Process
+                </button>
+                <button
+                  onClick={() => setCurrentView('schema')}
+                  className={`px-3 py-1 rounded text-sm ${
+                    currentView === 'schema'
+                      ? 'bg-db-accent text-white'
+                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                  }`}
+                >
+                  Schema
+                </button>
+                <button
+                  onClick={() => setCurrentView('slowqueries')}
+                  className={`px-3 py-1 rounded text-sm ${
+                    currentView === 'slowqueries'
+                      ? 'bg-db-accent text-white'
+                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                  }`}
+                >
+                  Slow Queries
+                </button>
+                <button
+                  onClick={() => setCurrentView('users')}
+                  className={`px-3 py-1 rounded text-sm ${
+                    currentView === 'users'
+                      ? 'bg-db-accent text-white'
+                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                  }`}
+                >
+                  Users
+                </button>
+                <button
+                  onClick={() => setCurrentView('audit')}
+                  className={`px-3 py-1 rounded text-sm ${
+                    currentView === 'audit'
+                      ? 'bg-db-accent text-white'
+                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                  }`}
+                >
+                  Audit
+                </button>
               </div>
             </div>}
 
@@ -192,6 +258,12 @@ function App() {
                   {currentView === 'query' && <QueryExecutor cluster={selectedCluster} />}
                   {currentView === 'replication' && <ReplicationPanel cluster={selectedCluster} />}
                   {currentView === 'jobs' && <JobsPanel cluster={selectedCluster} />}
+                  {currentView === 'variables' && <VariablesEditor cluster={selectedCluster} />}
+                  {currentView === 'processlist' && <ProcessList cluster={selectedCluster} />}
+                  {currentView === 'schema' && <SchemaExplorer cluster={selectedCluster} />}
+                  {currentView === 'slowqueries' && <SlowQueryAnalyzer cluster={selectedCluster} />}
+                  {currentView === 'users' && <UserManagement cluster={selectedCluster} />}
+                  {currentView === 'audit' && <AuditLog />}
                 </>
               )}
             </div>

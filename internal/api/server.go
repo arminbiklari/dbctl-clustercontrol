@@ -84,6 +84,9 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		binlogH := handlers.NewBinlogHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		nodeH := handlers.NewNodeHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
 		queryH := handlers.NewQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.AuditLog, deps.Executor, deps.Log)
+		processlistH := handlers.NewProcessListHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
+		schemaH := handlers.NewSchemaHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
+		slowQueryH := handlers.NewSlowQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 
 		// ── Admin (CRUD + credentials) handler ────────────────────────────
 		adminClusterH := handlers.NewClusterAdminHandler(deps.Repo, deps.Factory, deps.Creds, deps.Vault, deps.Log)
@@ -112,8 +115,22 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 					r.Post("/{hostname}/action", nodeH.NodeAction)
 					r.Get("/{hostname}/variables", nodeH.GetVariables)
 					r.Post("/{hostname}/variables", nodeH.SetVariable)
+					r.Get("/{hostname}/variables/history", nodeH.GetVariableHistory)
 					r.Post("/{hostname}/query", queryH.ExecuteQuery)
+					r.Get("/{hostname}/processlist", processlistH.GetProcessList)
+					r.Post("/{hostname}/processlist/{id}/kill", processlistH.KillProcess)
+					r.Get("/{hostname}/schemas", schemaH.ListSchemas)
+					r.Get("/{hostname}/innodb-status", metricsH.GetInnoDBStatus)
+					r.Get("/{hostname}/slow-queries", slowQueryH.GetSlowQueries)
+					r.Post("/{hostname}/slow-queries/snapshot", slowQueryH.TakeSnapshot)
+					r.Route("/{hostname}/schemas/{db}/tables", func(r chi.Router) {
+						r.Get("/", schemaH.ListTables)
+						r.Get("/{table}/indexes", schemaH.GetIndexes)
+						r.Get("/{table}/ddl", schemaH.GetTableDDL)
+					})
 				})
+
+				r.Get("/slow-queries/history", slowQueryH.GetHistory)
 
 				r.Route("/credentials", func(r chi.Router) {
 					r.Put("/", adminClusterH.SetCredentials)
@@ -130,6 +147,12 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Post("/change-master/dry-run", replH.ChangeMasterDryRun)
 		})
 
+		r.Route("/clusters/{cluster}/nodes/{hostname}/replication", func(r chi.Router) {
+			r.Post("/delay", replH.SetReplicationDelay)
+			r.Post("/stop", replH.StopReplica)
+			r.Post("/start", replH.StartReplica)
+		})
+
 		userH := handlers.NewUserHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		r.Route("/clusters/{cluster}/users", func(r chi.Router) {
 			r.Get("/", userH.List)
@@ -138,6 +161,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Delete("/{username}", userH.Drop)
 			r.Post("/{username}/grants", userH.Grant)
 			r.Delete("/{username}/grants", userH.Revoke)
+			r.Put("/{username}/password", userH.ChangePassword)
 		})
 
 		jobH := handlers.NewJobHandler(deps.Jobs)
