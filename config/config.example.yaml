@@ -1,58 +1,68 @@
 # dbctl configuration — copy to config.yaml and fill in your values.
 # config.yaml must NOT be committed to git.
-# All secrets are read from environment variables — never written here.
 
-# ── Inventory ─────────────────────────────────────────────────────────────────
-# Complete path to the Ansible inventory environment directory.
-# Point directly to the environment subfolder (prod / stage / sotoon).
-# Do NOT include a trailing slash.
+# ── Internal PostgreSQL (config store) ────────────────────────────────────────
+# dbctld stores all cluster topology and credential metadata here.
+# Credentials are read from environment variables at startup.
 #
-# Examples:
-#   inventory_path: /home/dba/inventories/dba/inventory/prod
-#   inventory_path: /home/dba/inventories/dba/inventory/stage
-inventory_path: /path/to/inventories/dba/inventory/stage
+#   export DBCTL_DB_USER=dbctld
+#   export DBCTL_DB_PASSWORD=your-postgres-password
+database:
+  host: localhost
+  port: 5432
+  name: dbctld
+  user_env_var: DBCTL_DB_USER       # env var holding the PostgreSQL username
+  pwd_env_var: DBCTL_DB_PASSWORD    # env var holding the PostgreSQL password
+  ssl_mode: disable                  # disable | require | verify-full
 
-# ── MySQL connection ──────────────────────────────────────────────────────────
+# ── HashiCorp Vault (optional, production) ────────────────────────────────────
+# When enabled, Vault's Database Secret Engine generates short-lived dynamic
+# MySQL credentials for each cluster instead of using stored passwords.
+#
+# Auth: AppRole (preferred) → static token (fallback)
+#   export VAULT_ROLE_ID=<role-id>          # AppRole
+#   export VAULT_SECRET_ID=<secret-id>      # AppRole
+#   export VAULT_TOKEN=hvs.xxxxx            # fallback
+vault:
+  enabled: false
+  address: "https://127.0.0.1:8200"
+  tls_skip_verify: false            # set true only for self-signed in dev
+  auth:
+    role_id_env_var: VAULT_ROLE_ID
+    secret_id_env_var: VAULT_SECRET_ID
+    token_env_var: VAULT_TOKEN
+  database:
+    mount: database                 # Vault DB SE mount path
+
+# ── MySQL cluster credential backend ─────────────────────────────────────────
+# Controls how MySQL passwords are sourced at runtime.
+#
+# "store"          — Passwords encrypted with AES-256-GCM and stored in PostgreSQL.
+#                    export DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+#                    Recommended for dev and simple deployments.
+#
+# "vault_db_engine" — Vault Database Secret Engine issues dynamic MySQL credentials.
+#                    Requires vault.enabled = true. Recommended for production.
+credentials:
+  backend: store
+  encryption_key_env: DBCTL_ENCRYPTION_KEY
+
+# ── MySQL connection settings ─────────────────────────────────────────────────
+# These control connection behaviour for all MySQL clusters.
+# Usernames and passwords are stored per-cluster in the config database.
 mysql:
   port: 3306
-  connect_timeout: 5
-  query_timeout: 30
+  connect_timeout: 5    # seconds
+  query_timeout: 30     # seconds
   tls_enabled: false
 
-  # Replication user: used for SHOW REPLICA STATUS, CHANGE REPLICATION SOURCE TO.
-  # Password comes from the vault-encrypted mysql_replication_user_password in inventory.
-  # Must match mysql_replication_user_username in the Ansible role defaults.
-  replication_user: infra-replication-user
-  replication_password_env_var: DBCTL_REPLICATION_PASSWORD
-
-  # Management (admin) user: used for CREATE USER, GRANT, REVOKE, DROP USER.
-  # Password is read from DBCTL_MANAGEMENT_PASSWORD env var at startup.
-  # export DBCTL_MANAGEMENT_PASSWORD="your-admin-password"
-  management_user: a_biklari
-  management_password_env_var: DBCTL_MANAGEMENT_PASSWORD
-
-# ── HTTP server (dbctld only) ─────────────────────────────────────────────────
+# ── HTTP server ───────────────────────────────────────────────────────────────
 server:
   listen: "0.0.0.0:8081"
-  api_key: ""   # set via DBCTL_SERVER_API_KEY env var or here
-
-# ── Credentials backend ───────────────────────────────────────────────────────
-credentials:
-  provider: ansible_vault
-
-  ansible_vault:
-    # export ANSIBLE_VAULT_PASSWORD="your-vault-password"
-
-    password_env_var: ANSIBLE_VAULT_PASSWORD
-
-  hashicorp_vault:
-    address: "https://vault.example.com"
-    token_env_var: VAULT_TOKEN
-    mount_path: secret
-    path_prefix: dbctl/prod
+  api_key: ""             # optional bearer token; set via DBCTL_SERVER_API_KEY env var
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 log:
-  level: info
-  format: console
+  level: info             # debug | info | warn | error
+  format: console         # console | json
   # file: /var/log/dbctl/dbctl.log

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useAuthStore } from '@/stores/auth';
+import Logo from './Logo';
 
 function Login() {
   const [username, setUsername] = useState('');
@@ -48,9 +49,9 @@ function Login() {
       <div className="w-full max-w-md">
         <div className="bg-db-surface border border-db-border rounded-lg shadow-lg p-8">
           {/* Logo */}
-          <div className="text-center mb-8">
-            <h1 className="text-4xl font-bold text-db-accent mb-2">dbctl</h1>
-            <p className="text-db-muted">MySQL Cluster Control Panel</p>
+          <div className="flex flex-col items-center mb-8">
+            <Logo size={48} variant="full" />
+            <p className="text-db-muted text-sm mt-2">MySQL Cluster Control Panel</p>
           </div>
 
           {/* Error Message */}

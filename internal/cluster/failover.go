@@ -5,75 +5,48 @@ import (
 	"fmt"
 	"time"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/replication"
 )
 
 // ChangeMasterOptions controls the behaviour of the change-master workflow.
 type ChangeMasterOptions struct {
-	// PreferredMaster pins a specific node as the new master.
-	// If empty, the best candidate is selected automatically.
-	PreferredMaster string
-
-	// DryRun logs every step but executes no SQL.
-	DryRun bool
-
-	// AllowBackupNode allows _is_backup_node hosts to be promoted.
-	AllowBackupNode bool
-
-	// AllowDataNode allows _is_data_node hosts to be promoted.
-	AllowDataNode bool
-
-	// SkipMasterCheck bypasses the check that the current master is unreachable.
-	// Use in planned failovers where the master is still running.
-	SkipMasterCheck bool
-
-	// WaitReplicaTimeoutSeconds is how long to wait for each replica to catch
-	// up and start replication after CHANGE REPLICATION SOURCE TO.
+	PreferredMaster           string
+	DryRun                    bool
+	AllowBackupNode           bool
+	AllowDataNode             bool
+	SkipMasterCheck           bool
 	WaitReplicaTimeoutSeconds int
 }
 
 // DefaultChangeMasterOptions returns safe defaults.
 func DefaultChangeMasterOptions() ChangeMasterOptions {
-	return ChangeMasterOptions{
-		WaitReplicaTimeoutSeconds: 30,
-	}
+	return ChangeMasterOptions{WaitReplicaTimeoutSeconds: 30}
 }
 
 // ChangeMasterResult summarises the outcome of a change-master workflow.
 type ChangeMasterResult struct {
-	NewMaster      string
-	OldMaster      string
+	NewMaster       string
+	OldMaster       string
 	ReplicasUpdated []string
 	ReplicasFailed  []string
-	DryRun         bool
-	Duration       time.Duration
-	Steps          []StepResult
+	DryRun          bool
+	Duration        time.Duration
+	Steps           []StepResult
 }
 
 // StepResult captures the outcome of one workflow step.
 type StepResult struct {
 	Number int
 	Name   string
-	Target string // node hostname
+	Target string
 	OK     bool
 	Err    error
 	Detail string
 }
 
 // ChangeMaster executes the full change-master workflow on the cluster.
-//
-// Workflow (each step is logged with step number, name, and outcome):
-//  1. Collect current status from all nodes
-//  2. Identify current master
-//  3. Verify master is unreachable (unless SkipMasterCheck)
-//  4. Rank replica candidates
-//  5. Select new master
-//  6. Stop replication on candidate node
-//  7. Wait for relay log flush on candidate
-//  8. For each remaining replica: STOP → CHANGE SOURCE → START → verify
-//  9. Emit summary
 func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*ChangeMasterResult, error) {
 	start := time.Now()
 	opLog := m.log.WithOperation("change_master")
@@ -89,7 +62,6 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 		}
 	}
 
-	// ── Step 1: Collect status ──────────────────────────────────────────────
 	opLog.Step(1, "collect_status", "collecting replication status from all nodes")
 	inspection, err := m.Inspect(ctx)
 	if err != nil {
@@ -98,7 +70,6 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 	}
 	addStep(1, "collect_status", "", true, nil, fmt.Sprintf("%d nodes inspected", len(inspection.Nodes)))
 
-	// Build status list and node maps
 	var statuses []*replication.NodeStatus
 	for _, ni := range inspection.Nodes {
 		if ni.Status != nil {
@@ -107,7 +78,6 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 	}
 	isBackup, isData := m.nodeRoleMap()
 
-	// ── Step 2: Identify current master ────────────────────────────────────
 	opLog.Step(2, "identify_master", "identifying current master node")
 	var currentMaster *replication.NodeStatus
 	for _, s := range statuses {
@@ -123,12 +93,11 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 		addStep(2, "identify_master", "", true, nil, "no reachable master found (failover scenario)")
 	}
 
-	// ── Step 3: Verify master is unreachable (unless SkipMasterCheck) ──────
 	opLog.Step(3, "check_master_availability", "checking whether master is unreachable")
 	if currentMaster != nil && currentMaster.Reachable && !opts.SkipMasterCheck {
 		err := fmt.Errorf(
-			"current master %s is still reachable; use --skip-master-check for a planned failover "+
-				"or wait until the master goes down", currentMaster.Hostname,
+			"current master %s is still reachable; use --skip-master-check for a planned failover",
+			currentMaster.Hostname,
 		)
 		addStep(3, "check_master_availability", currentMaster.Hostname, false, err, "")
 		return result, err
@@ -139,7 +108,6 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 		addStep(3, "check_master_availability", "", true, nil, "master is unreachable or absent")
 	}
 
-	// ── Step 4: Rank candidates ────────────────────────────────────────────
 	opLog.Step(4, "rank_candidates", "ranking replica candidates for promotion")
 	analyzeOpts := replication.AnalyzeOptions{
 		AllowBackupNode: opts.AllowBackupNode,
@@ -151,16 +119,9 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 	ranked := replication.RankCandidates(statuses, isBackup, isData, analyzeOpts)
 	for _, c := range ranked {
 		if c.Eligible {
-			opLog.Info().
-				Str("node", c.NodeStatus.Hostname).
-				Int("score", c.Score).
-				Strs("reasons", c.Reasons).
-				Msg("candidate ranked")
+			opLog.Info().Str("node", c.NodeStatus.Hostname).Int("score", c.Score).Msg("candidate ranked")
 		} else {
-			opLog.Info().
-				Str("node", c.NodeStatus.Hostname).
-				Strs("disqualifications", c.Disqualifications).
-				Msg("candidate disqualified")
+			opLog.Info().Str("node", c.NodeStatus.Hostname).Strs("disqualifications", c.Disqualifications).Msg("candidate disqualified")
 		}
 	}
 	best := replication.BestCandidate(ranked)
@@ -169,10 +130,8 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 		addStep(4, "rank_candidates", "", false, err, "")
 		return result, err
 	}
-	addStep(4, "rank_candidates", best.NodeStatus.Hostname, true, nil,
-		fmt.Sprintf("score=%d", best.Score))
+	addStep(4, "rank_candidates", best.NodeStatus.Hostname, true, nil, fmt.Sprintf("score=%d", best.Score))
 
-	// ── Step 5: Select new master ──────────────────────────────────────────
 	opLog.Step(5, "select_new_master", fmt.Sprintf("selected %s as new master", best.NodeStatus.Hostname))
 	result.NewMaster = best.NodeStatus.Hostname
 	addStep(5, "select_new_master", best.NodeStatus.Hostname, true, nil, "")
@@ -186,10 +145,8 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 		opLog.Info().Msg("DRY RUN: remaining steps will be logged but not executed")
 	}
 
-	// ── Step 6: Stop replication on candidate ─────────────────────────────
 	opLog.Step(6, "stop_replica_on_candidate", "stopping replication on new master candidate")
 	if err := m.execOnNode(ctx, newMasterNode, queries.StopReplica, opts.DryRun); err != nil {
-		// Fallback to 5.7 syntax
 		if err2 := m.execOnNode(ctx, newMasterNode, queries.StopSlave, opts.DryRun); err2 != nil {
 			addStep(6, "stop_replica_on_candidate", newMasterNode.Hostname, false, err, "")
 			return result, fmt.Errorf("step 6 stop replica on candidate: %w", err)
@@ -197,13 +154,10 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 	}
 	addStep(6, "stop_replica_on_candidate", newMasterNode.Hostname, true, nil, "")
 
-	// ── Step 7: Wait for relay log flush on candidate ──────────────────────
 	opLog.Step(7, "wait_relay_log_flush", "waiting for relay log to be fully applied on candidate")
 	if err := m.execOnNode(ctx, newMasterNode, queries.ResetReplicaAll, opts.DryRun); err != nil {
-		// Try 5.7 fallback
 		m.execOnNode(ctx, newMasterNode, queries.ResetSlaveAll, opts.DryRun) //nolint:errcheck
 	}
-	// Set the new master as read-write
 	if err := m.execOnNode(ctx, newMasterNode, queries.SetSuperReadWrite, opts.DryRun); err != nil {
 		opLog.Warn().Err(err).Str("node", newMasterNode.Hostname).Msg("could not clear super_read_only")
 	}
@@ -212,20 +166,14 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 	}
 	addStep(7, "wait_relay_log_flush", newMasterNode.Hostname, true, nil, "relay log applied, read-write enabled")
 
-	// ── Step 8: Point all other replicas to new master ─────────────────────
-	// Use the replication password already held by the Manager (from env var at startup).
 	replPwd := m.replPwd
-
 	for _, ni := range inspection.Nodes {
 		if ni.Node.Hostname == newMasterNode.Hostname {
-			continue // skip the new master itself
+			continue
 		}
 		if ni.ConnectError != "" {
 			result.ReplicasFailed = append(result.ReplicasFailed, ni.Node.Hostname)
-			opLog.Warn().
-				Str("node", ni.Node.Hostname).
-				Str("error", ni.ConnectError).
-				Msg("skipping unreachable node during replica reconfiguration")
+			opLog.Warn().Str("node", ni.Node.Hostname).Str("error", ni.ConnectError).Msg("skipping unreachable node")
 			continue
 		}
 
@@ -242,7 +190,6 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 		addStep(8, stepName, ni.Node.Hostname, true, nil, "replication started")
 	}
 
-	// ── Step 9: Summary ────────────────────────────────────────────────────
 	result.Duration = time.Since(start)
 	opLog.Step(9, "summary", "change-master workflow complete")
 	opLog.Info().
@@ -260,34 +207,18 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 	return result, nil
 }
 
-// reconfigureReplica stops, reconfigures, and restarts replication on a single replica node.
 func (m *Manager) reconfigureReplica(
 	ctx context.Context,
-	replicaNode, masterNode *inventory.Node, // nolint:unparam
+	replicaNode, masterNode *store.Node,
 	replPwd []byte,
 	opts ChangeMasterOptions,
 ) error {
-	steps := []struct {
-		name string
-		sql  string
-	}{
-		{"stop_replica", queries.StopReplica},
-	}
-
-	for _, s := range steps {
-		if err := m.execOnNode(ctx, replicaNode, s.sql, opts.DryRun); err != nil {
-			// Try 5.7 compat
-			fallback := queries.StopSlave
-			if s.sql == queries.StartReplica {
-				fallback = queries.StartSlave
-			}
-			if err2 := m.execOnNode(ctx, replicaNode, fallback, opts.DryRun); err2 != nil {
-				return fmt.Errorf("%s: %w", s.name, err)
-			}
+	if err := m.execOnNode(ctx, replicaNode, queries.StopReplica, opts.DryRun); err != nil {
+		if err2 := m.execOnNode(ctx, replicaNode, queries.StopSlave, opts.DryRun); err2 != nil {
+			return fmt.Errorf("stop_replica: %w", err)
 		}
 	}
 
-	// Build CHANGE REPLICATION SOURCE TO
 	changeParams := queries.ChangeReplicationSourceParams{
 		SourceHost:     masterNode.Host,
 		SourcePort:     masterNode.Port,
@@ -305,7 +236,6 @@ func (m *Manager) reconfigureReplica(
 		defer client.Close()
 
 		if _, err := client.ExecContext(ctx, changeMasterSQL); err != nil {
-			// Try 5.7 syntax
 			changeMasterSQL57 := queries.BuildChangeMasterTo(changeParams)
 			if _, err2 := client.ExecContext(ctx, changeMasterSQL57); err2 != nil {
 				return fmt.Errorf("CHANGE REPLICATION SOURCE TO failed: %w", err)
@@ -319,25 +249,21 @@ func (m *Manager) reconfigureReplica(
 			Msg("DRY RUN: would execute CHANGE REPLICATION SOURCE TO")
 	}
 
-	// Start replica
 	if err := m.execOnNode(ctx, replicaNode, queries.StartReplica, opts.DryRun); err != nil {
 		if err2 := m.execOnNode(ctx, replicaNode, queries.StartSlave, opts.DryRun); err2 != nil {
 			return fmt.Errorf("START REPLICA: %w", err)
 		}
 	}
 
-	// Verify replication started (skip in dry-run)
 	if !opts.DryRun {
 		if err := m.verifyReplicaStarted(ctx, replicaNode, opts.WaitReplicaTimeoutSeconds); err != nil {
 			return fmt.Errorf("replica did not start within timeout: %w", err)
 		}
 	}
-
 	return nil
 }
 
-// verifyReplicaStarted polls SHOW REPLICA STATUS until both threads are running or timeout.
-func (m *Manager) verifyReplicaStarted(ctx context.Context, node *inventory.Node, timeoutSec int) error {
+func (m *Manager) verifyReplicaStarted(ctx context.Context, node *store.Node, timeoutSec int) error {
 	client, err := m.connectNode(ctx, node)
 	if err != nil {
 		return err
@@ -374,9 +300,7 @@ func (m *Manager) verifyReplicaStarted(ctx context.Context, node *inventory.Node
 	return fmt.Errorf("timeout waiting for replication threads to start on %s", node.Hostname)
 }
 
-// execOnNode opens a fresh connection to a node, runs a single SQL statement, and closes.
-// In dry-run mode it only logs the statement.
-func (m *Manager) execOnNode(ctx context.Context, node *inventory.Node, sql string, dryRun bool) error {
+func (m *Manager) execOnNode(ctx context.Context, node *store.Node, sql string, dryRun bool) error {
 	nodeLog := m.log.WithNode(node.Hostname)
 	if dryRun {
 		nodeLog.Info().Str("sql", sql).Msg("DRY RUN: would execute")
@@ -391,11 +315,9 @@ func (m *Manager) execOnNode(ctx context.Context, node *inventory.Node, sql stri
 	return err
 }
 
-// connectNode opens a connection to a node using the replication user credentials.
-
-// scanRowsToStatus is a thin wrapper used internally to avoid the full FetchNodeStatus overhead.
-func scanRowsToStatus(rows interface{ Columns() ([]string, error); Scan(...interface{}) error }) (*replication.Status, error) {
-	// Delegate to the exported scanner in the replication package.
-	// We call replication.FetchNodeStatus on a lightweight basis.
+func scanRowsToStatus(rows interface {
+	Columns() ([]string, error)
+	Scan(...interface{}) error
+}) (*replication.Status, error) {
 	return nil, nil // placeholder — actual calls use FetchNodeStatus
 }

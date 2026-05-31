@@ -7,8 +7,6 @@ import (
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
-
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
 )
 
 // ClientOptions configures MySQL connection behaviour.
@@ -26,9 +24,16 @@ func DefaultClientOptions() ClientOptions {
 	}
 }
 
+// NodeAddr contains the connection coordinates for a single MySQL node.
+type NodeAddr struct {
+	Hostname string // used for logging and error messages
+	Host     string // IP address or DNS name
+	Port     int    // TCP port
+}
+
 // NodeClient holds a live *sql.DB connection pool for a single MySQL node.
 type NodeClient struct {
-	node *inventory.Node
+	addr NodeAddr
 	db   *sql.DB
 	opts ClientOptions
 }
@@ -44,20 +49,20 @@ func NewNodeClientFactory(opts ClientOptions) *NodeClientFactory {
 	return &NodeClientFactory{opts: opts}
 }
 
-// Connect opens a MySQL connection to a node using the provided plaintext password.
+// Connect opens a MySQL connection to addr using the provided plaintext password.
 // The password slice is used only to build the DSN and is not retained.
 // Caller MUST zero the password slice after calling.
 func (f *NodeClientFactory) Connect(
 	ctx context.Context,
-	node *inventory.Node,
+	addr NodeAddr,
 	username string,
 	password []byte,
 ) (*NodeClient, error) {
-	dsn := buildDSN(node.Host, node.Port, username, password, f.opts)
+	dsn := buildDSN(addr.Host, addr.Port, username, password, f.opts)
 
 	db, err := sql.Open("mysql", dsn)
 	if err != nil {
-		return nil, &connError{node: node.Hostname, cause: err}
+		return nil, &connError{node: addr.Hostname, cause: err}
 	}
 
 	pingCtx, cancel := context.WithTimeout(ctx, f.opts.ConnectTimeout)
@@ -65,14 +70,14 @@ func (f *NodeClientFactory) Connect(
 
 	if err := db.PingContext(pingCtx); err != nil {
 		db.Close()
-		return nil, &connError{node: node.Hostname, cause: err}
+		return nil, &connError{node: addr.Hostname, cause: err}
 	}
 
 	db.SetMaxOpenConns(5)
 	db.SetMaxIdleConns(2)
 	db.SetConnMaxLifetime(5 * time.Minute)
 
-	return &NodeClient{node: node, db: db, opts: f.opts}, nil
+	return &NodeClient{addr: addr, db: db, opts: f.opts}, nil
 }
 
 // Close closes the underlying connection pool.
@@ -83,47 +88,42 @@ func (c *NodeClient) Ping(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, c.opts.ConnectTimeout)
 	defer cancel()
 	if err := c.db.PingContext(ctx); err != nil {
-		return &connError{node: c.node.Hostname, cause: err}
+		return &connError{node: c.addr.Hostname, cause: err}
 	}
 	return nil
 }
 
 // QueryContext executes a multi-row query. Caller must close returned rows.
-// Uses the caller's context directly — the outer context already carries the timeout.
 func (c *NodeClient) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
 	rows, err := c.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, &queryError{node: c.node.Hostname, query: sanitizeQuery(query), cause: err}
+		return nil, &queryError{node: c.addr.Hostname, query: sanitizeQuery(query), cause: err}
 	}
 	return rows, nil
 }
 
 // QueryRowContext executes a single-row query.
-// IMPORTANT: does NOT wrap with a child context because the returned *sql.Row
-// must still be valid when Scan() is called by the caller. The caller's context
-// carries the query deadline.
 func (c *NodeClient) QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
 	return c.db.QueryRowContext(ctx, query, args...)
 }
 
 // ExecContext executes a statement with an explicit per-statement deadline.
-// Write operations (DDL, DML) use a child context to bound their execution.
 func (c *NodeClient) ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
 	execCtx, cancel := context.WithTimeout(ctx, c.opts.QueryTimeout)
 	defer cancel()
 	result, err := c.db.ExecContext(execCtx, query, args...)
 	if err != nil {
-		return nil, &queryError{node: c.node.Hostname, query: sanitizeQuery(query), cause: err}
+		return nil, &queryError{node: c.addr.Hostname, query: sanitizeQuery(query), cause: err}
 	}
 	return result, nil
 }
 
 // NodeName returns the inventory hostname.
-func (c *NodeClient) NodeName() string { return c.node.Hostname }
+func (c *NodeClient) NodeName() string { return c.addr.Hostname }
 
 // NodeAddr returns "host:port".
 func (c *NodeClient) NodeAddr() string {
-	return fmt.Sprintf("%s:%d", c.node.Host, c.node.Port)
+	return fmt.Sprintf("%s:%d", c.addr.Host, c.addr.Port)
 }
 
 func buildDSN(host string, port int, user string, password []byte, opts ClientOptions) string {

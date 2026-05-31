@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ThemeProvider, CssBaseline } from '@mui/material';
+import { dbctlTheme } from './theme';
 import Layout from './components/Layout';
 import Login from './components/Login';
 import ClusterSelector from './components/ClusterSelector';
@@ -8,6 +10,9 @@ import NodeManagement from './components/NodeManagement';
 import BinlogViewer from './components/BinlogViewer';
 import QueryExecutor from './components/QueryExecutor';
 import ReplicationPanel from './components/ReplicationPanel';
+import JobsPanel from './components/JobsPanel';
+import SettingsPage from './pages/SettingsPage';
+import Logo from './components/Logo';
 import { useAuthStore } from './stores/auth';
 import { useClusterStore } from './stores/cluster';
 import './styles/globals.css';
@@ -21,7 +26,7 @@ const queryClient = new QueryClient({
   },
 });
 
-type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication';
+type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'settings';
 
 function App() {
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
@@ -29,11 +34,19 @@ function App() {
   const { selectedCluster } = useClusterStore();
 
   useEffect(() => {
-    // Check authentication on mount
     const token = localStorage.getItem('authToken');
     if (token) {
-      // Validate token with server
+      // Token present — auth state already initialized from localStorage in Zustand store
     }
+  }, []);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const view = (e as CustomEvent<ViewType>).detail;
+      setCurrentView(view);
+    };
+    window.addEventListener('dbctl:navigate', handler);
+    return () => window.removeEventListener('dbctl:navigate', handler);
   }, []);
 
   if (!isAuthenticated) {
@@ -41,13 +54,15 @@ function App() {
   }
 
   return (
+    <ThemeProvider theme={dbctlTheme}>
+      <CssBaseline enableColorScheme />
     <QueryClientProvider client={queryClient}>
       <Layout
         sidebarContent={
           <div className="flex flex-col h-full">
             <div className="logo p-4 border-b border-db-border">
-              <h2 className="font-bold text-lg text-db-accent">dbctl</h2>
-              <p className="text-xs text-db-muted">Cluster Manager</p>
+              <Logo size={28} variant="full" />
+              <p className="text-xs text-db-muted mt-1">MySQL Cluster Control</p>
             </div>
 
             <div className="flex-1 overflow-y-auto p-2">
@@ -55,6 +70,16 @@ function App() {
             </div>
 
             <div className="border-t border-db-border p-3 space-y-2">
+              <button
+                onClick={() => setCurrentView('settings')}
+                className={`w-full px-3 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                  currentView === 'settings'
+                    ? 'bg-db-accent text-white'
+                    : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                }`}
+              >
+                ⚙ Settings
+              </button>
               <div className="text-xs text-db-muted">
                 {user?.username} • {user?.role}
               </div>
@@ -69,8 +94,8 @@ function App() {
         }
         mainContent={
           <div className="flex flex-col h-full">
-            {/* Top navigation */}
-            <div className="flex items-center gap-4 p-4 border-b border-db-border bg-db-surface">
+            {/* Top navigation (hidden in settings view) */}
+            {currentView !== 'settings' && <div className="flex items-center gap-4 p-4 border-b border-db-border bg-db-surface">
               <h1 className="text-lg font-semibold flex-1">
                 {selectedCluster || 'Select a cluster'}
               </h1>
@@ -125,16 +150,38 @@ function App() {
                 >
                   Replication
                 </button>
+                <button
+                  onClick={() => setCurrentView('jobs')}
+                  className={`px-3 py-1 rounded text-sm ${
+                    currentView === 'jobs'
+                      ? 'bg-db-accent text-white'
+                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                  }`}
+                >
+                  Jobs
+                </button>
               </div>
-            </div>
+            </div>}
 
             {/* Content area */}
             <div className="flex-1 overflow-y-auto p-6 bg-db-bg">
-              {!selectedCluster ? (
+              {currentView === 'settings' ? (
+                <SettingsPage />
+              ) : !selectedCluster ? (
                 <div className="flex items-center justify-center h-full text-center">
                   <div>
                     <p className="text-3xl mb-4">⚡</p>
                     <p className="text-db-muted">Select a cluster from the sidebar to begin</p>
+                    <p className="text-xs text-db-muted mt-2">
+                      No clusters? Go to{' '}
+                      <button
+                        onClick={() => setCurrentView('settings')}
+                        className="text-db-accent underline"
+                      >
+                        Settings → Clusters
+                      </button>{' '}
+                      to add one.
+                    </p>
                   </div>
                 </div>
               ) : (
@@ -144,6 +191,7 @@ function App() {
                   {currentView === 'binlog' && <BinlogViewer cluster={selectedCluster} />}
                   {currentView === 'query' && <QueryExecutor cluster={selectedCluster} />}
                   {currentView === 'replication' && <ReplicationPanel cluster={selectedCluster} />}
+                  {currentView === 'jobs' && <JobsPanel cluster={selectedCluster} />}
                 </>
               )}
             </div>
@@ -151,6 +199,7 @@ function App() {
         }
       />
     </QueryClientProvider>
+    </ThemeProvider>
   );
 }
 

@@ -2,83 +2,89 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cluster"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 )
 
-// ClusterHandler handles /api/v1/clusters/* endpoints.
+// ClusterHandler handles /api/v1/clusters/* endpoints (read-only operations).
 type ClusterHandler struct {
-	clusters inventory.ClusterMap
-	factory  *mysqlclient.NodeClientFactory
-	replUser string
-	replPwd  []byte
-	log      *logger.Logger
+	repo    store.ClusterRepo
+	factory *mysqlclient.NodeClientFactory
+	creds   credentials.Provider
+	log     *logger.Logger
 }
 
 func NewClusterHandler(
-	clusters inventory.ClusterMap,
+	repo store.ClusterRepo,
 	factory *mysqlclient.NodeClientFactory,
-	replUser string,
-	replPwd []byte,
+	creds credentials.Provider,
 	log *logger.Logger,
 ) *ClusterHandler {
-	return &ClusterHandler{clusters: clusters, factory: factory, replUser: replUser, replPwd: replPwd, log: log}
+	return &ClusterHandler{repo: repo, factory: factory, creds: creds, log: log}
 }
 
-type clusterSummary struct {
-	Name            string `json:"name"`
-	InstanceName    string `json:"instance_name"`
-	NodeCount       int    `json:"node_count"`
-	ReplicationUser string `json:"replication_user"`
-	DatabaseCount   int    `json:"database_count"`
-}
-
-// List returns all clusters from the inventory (no MySQL connection needed).
+// List returns all clusters (summaries only, no credentials).
 func (h *ClusterHandler) List(w http.ResponseWriter, r *http.Request) {
-	summaries := make([]clusterSummary, 0, len(h.clusters))
-	for name, c := range h.clusters {
-		summaries = append(summaries, clusterSummary{
-			Name:            name,
-			InstanceName:    c.InstanceName,
-			NodeCount:       len(c.Nodes),
-			ReplicationUser: c.ReplicationUser,
-			DatabaseCount:   len(c.Databases),
-		})
+	summaries, err := h.repo.List(r.Context())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if summaries == nil {
+		summaries = []*store.ClusterSummary{}
 	}
 	respondOK(w, summaries)
 }
 
-// Get returns inventory topology for a single cluster (no MySQL connection needed).
+// Get returns inventory topology for a single cluster.
 func (h *ClusterHandler) Get(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "cluster")
-	c, ok := h.clusters[name]
-	if !ok {
-		respondError(w, http.StatusNotFound, "cluster not found: "+name)
+	c, err := h.repo.Get(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "cluster not found: "+name)
+			return
+		}
+		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Strip encrypted blobs — never expose them via API
 	respondOK(w, c)
 }
 
 // Status returns live per-node replication status (requires MySQL connection).
 func (h *ClusterHandler) Status(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "cluster")
-	c, ok := h.clusters[name]
-	if !ok {
-		respondError(w, http.StatusNotFound, "cluster not found: "+name)
+	c, err := h.repo.Get(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "cluster not found: "+name)
+			return
+		}
+		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+		return
+	}
+	defer credentials.ZeroBytes(replPwd)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	mgr := cluster.NewManager(c, h.factory, h.replUser, h.replPwd, h.log)
+	mgr := cluster.NewManager(c, h.factory, replUser, replPwd, h.log)
 	result, err := mgr.Inspect(ctx)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -87,12 +93,16 @@ func (h *ClusterHandler) Status(w http.ResponseWriter, r *http.Request) {
 	respondOK(w, result)
 }
 
-// ListNodes returns the inventory node list (no MySQL connection needed).
+// ListNodes returns the node list for a cluster.
 func (h *ClusterHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "cluster")
-	c, ok := h.clusters[name]
-	if !ok {
-		respondError(w, http.StatusNotFound, "cluster not found: "+name)
+	c, err := h.repo.Get(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "cluster not found: "+name)
+			return
+		}
+		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	respondOK(w, c.Nodes)

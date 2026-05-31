@@ -1,21 +1,83 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 )
 
-// newTestServer builds a Server with an empty inventory. Handlers are
-// registered but never reach MySQL because the test only asserts on routing
-// (404 = route missing vs. any other status = route exists).
+// stubRepo is a minimal in-memory ClusterRepo for route tests.
+// It always returns ErrNotFound so handlers exercise their 404 JSON path
+// (not chi's default "404 page not found"), proving the route is registered.
+type stubRepo struct{}
+
+func (stubRepo) List(ctx context.Context) ([]*store.ClusterSummary, error) {
+	return []*store.ClusterSummary{}, nil
+}
+func (stubRepo) Get(ctx context.Context, name string) (*store.Cluster, error) {
+	return nil, store.ErrNotFound
+}
+func (stubRepo) Create(ctx context.Context, in *store.CreateClusterInput) (*store.Cluster, error) {
+	return nil, store.ErrNotFound
+}
+func (stubRepo) Update(ctx context.Context, name string, in *store.UpdateClusterInput) (*store.Cluster, error) {
+	return nil, store.ErrNotFound
+}
+func (stubRepo) Delete(ctx context.Context, name string) error { return store.ErrNotFound }
+func (stubRepo) ListNodes(ctx context.Context, id uuid.UUID) ([]*store.Node, error) {
+	return nil, nil
+}
+func (stubRepo) AddNode(ctx context.Context, id uuid.UUID, in *store.NodeInput) (*store.Node, error) {
+	return nil, store.ErrNotFound
+}
+func (stubRepo) UpdateNode(ctx context.Context, id uuid.UUID, hostname string, in *store.NodeInput) (*store.Node, error) {
+	return nil, store.ErrNotFound
+}
+func (stubRepo) DeleteNode(ctx context.Context, id uuid.UUID, hostname string) error {
+	return store.ErrNotFound
+}
+func (stubRepo) SetEncryptedReplicationPassword(ctx context.Context, id uuid.UUID, enc []byte) error {
+	return nil
+}
+func (stubRepo) SetEncryptedManagementPassword(ctx context.Context, id uuid.UUID, enc []byte) error {
+	return nil
+}
+func (stubRepo) GetEncryptedPasswords(ctx context.Context, id uuid.UUID) ([]byte, []byte, error) {
+	return nil, nil, nil
+}
+
+// stubCreds always returns ErrNotFound — ensures credential errors don't panic.
+type stubCreds struct{}
+
+func (stubCreds) GetReplicationPassword(ctx context.Context, c *store.Cluster) (string, []byte, error) {
+	return "", nil, credentials.ErrNotSupported
+}
+func (stubCreds) GetManagementPassword(ctx context.Context, c *store.Cluster) (string, []byte, error) {
+	return "", nil, credentials.ErrNotSupported
+}
+func (stubCreds) SetReplicationPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {
+	return credentials.ErrNotSupported
+}
+func (stubCreds) SetManagementPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {
+	return credentials.ErrNotSupported
+}
+
+// stubPool satisfies the Ping interface required by AdminStatusHandler.
+type stubPool struct{}
+
+func (stubPool) Ping(ctx context.Context) error { return nil }
+
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	log, err := logger.New("disabled", "console", "")
@@ -23,7 +85,9 @@ func newTestServer(t *testing.T) *Server {
 		t.Fatalf("logger: %v", err)
 	}
 	deps := &Dependencies{
-		Clusters: inventory.ClusterMap{},
+		Repo:     stubRepo{},
+		Pool:     nil, // not needed for route tests; AdminStatusHandler uses Pool.Ping
+		Creds:    stubCreds{},
 		Jobs:     jobs.NewManager(),
 		Log:      log,
 		AuditLog: audit.NewLogger(100),
@@ -33,9 +97,7 @@ func newTestServer(t *testing.T) *Server {
 }
 
 // TestRoutesRegistered guards against route-tree regressions: every endpoint
-// the UI calls must resolve to a handler rather than chi's default 404. The
-// "/{cluster}/nodes" Get+Route collision previously made sibling routes
-// (metrics, binlog) silently 404.
+// the UI calls must resolve to a handler rather than chi's default 404.
 func TestRoutesRegistered(t *testing.T) {
 	s := newTestServer(t)
 
@@ -56,6 +118,14 @@ func TestRoutesRegistered(t *testing.T) {
 		{http.MethodGet, "/api/v1/clusters/demo/replication/candidates"},
 		{http.MethodGet, "/api/v1/query/whitelist"},
 		{http.MethodPost, "/api/v1/query/validate"},
+		{http.MethodGet, "/api/v1/admin/status"},
+		// New CRUD routes
+		{http.MethodPost, "/api/v1/clusters"},
+		{http.MethodPut, "/api/v1/clusters/demo"},
+		{http.MethodDelete, "/api/v1/clusters/demo"},
+		{http.MethodPost, "/api/v1/clusters/demo/nodes"},
+		{http.MethodPut, "/api/v1/clusters/demo/credentials"},
+		{http.MethodGet, "/api/v1/clusters/demo/credentials/test"},
 	}
 
 	for _, tc := range cases {
@@ -63,9 +133,6 @@ func TestRoutesRegistered(t *testing.T) {
 		rec := httptest.NewRecorder()
 		s.http.Handler.ServeHTTP(rec, req)
 
-		// chi's default NotFoundHandler writes the plain-text sentinel
-		// "404 page not found". A handler that runs (even one returning its
-		// own JSON 404 like "cluster not found") proves the route exists.
 		if rec.Code == http.StatusNotFound && strings.Contains(rec.Body.String(), "404 page not found") {
 			t.Errorf("%s %s: route not registered (chi default 404)", tc.method, tc.path)
 		}

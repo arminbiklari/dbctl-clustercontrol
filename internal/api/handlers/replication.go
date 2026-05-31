@@ -3,59 +3,59 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cluster"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/replication"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 )
 
 // ReplicationHandler handles /api/v1/clusters/{cluster}/replication/* endpoints.
 type ReplicationHandler struct {
-	clusters inventory.ClusterMap
-	factory  *mysqlclient.NodeClientFactory
-	replUser string
-	replPwd  []byte
-	jobs     *jobs.Manager
-	log      *logger.Logger
+	repo    store.ClusterRepo
+	factory *mysqlclient.NodeClientFactory
+	creds   credentials.Provider
+	jobs    *jobs.Manager
+	log     *logger.Logger
 }
 
 func NewReplicationHandler(
-	clusters inventory.ClusterMap,
+	repo store.ClusterRepo,
 	factory *mysqlclient.NodeClientFactory,
-	replUser string,
-	replPwd []byte,
+	creds credentials.Provider,
 	jobMgr *jobs.Manager,
 	log *logger.Logger,
 ) *ReplicationHandler {
-	return &ReplicationHandler{
-		clusters: clusters,
-		factory:  factory,
-		replUser: replUser,
-		replPwd:  replPwd,
-		jobs:     jobMgr,
-		log:      log,
-	}
+	return &ReplicationHandler{repo: repo, factory: factory, creds: creds, jobs: jobMgr, log: log}
 }
 
 // Status returns live replication status for all nodes.
 func (h *ReplicationHandler) Status(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "cluster")
-	c, ok := h.clusters[name]
-	if !ok {
-		respondError(w, http.StatusNotFound, "cluster not found: "+name)
+	c, err := h.clusterOrError(w, r, name)
+	if err != nil {
 		return
 	}
+
+	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+		return
+	}
+	defer credentials.ZeroBytes(replPwd)
+
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	mgr := cluster.NewManager(c, h.factory, h.replUser, h.replPwd, h.log)
+	mgr := cluster.NewManager(c, h.factory, replUser, replPwd, h.log)
 	result, err := mgr.Inspect(ctx)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -67,15 +67,22 @@ func (h *ReplicationHandler) Status(w http.ResponseWriter, r *http.Request) {
 // Candidates ranks replica nodes for master promotion.
 func (h *ReplicationHandler) Candidates(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "cluster")
-	c, ok := h.clusters[name]
-	if !ok {
-		respondError(w, http.StatusNotFound, "cluster not found: "+name)
+	c, err := h.clusterOrError(w, r, name)
+	if err != nil {
 		return
 	}
+
+	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+		return
+	}
+	defer credentials.ZeroBytes(replPwd)
+
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	mgr := cluster.NewManager(c, h.factory, h.replUser, h.replPwd, h.log)
+	mgr := cluster.NewManager(c, h.factory, replUser, replPwd, h.log)
 	inspection, err := mgr.Inspect(ctx)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -118,9 +125,8 @@ func (h *ReplicationHandler) ChangeMasterDryRun(w http.ResponseWriter, r *http.R
 
 func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http.Request, dryRun bool) {
 	name := chi.URLParam(r, "cluster")
-	c, ok := h.clusters[name]
-	if !ok {
-		respondError(w, http.StatusNotFound, "cluster not found: "+name)
+	c, err := h.clusterOrError(w, r, name)
+	if err != nil {
 		return
 	}
 
@@ -135,14 +141,22 @@ func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http
 		req.WaitTimeout = 30
 	}
 
+	// Resolve credentials before spawning goroutine so we get a clean error response
+	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+		return
+	}
+
 	job := h.jobs.Create("change_master", name)
 
 	go func() {
+		defer credentials.ZeroBytes(replPwd)
 		h.jobs.Start(job.ID)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		mgr := cluster.NewManager(c, h.factory, h.replUser, h.replPwd, h.log)
+		mgr := cluster.NewManager(c, h.factory, replUser, replPwd, h.log)
 		opts := cluster.ChangeMasterOptions{
 			PreferredMaster:           req.NewMaster,
 			DryRun:                    dryRun,
@@ -176,4 +190,17 @@ func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http
 	}()
 
 	respondAccepted(w, map[string]string{"job_id": job.ID})
+}
+
+func (h *ReplicationHandler) clusterOrError(w http.ResponseWriter, r *http.Request, name string) (*store.Cluster, error) {
+	c, err := h.repo.Get(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "cluster not found: "+name)
+		} else {
+			respondError(w, http.StatusInternalServerError, err.Error())
+		}
+		return nil, err
+	}
+	return c, nil
 }

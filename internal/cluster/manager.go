@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/replication"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
@@ -15,7 +15,7 @@ import (
 // Passwords are provided at construction time as []byte and held only for the
 // lifetime of the Manager. They are NOT zeroed here — the caller manages zeroing.
 type Manager struct {
-	cluster  *inventory.Cluster
+	cluster  *store.Cluster
 	factory  *mysqlclient.NodeClientFactory
 	replUser string
 	replPwd  []byte // replication user password — caller must zero after Manager use
@@ -23,10 +23,8 @@ type Manager struct {
 }
 
 // NewManager creates a Manager for the given cluster.
-// replUser and replPwd are the replication user credentials used for status checks
-// and CHANGE REPLICATION SOURCE TO operations.
 func NewManager(
-	cluster *inventory.Cluster,
+	cluster *store.Cluster,
 	factory *mysqlclient.NodeClientFactory,
 	replUser string,
 	replPwd []byte,
@@ -43,18 +41,16 @@ func NewManager(
 
 // InspectResult holds the collected status from all cluster nodes.
 type InspectResult struct {
-	ClusterName  string           `json:"ClusterName"`
-	InstanceName string           `json:"InstanceName"`
+	ClusterName  string            `json:"ClusterName"`
+	InstanceName string            `json:"InstanceName"`
 	Nodes        []*NodeInspection `json:"Nodes"`
 }
 
-// NodeInspection combines inventory metadata with live replication status.
+// NodeInspection combines store metadata with live replication status.
 type NodeInspection struct {
-	Node         *inventory.Node          `json:"node"`
+	Node         *store.Node              `json:"node"`
 	Status       *replication.NodeStatus  `json:"status"`
-	// ConnectError holds the error message when a node cannot be reached or queried.
-	// Empty string means inspection was successful.
-	ConnectError string `json:"connect_error,omitempty"`
+	ConnectError string                   `json:"connect_error,omitempty"`
 }
 
 func (ni *NodeInspection) setErr(err error) {
@@ -64,8 +60,6 @@ func (ni *NodeInspection) setErr(err error) {
 }
 
 // Inspect connects to all cluster nodes concurrently and collects their status.
-// All nodes are queried in parallel — the total time is bounded by the slowest
-// single node, not the sum of all. Unreachable nodes have ConnectError set.
 func (m *Manager) Inspect(ctx context.Context) (*InspectResult, error) {
 	m.log.Info().Msg("inspecting cluster nodes")
 
@@ -75,7 +69,7 @@ func (m *Manager) Inspect(ctx context.Context) (*InspectResult, error) {
 	var wg sync.WaitGroup
 	for i, node := range nodes {
 		wg.Add(1)
-		go func(idx int, n *inventory.Node) {
+		go func(idx int, n *store.Node) {
 			defer wg.Done()
 			inspections[idx] = m.inspectNode(ctx, n)
 		}(i, node)
@@ -89,11 +83,11 @@ func (m *Manager) Inspect(ctx context.Context) (*InspectResult, error) {
 	}, nil
 }
 
-func (m *Manager) inspectNode(ctx context.Context, node *inventory.Node) *NodeInspection {
+func (m *Manager) inspectNode(ctx context.Context, node *store.Node) *NodeInspection {
 	nodeLog := m.log.WithNode(node.Hostname)
 	ni := &NodeInspection{Node: node}
 
-	client, err := m.factory.Connect(ctx, node, m.replUser, m.replPwd)
+	client, err := m.factory.Connect(ctx, nodeAddr(node), m.replUser, m.replPwd)
 	if err != nil {
 		nodeLog.Warn().Str("error", err.Error()).Msg("could not connect to node")
 		ni.setErr(err)
@@ -130,7 +124,7 @@ func (m *Manager) nodeRoleMap() (isBackup, isData map[string]bool) {
 }
 
 // nodeByHostname returns the Node with the given hostname.
-func (m *Manager) nodeByHostname(name string) (*inventory.Node, error) {
+func (m *Manager) nodeByHostname(name string) (*store.Node, error) {
 	for _, n := range m.cluster.Nodes {
 		if n.Hostname == name {
 			return n, nil
@@ -140,6 +134,15 @@ func (m *Manager) nodeByHostname(name string) (*inventory.Node, error) {
 }
 
 // connectNode opens a fresh connection to a node using replication credentials.
-func (m *Manager) connectNode(ctx context.Context, node *inventory.Node) (*mysqlclient.NodeClient, error) {
-	return m.factory.Connect(ctx, node, m.replUser, m.replPwd)
+func (m *Manager) connectNode(ctx context.Context, node *store.Node) (*mysqlclient.NodeClient, error) {
+	return m.factory.Connect(ctx, nodeAddr(node), m.replUser, m.replPwd)
+}
+
+// nodeAddr converts a store.Node to a mysql.NodeAddr.
+func nodeAddr(n *store.Node) mysqlclient.NodeAddr {
+	return mysqlclient.NodeAddr{
+		Hostname: n.Hostname,
+		Host:     n.Host,
+		Port:     n.Port,
+	}
 }

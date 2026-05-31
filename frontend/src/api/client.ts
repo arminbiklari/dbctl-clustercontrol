@@ -119,6 +119,44 @@ class APIClient {
   setHmacSecret(secret: string) {
     this.hmacSecret = secret;
   }
+
+  // ── Cluster CRUD ────────────────────────────────────────────────────────────
+
+  async createCluster(data: import('../types').ClusterCreateInput): Promise<import('../types').ClusterFull> {
+    return this.post('/clusters', data);
+  }
+
+  async updateCluster(name: string, data: import('../types').ClusterUpdateInput): Promise<import('../types').ClusterFull> {
+    return this.put(`/clusters/${name}`, data);
+  }
+
+  async deleteCluster(name: string): Promise<void> {
+    return this.delete(`/clusters/${name}`);
+  }
+
+  async addNode(clusterName: string, node: import('../types').NodeInput): Promise<import('../types').NodeRecord> {
+    return this.post(`/clusters/${clusterName}/nodes`, node);
+  }
+
+  async updateNode(clusterName: string, hostname: string, node: import('../types').NodeInput): Promise<import('../types').NodeRecord> {
+    return this.put(`/clusters/${clusterName}/nodes/${hostname}`, node);
+  }
+
+  async deleteNode(clusterName: string, hostname: string): Promise<void> {
+    return this.delete(`/clusters/${clusterName}/nodes/${hostname}`);
+  }
+
+  async setCredentials(clusterName: string, creds: import('../types').CredentialInput): Promise<{ message: string }> {
+    return this.put(`/clusters/${clusterName}/credentials`, creds);
+  }
+
+  async testCredentials(clusterName: string): Promise<import('../types').CredentialTestResult> {
+    return this.get(`/clusters/${clusterName}/credentials/test`);
+  }
+
+  async getAdminStatus(): Promise<import('../types').AdminStatus> {
+    return this.get('/admin/status');
+  }
 }
 
 // Singleton instance

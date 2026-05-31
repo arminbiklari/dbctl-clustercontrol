@@ -12,11 +12,13 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api/handlers"
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	vaultpkg "gitlab.ecoex.ir/a.biklari/dbctl/internal/vault"
 )
 
 // ServerConfig holds HTTP server settings.
@@ -39,22 +41,16 @@ func DefaultServerConfig() ServerConfig {
 }
 
 // Dependencies bundles shared objects needed by all handlers.
-// Passwords are []byte — they are held for the server lifetime and zeroed on shutdown.
 type Dependencies struct {
-	Clusters inventory.ClusterMap
+	Repo     store.ClusterRepo
+	Pool     *store.Pool
 	Factory  *mysqlclient.NodeClientFactory
+	Creds    credentials.Provider
+	Vault    *vaultpkg.Client
 	Jobs     *jobs.Manager
 	Log      *logger.Logger
 	AuditLog *audit.Logger
 	Executor *query.Executor
-
-	// Replication user credentials (from DBCTL_REPLICATION_PASSWORD env var).
-	ReplicationUser string
-	ReplicationPwd  []byte
-
-	// Management (admin) user credentials (from DBCTL_MANAGEMENT_PASSWORD env var).
-	ManagementUser string
-	ManagementPwd  []byte
 }
 
 // Server is the dbctld HTTP server.
@@ -82,20 +78,26 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/health", healthHandler)
 
-		clusterH := handlers.NewClusterHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
-		metricsH := handlers.NewMetricsHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
-		binlogH := handlers.NewBinlogHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
-		nodeH := handlers.NewNodeHandler(deps.Clusters, deps.Factory, deps.Jobs, deps.ReplicationUser, deps.ReplicationPwd, deps.Log)
-		queryH := handlers.NewQueryHandler(deps.Clusters, deps.Factory, deps.ManagementUser, deps.ManagementPwd, deps.AuditLog, deps.Executor, deps.Log)
+		// ── Read handlers ──────────────────────────────────────────────────
+		clusterH := handlers.NewClusterHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
+		metricsH := handlers.NewMetricsHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
+		binlogH := handlers.NewBinlogHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
+		nodeH := handlers.NewNodeHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
+		queryH := handlers.NewQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.AuditLog, deps.Executor, deps.Log)
 
-		// All per-cluster routes live under a single "/{cluster}" subrouter.
-		// Registering "/{cluster}/nodes" as both a Get and a Route on the same
-		// router corrupts sibling routes (metrics/binlog), so nodes is a nested
-		// subrouter here instead.
+		// ── Admin (CRUD + credentials) handler ────────────────────────────
+		adminClusterH := handlers.NewClusterAdminHandler(deps.Repo, deps.Factory, deps.Creds, deps.Vault, deps.Log)
+		adminStatusH := handlers.NewAdminStatusHandler(deps.Pool, deps.Vault, deps.Log)
+
 		r.Route("/clusters", func(r chi.Router) {
 			r.Get("/", clusterH.List)
+			r.Post("/", adminClusterH.CreateCluster)
+
 			r.Route("/{cluster}", func(r chi.Router) {
 				r.Get("/", clusterH.Get)
+				r.Put("/", adminClusterH.UpdateCluster)
+				r.Delete("/", adminClusterH.DeleteCluster)
+
 				r.Get("/status", clusterH.Status)
 				r.Get("/metrics", metricsH.GetMetrics)
 				r.Get("/binlog/status", binlogH.GetBinlogStatus)
@@ -103,16 +105,24 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 
 				r.Route("/nodes", func(r chi.Router) {
 					r.Get("/", clusterH.ListNodes)
+					r.Post("/", adminClusterH.AddNode)
 					r.Get("/{hostname}", nodeH.GetNodeDetail)
+					r.Put("/{hostname}", adminClusterH.UpdateNode)
+					r.Delete("/{hostname}", adminClusterH.DeleteNode)
 					r.Post("/{hostname}/action", nodeH.NodeAction)
 					r.Get("/{hostname}/variables", nodeH.GetVariables)
 					r.Post("/{hostname}/variables", nodeH.SetVariable)
 					r.Post("/{hostname}/query", queryH.ExecuteQuery)
 				})
+
+				r.Route("/credentials", func(r chi.Router) {
+					r.Put("/", adminClusterH.SetCredentials)
+					r.Get("/test", adminClusterH.TestCredentials)
+				})
 			})
 		})
 
-		replH := handlers.NewReplicationHandler(deps.Clusters, deps.Factory, deps.ReplicationUser, deps.ReplicationPwd, deps.Jobs, deps.Log)
+		replH := handlers.NewReplicationHandler(deps.Repo, deps.Factory, deps.Creds, deps.Jobs, deps.Log)
 		r.Route("/clusters/{cluster}/replication", func(r chi.Router) {
 			r.Get("/", replH.Status)
 			r.Get("/candidates", replH.Candidates)
@@ -120,7 +130,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Post("/change-master/dry-run", replH.ChangeMasterDryRun)
 		})
 
-		userH := handlers.NewUserHandler(deps.Clusters, deps.Factory, deps.ManagementUser, deps.ManagementPwd, deps.Log)
+		userH := handlers.NewUserHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		r.Route("/clusters/{cluster}/users", func(r chi.Router) {
 			r.Get("/", userH.List)
 			r.Post("/", userH.Create)
@@ -136,21 +146,20 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Get("/{id}", jobH.Get)
 		})
 
-		// New: Audit log endpoints
 		auditH := handlers.NewAuditHandler(deps.AuditLog, deps.Log)
 		r.Route("/audit", func(r chi.Router) {
 			r.Get("/log", auditH.ListAuditLog)
 		})
 
-		// New: Query validation and whitelist
 		r.Post("/query/validate", func(w http.ResponseWriter, r *http.Request) {
-			queryH := handlers.NewQueryHandler(deps.Clusters, deps.Factory, deps.ManagementUser, deps.ManagementPwd, deps.AuditLog, deps.Executor, deps.Log)
 			queryH.ValidateQuery(w, r)
 		})
 		r.Get("/query/whitelist", func(w http.ResponseWriter, r *http.Request) {
-			queryH := handlers.NewQueryHandler(deps.Clusters, deps.Factory, deps.ManagementUser, deps.ManagementPwd, deps.AuditLog, deps.Executor, deps.Log)
 			queryH.GetWhitelist(w, r)
 		})
+
+		// ── Admin status ───────────────────────────────────────────────────
+		r.Get("/admin/status", adminStatusH.GetStatus)
 	})
 
 	r.Get("/*", handlers.UIHandler())
@@ -191,7 +200,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": "0.1.0"}) //nolint:errcheck
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": "0.2.0"}) //nolint:errcheck
 }
 
 func loggingMiddleware(log *logger.Logger) func(http.Handler) http.Handler {

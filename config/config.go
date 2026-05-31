@@ -2,127 +2,154 @@ package config
 
 import (
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/viper"
+
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	vaultpkg "gitlab.ecoex.ir/a.biklari/dbctl/internal/vault"
 )
 
-// Config holds all non-secret configuration for dbctl.
-// Passwords are never stored in this struct — they are resolved at startup
-// from environment variables and held as []byte (zeroed after use).
+// Config is the top-level configuration for dbctld.
+// All secret values are read from environment variables at runtime — never stored here.
 type Config struct {
-	// InventoryPath is the complete path to the Ansible inventory environment directory.
-	// Points directly to the environment folder:
-	//   /home/dba/inventories/dba/inventory/stage
-	//   /home/dba/inventories/dba/inventory/prod
-	InventoryPath string `mapstructure:"inventory_path"`
-
-	// MySQL holds connection settings and user configuration.
-	MySQL MySQLConfig `mapstructure:"mysql"`
-
-	// Server holds settings for the dbctld HTTP daemon.
-	Server ServerConfig `mapstructure:"server"`
-
-	// Log configures structured logging output.
-	Log LogConfig `mapstructure:"log"`
+	Database    DatabaseConfig    `mapstructure:"database"`
+	Vault       VaultConfig       `mapstructure:"vault"`
+	Credentials CredentialConfig  `mapstructure:"credentials"`
+	MySQL       MySQLConnConfig   `mapstructure:"mysql"`
+	Server      ServerConfig      `mapstructure:"server"`
+	Log         LogConfig         `mapstructure:"log"`
 }
 
-// MySQLConfig holds all MySQL connection and credential settings.
-// Usernames live here; passwords are read from environment variables at runtime.
-type MySQLConfig struct {
-	// Port is the default MySQL TCP port (overrideable per cluster in inventory).
-	Port int `mapstructure:"port"`
-
-	// ConnectTimeout is the TCP dial timeout in seconds.
-	ConnectTimeout int `mapstructure:"connect_timeout"`
-
-	// QueryTimeout is the per-query context deadline in seconds.
-	QueryTimeout int `mapstructure:"query_timeout"`
-
-	// TLSEnabled controls whether TLS is required for MySQL connections.
-	TLSEnabled bool `mapstructure:"tls_enabled"`
-
-	// ReplicationUser is the MySQL username used for replication operations:
-	// SHOW REPLICA STATUS, CHANGE REPLICATION SOURCE TO, START/STOP REPLICA.
-	// Must have REPLICATION SLAVE, REPLICATION CLIENT privileges.
-	ReplicationUser string `mapstructure:"replication_user"`
-
-	// ReplicationPasswordEnvVar names the environment variable that holds the
-	// plaintext password for ReplicationUser.
-	// Default: DBCTL_REPLICATION_PASSWORD
-	ReplicationPasswordEnvVar string `mapstructure:"replication_password_env_var"`
-
-	// ManagementUser is the MySQL username used for administration operations:
-	// CREATE USER, GRANT, REVOKE, DROP USER, SHOW GRANTS.
-	// Needs elevated privileges (SUPER or equivalent).
-	ManagementUser string `mapstructure:"management_user"`
-
-	// ManagementPasswordEnvVar names the environment variable that holds the
-	// plaintext password for ManagementUser.
-	// Default: DBCTL_MANAGEMENT_PASSWORD
-	ManagementPasswordEnvVar string `mapstructure:"management_password_env_var"`
+// DatabaseConfig controls how dbctld connects to its internal PostgreSQL store.
+// Credentials are read from env vars at call time via DSN().
+type DatabaseConfig struct {
+	Host       string `mapstructure:"host"`        // default: localhost
+	Port       int    `mapstructure:"port"`        // default: 5432
+	Name       string `mapstructure:"name"`        // default: dbctld
+	UserEnvVar string `mapstructure:"user_env_var"` // default: DBCTL_DB_USER
+	PwdEnvVar  string `mapstructure:"pwd_env_var"`  // default: DBCTL_DB_PASSWORD
+	SSLMode    string `mapstructure:"ssl_mode"`    // default: disable
 }
 
-// LoadReplicationPassword reads the replication user password from the env var.
-// Returns []byte — caller MUST zero it after use.
-func (m *MySQLConfig) LoadReplicationPassword() ([]byte, error) {
-	return loadPasswordFromEnv(m.ReplicationPasswordEnvVar, "DBCTL_REPLICATION_PASSWORD", "replication")
-}
-
-// LoadManagementPassword reads the management user password from the env var.
-// Returns []byte — caller MUST zero it after use.
-func (m *MySQLConfig) LoadManagementPassword() ([]byte, error) {
-	return loadPasswordFromEnv(m.ManagementPasswordEnvVar, "DBCTL_MANAGEMENT_PASSWORD", "management")
-}
-
-func loadPasswordFromEnv(envVar, defaultEnvVar, role string) ([]byte, error) {
-	if envVar == "" {
-		envVar = defaultEnvVar
+// ToStoreConfig converts to the store package's DBConfig.
+func (d DatabaseConfig) ToStoreConfig() store.DBConfig {
+	return store.DBConfig{
+		Host:       d.Host,
+		Port:       d.Port,
+		DBName:     d.Name,
+		UserEnvVar: d.UserEnvVar,
+		PwdEnvVar:  d.PwdEnvVar,
+		SSLMode:    d.SSLMode,
 	}
-	pw := os.Getenv(envVar)
-	if pw == "" {
-		return nil, fmt.Errorf(
-			"%s password not set: env var %q is empty or unset\n"+
-				"Run: export %s=\"your-password\"",
-			role, envVar, envVar,
-		)
-	}
-	return []byte(pw), nil
 }
 
-// ServerConfig holds settings for the dbctld HTTP daemon.
+// VaultConfig controls HashiCorp Vault integration.
+// All secrets (role IDs, tokens) come from env vars.
+type VaultConfig struct {
+	Enabled       bool       `mapstructure:"enabled"`
+	Address       string     `mapstructure:"address"`
+	TLSSkipVerify bool       `mapstructure:"tls_skip_verify"`
+	Auth          VaultAuth  `mapstructure:"auth"`
+	Database      VaultDBConf `mapstructure:"database"`
+}
+
+// VaultAuth holds Vault authentication configuration.
+// AppRole is preferred; static token is the fallback.
+type VaultAuth struct {
+	// AppRole (preferred)
+	RoleIDEnvVar   string `mapstructure:"role_id_env_var"`   // default: VAULT_ROLE_ID
+	SecretIDEnvVar string `mapstructure:"secret_id_env_var"` // default: VAULT_SECRET_ID
+	// Token fallback
+	TokenEnvVar string `mapstructure:"token_env_var"` // default: VAULT_TOKEN
+}
+
+// VaultDBConf configures the Vault Database Secret Engine used for MySQL cluster creds.
+type VaultDBConf struct {
+	Mount string `mapstructure:"mount"` // default: database
+}
+
+// ToVaultConfig converts to the vault package's VaultConfig.
+func (v VaultConfig) ToVaultConfig() vaultpkg.VaultConfig {
+	return vaultpkg.VaultConfig{
+		Address:       v.Address,
+		TLSSkipVerify: v.TLSSkipVerify,
+		Auth: vaultpkg.AuthConfig{
+			RoleIDEnvVar:   v.Auth.RoleIDEnvVar,
+			SecretIDEnvVar: v.Auth.SecretIDEnvVar,
+			TokenEnvVar:    v.Auth.TokenEnvVar,
+		},
+		Database: vaultpkg.DBConfig{
+			Mount: v.Database.Mount,
+		},
+	}
+}
+
+// CredentialConfig selects the credential backend for MySQL cluster credentials.
+type CredentialConfig struct {
+	// Backend: "store" (encrypted in PostgreSQL) | "vault_db_engine" (Vault DB SE)
+	// Default: "store"
+	Backend string `mapstructure:"backend"`
+
+	// EncryptionKeyEnv names the env var with the 32-byte base64-encoded AES key.
+	// Required only for store backend. Default: DBCTL_ENCRYPTION_KEY
+	EncryptionKeyEnv string `mapstructure:"encryption_key_env"`
+}
+
+// MySQLConnConfig holds MySQL connection parameters (timeouts, TLS).
+// No usernames or passwords — those live per-cluster in the store.
+type MySQLConnConfig struct {
+	Port           int  `mapstructure:"port"`            // default: 3306
+	ConnectTimeout int  `mapstructure:"connect_timeout"` // seconds, default: 5
+	QueryTimeout   int  `mapstructure:"query_timeout"`   // seconds, default: 30
+	TLSEnabled     bool `mapstructure:"tls_enabled"`     // default: false
+}
+
+// ServerConfig holds HTTP server settings.
 type ServerConfig struct {
-	// Listen is the TCP bind address (e.g. "0.0.0.0:8081").
-	Listen string `mapstructure:"listen"`
-
-	// APIKey is an optional bearer token required for all /api/* requests.
-	APIKey string `mapstructure:"api_key"`
+	Listen string `mapstructure:"listen"`  // default: 0.0.0.0:8081
+	APIKey string `mapstructure:"api_key"` // optional bearer token
 }
 
 // LogConfig configures structured log output.
 type LogConfig struct {
-	Level  string `mapstructure:"level"`
-	Format string `mapstructure:"format"`
+	Level  string `mapstructure:"level"`  // debug | info | warn | error
+	Format string `mapstructure:"format"` // console | json
 	File   string `mapstructure:"file"`
 }
 
 func defaults() {
+	viper.SetDefault("database.host", "localhost")
+	viper.SetDefault("database.port", 5432)
+	viper.SetDefault("database.name", "dbctld")
+	viper.SetDefault("database.user_env_var", "DBCTL_DB_USER")
+	viper.SetDefault("database.pwd_env_var", "DBCTL_DB_PASSWORD")
+	viper.SetDefault("database.ssl_mode", "disable")
+
+	viper.SetDefault("vault.enabled", false)
+	viper.SetDefault("vault.address", "https://127.0.0.1:8200")
+	viper.SetDefault("vault.tls_skip_verify", false)
+	viper.SetDefault("vault.auth.role_id_env_var", "VAULT_ROLE_ID")
+	viper.SetDefault("vault.auth.secret_id_env_var", "VAULT_SECRET_ID")
+	viper.SetDefault("vault.auth.token_env_var", "VAULT_TOKEN")
+	viper.SetDefault("vault.database.mount", "database")
+
+	viper.SetDefault("credentials.backend", "store")
+	viper.SetDefault("credentials.encryption_key_env", "DBCTL_ENCRYPTION_KEY")
+
 	viper.SetDefault("mysql.port", 3306)
 	viper.SetDefault("mysql.connect_timeout", 5)
 	viper.SetDefault("mysql.query_timeout", 30)
 	viper.SetDefault("mysql.tls_enabled", false)
-	viper.SetDefault("mysql.replication_user", "infra-replication-user")
-	viper.SetDefault("mysql.replication_password_env_var", "DBCTL_REPLICATION_PASSWORD")
-	viper.SetDefault("mysql.management_user", "")
-	viper.SetDefault("mysql.management_password_env_var", "DBCTL_MANAGEMENT_PASSWORD")
+
 	viper.SetDefault("server.listen", "0.0.0.0:8081")
 	viper.SetDefault("server.api_key", "")
+
 	viper.SetDefault("log.level", "info")
 	viper.SetDefault("log.format", "console")
 }
 
-// Load reads config from the given file (YAML), applies DBCTL_* env overrides, validates.
+// Load reads config from the given YAML file (and DBCTL_* env overrides) and validates it.
 func Load(cfgFile string) (*Config, error) {
 	defaults()
 
@@ -159,16 +186,11 @@ func Load(cfgFile string) (*Config, error) {
 }
 
 func validate(cfg *Config) error {
-	if cfg.InventoryPath == "" {
-		return fmt.Errorf(
-			"inventory_path is required\n" +
-				"Set it in config.yaml or via DBCTL_INVENTORY_PATH env var.\n" +
-				"Example: inventory_path: /home/dba/inventories/dba/inventory/stage",
-		)
-	}
-	cfg.InventoryPath = strings.TrimRight(cfg.InventoryPath, "/")
 	if cfg.MySQL.Port <= 0 || cfg.MySQL.Port > 65535 {
 		return fmt.Errorf("mysql.port must be 1-65535, got %d", cfg.MySQL.Port)
+	}
+	if cfg.Vault.Enabled && cfg.Vault.Address == "" {
+		return fmt.Errorf("vault.address must be set when vault.enabled = true")
 	}
 	return nil
 }

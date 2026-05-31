@@ -5,13 +5,16 @@ export interface APIResponse<T> {
   timestamp: string;
 }
 
-// Cluster configuration
+// Cluster configuration — mirrors the Go ClusterSummary struct returned by GET /clusters
 export interface ClusterConfig {
+  id?: string;
   name: string;
   instance_name?: string;
   node_count: number;
-  database_count: number;
+  database_count?: number; // not returned by the current API; kept for forward-compat
   replication_user: string;
+  cred_backend?: string;
+  created_at?: string;
 }
 
 // Node/Instance information
@@ -26,6 +29,8 @@ export interface InstanceStatus {
   host: string;
   port: number;
   reachable: boolean;
+  /** "master" | "replica" | "unknown" */
+  role: string;
   is_master: boolean;
   server_version: string;
   uptime: number;
@@ -59,14 +64,41 @@ export interface ClusterStatus {
 }
 
 // Metrics
+export interface ReplicaLagEntry {
+  hostname: string;
+  lag_seconds: number;
+}
+
+/** Per-node live counters from SHOW GLOBAL STATUS. */
+export interface NodeMetrics {
+  hostname: string;
+  role: string;            // master | replica | unknown
+  reachable: boolean;
+  uptime: number;          // seconds; -1 = unavailable
+  connection_count: number;// -1 = unavailable
+  threads_running: number;
+  qps: number;             // -1 = unavailable
+  slow_queries: number;
+  replica_lag: number;     // seconds behind source; -1 = master/unavailable
+}
+
 export interface ClusterMetrics {
   cluster_name: string;
+  /** Master node uptime in seconds; -1 = unavailable */
   master_uptime: number;
   avg_replica_lag: number;
   max_replica_lag: number;
+  /** Cluster-wide total connections; -1 = unavailable */
   connection_count: number;
+  threads_running: number;
+  /** Cluster-wide total QPS; -1 = unavailable */
   qps: number;
+  slow_queries: number;
   health_percentage: number;
+  /** Current lag snapshot per replica (not historical) */
+  replica_lag: ReplicaLagEntry[];
+  /** Per-node breakdown of all counters */
+  nodes: NodeMetrics[];
   timestamp: string;
 }
 
@@ -121,24 +153,29 @@ export interface ReplicationCandidate {
   disqualifications?: string[];
 }
 
-// Jobs
+// Jobs — mirror the Go jobs.Job / jobs.Step structs exactly.
+export type JobStatus = 'pending' | 'running' | 'done' | 'failed' | 'canceled';
+
 export interface Job {
   id: string;
   type: string;
   cluster: string;
-  status: 'pending' | 'running' | 'done' | 'failed';
+  status: JobStatus;
   started_at: string;
-  completed_at?: string;
+  updated_at?: string;
+  finished_at?: string;
   error?: string;
+  result?: any;
   steps?: JobStep[];
 }
 
 export interface JobStep {
   number: number;
   name: string;
-  status: 'pending' | 'ok' | 'failed';
+  status: 'ok' | 'failed' | 'running';
   target?: string;
   detail?: string;
+  timestamp?: string;
 }
 
 // Query execution
@@ -179,6 +216,93 @@ export interface AuthUser {
 export interface AuthToken {
   token: string;
   expires_at: string;
+}
+
+// ── Cluster Management (CRUD) ─────────────────────────────────────────────────
+
+export type CredBackend = 'store' | 'vault_db_engine';
+
+export interface ClusterFull {
+  id: string;
+  name: string;
+  instance_name: string;
+  mysql_port: number;
+  replication_user: string;
+  management_user: string;
+  cred_backend: CredBackend;
+  vault_db_repl_role?: string;
+  vault_db_mgmt_role?: string;
+  nodes?: NodeRecord[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NodeRecord {
+  id: string;
+  cluster_id: string;
+  hostname: string;
+  host: string;
+  port: number;
+  ssh_port: number;
+  proxysql_reader_weight: number;
+  is_backup_node: boolean;
+  is_data_node: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClusterCreateInput {
+  name: string;
+  instance_name?: string;
+  mysql_port?: number;
+  replication_user?: string;
+  management_user?: string;
+  cred_backend: CredBackend;
+  vault_db_repl_role?: string;
+  vault_db_mgmt_role?: string;
+}
+
+export interface ClusterUpdateInput {
+  instance_name?: string;
+  mysql_port?: number;
+  replication_user?: string;
+  management_user?: string;
+  cred_backend?: CredBackend;
+  vault_db_repl_role?: string;
+  vault_db_mgmt_role?: string;
+}
+
+export interface NodeInput {
+  hostname: string;
+  host: string;
+  port?: number;
+  ssh_port?: number;
+  proxysql_reader_weight?: number;
+  is_backup_node?: boolean;
+  is_data_node?: boolean;
+}
+
+export interface CredentialInput {
+  cred_backend: CredBackend;
+  /** null/omit = don't change; "" = empty password (passwordless MySQL) */
+  replication_password?: string | null;
+  management_password?: string | null;
+  vault_db_repl_role?: string;
+  vault_db_mgmt_role?: string;
+}
+
+export interface CredentialTestResult {
+  cluster: string;
+  backend: CredBackend;
+  node?: string;
+  user?: string;
+  status: 'ok' | 'credential_error' | 'connection_failed';
+  error?: string;
+}
+
+export interface AdminStatus {
+  db: string;
+  vault: string;
 }
 
 // Filter/Search

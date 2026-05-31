@@ -3,42 +3,36 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/inventory"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/users"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 )
 
 // UserHandler handles /api/v1/clusters/{cluster}/users/* endpoints.
-// All operations use the management (admin) user, not the replication user.
+// All operations use the management (admin) user credentials.
 type UserHandler struct {
-	clusters inventory.ClusterMap
-	factory  *mysqlclient.NodeClientFactory
-	log      *logger.Logger
-	mgmtUser string
-	mgmtPwd  []byte
+	repo    store.ClusterRepo
+	factory *mysqlclient.NodeClientFactory
+	creds   credentials.Provider
+	log     *logger.Logger
 }
 
 func NewUserHandler(
-	clusters inventory.ClusterMap,
+	repo store.ClusterRepo,
 	factory *mysqlclient.NodeClientFactory,
-	mgmtUser string,
-	mgmtPwd []byte,
+	creds credentials.Provider,
 	log *logger.Logger,
 ) *UserHandler {
-	return &UserHandler{
-		clusters: clusters,
-		factory:  factory,
-		log:      log,
-		mgmtUser: mgmtUser,
-		mgmtPwd:  mgmtPwd,
-	}
+	return &UserHandler{repo: repo, factory: factory, creds: creds, log: log}
 }
 
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -218,22 +212,24 @@ func (h *UserHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	respondOK(w, map[string]string{"message": "privileges revoked"})
 }
 
-// mgmtClient opens a connection to the cluster writer node using management user credentials.
+// mgmtClient opens a connection to the cluster writer node using management credentials.
 func (h *UserHandler) mgmtClient(r *http.Request) (*mysqlclient.NodeClient, string, error) {
-	if h.mgmtUser == "" {
-		return nil, "", fmt.Errorf("management user not configured (set mysql.management_user in config.yaml)")
-	}
-	if len(h.mgmtPwd) == 0 {
-		return nil, "", fmt.Errorf("management password not set (export DBCTL_MANAGEMENT_PASSWORD)")
-	}
-
 	name := chi.URLParam(r, "cluster")
-	c, ok := h.clusters[name]
-	if !ok {
-		return nil, name, fmt.Errorf("cluster not found: %s", name)
+	c, err := h.repo.Get(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, name, fmt.Errorf("cluster not found: %s", name)
+		}
+		return nil, name, err
 	}
 
-	node := writerNodeFor(c)
+	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	if err != nil {
+		return nil, name, fmt.Errorf("management credential error: %w", err)
+	}
+	defer credentials.ZeroBytes(mgmtPwd)
+
+	node := writerNodeForStore(c)
 	if node == nil {
 		return nil, name, fmt.Errorf("no nodes in cluster %s", name)
 	}
@@ -241,16 +237,20 @@ func (h *UserHandler) mgmtClient(r *http.Request) (*mysqlclient.NodeClient, stri
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	client, err := h.factory.Connect(ctx, node, h.mgmtUser, h.mgmtPwd)
-	if err != nil {
-		return nil, name, fmt.Errorf("connecting to %s as management user: %w", node.Hostname, err)
+	client, connErr := h.factory.Connect(ctx, mysqlclient.NodeAddr{
+		Hostname: node.Hostname,
+		Host:     node.Host,
+		Port:     node.Port,
+	}, mgmtUser, mgmtPwd)
+	if connErr != nil {
+		return nil, name, fmt.Errorf("connecting to %s as management user: %w", node.Hostname, connErr)
 	}
 	return client, name, nil
 }
 
-// writerNodeFor returns the designated writer node (lowest _proxysql_reader_weight).
-func writerNodeFor(c *inventory.Cluster) *inventory.Node {
-	var target *inventory.Node
+// writerNodeForStore returns the designated writer node (lowest ProxySQLReaderWeight).
+func writerNodeForStore(c *store.Cluster) *store.Node {
+	var target *store.Node
 	for _, n := range c.Nodes {
 		if target == nil || n.ProxySQLReaderWeight < target.ProxySQLReaderWeight {
 			target = n

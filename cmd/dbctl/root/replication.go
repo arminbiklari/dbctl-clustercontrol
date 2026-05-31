@@ -80,13 +80,14 @@ func replAnalyzeCmd() *cobra.Command {
 			}
 
 			// Collect statuses and node flags from inspection
-			clusters, _ := loadInventory()
-			c := clusters[args[0]]
+			c, _ := repo.Get(context.Background(), args[0])
 			isBackup := map[string]bool{}
 			isData := map[string]bool{}
-			for _, n := range c.Nodes {
-				isBackup[n.Hostname] = n.IsBackupNode
-				isData[n.Hostname] = n.IsDataNode
+			if c != nil {
+				for _, n := range c.Nodes {
+					isBackup[n.Hostname] = n.IsBackupNode
+					isData[n.Hostname] = n.IsDataNode
+				}
 			}
 
 			var statuses []*replication.NodeStatus
