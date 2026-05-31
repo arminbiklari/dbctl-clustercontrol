@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -55,6 +56,18 @@ func (stubRepo) SetEncryptedManagementPassword(ctx context.Context, id uuid.UUID
 }
 func (stubRepo) GetEncryptedPasswords(ctx context.Context, id uuid.UUID) ([]byte, []byte, error) {
 	return nil, nil, nil
+}
+func (stubRepo) InsertVariableChange(ctx context.Context, vc *store.VariableChange) error {
+	return nil
+}
+func (stubRepo) ListVariableChanges(ctx context.Context, clusterName, nodeHostname string, limit int) ([]*store.VariableChange, error) {
+	return nil, nil
+}
+func (stubRepo) InsertSlowQuerySnapshot(ctx context.Context, s *store.SlowQuerySnapshot) error {
+	return nil
+}
+func (stubRepo) ListSlowQuerySnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*store.SlowQuerySnapshot, error) {
+	return nil, nil
 }
 
 // stubCreds always returns ErrNotFound — ensures credential errors don't panic.
