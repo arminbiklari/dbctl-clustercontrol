@@ -12,7 +12,7 @@ type SortBy = 'total' | 'avg' | 'count' | 'max';
 export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster }) => {
   const [hostname, setHostname] = useState<string>('');
   const [sortBy, setSortBy] = useState<SortBy>('total');
-  const [expandedDigest, setExpandedDigest] = useState<string | null>(null);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
 
   const { data: clusterStatus } = useQuery({
@@ -188,10 +188,15 @@ export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster })
             No slow queries found
           </div>
         ) : (
-          sortedDigests.map((d, idx) => (
-            <div key={d.digest} className="bg-gray-800 rounded border border-gray-700 overflow-hidden">
+          sortedDigests.map((d, idx) => {
+            // Use digest+schema+position as key because two entries can share
+            // the same digest hash when their normalized SQL is identical but
+            // their SCHEMA_NAME differs (e.g. ROLLBACK from two schemas).
+            const rowKey = `${d.digest ?? ''}|${d.schema_name ?? ''}|${idx}`;
+            return (
+            <div key={rowKey} className="bg-gray-800 rounded border border-gray-700 overflow-hidden">
               <button
-                onClick={() => setExpandedDigest(expandedDigest === d.digest ? null : d.digest)}
+                onClick={() => setExpandedKey(expandedKey === rowKey ? null : rowKey)}
                 className="w-full p-3 hover:bg-gray-750 transition flex items-center justify-between"
               >
                 <div className="flex items-center gap-3 flex-1 min-w-0">
@@ -215,7 +220,7 @@ export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster })
                     </div>
                   </div>
                 </div>
-                {expandedDigest === d.digest ? (
+                {expandedKey === rowKey ? (
                   <ChevronUp className="w-4 h-4 text-gray-400 ml-2" />
                 ) : (
                   <ChevronDown className="w-4 h-4 text-gray-400 ml-2" />
@@ -223,7 +228,7 @@ export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster })
               </button>
 
               {/* Expanded details */}
-              {expandedDigest === d.digest && (
+              {expandedKey === rowKey && (
                 <div className="border-t border-gray-700 p-4 space-y-3 bg-gray-750">
                   <div>
                     <div className="text-xs font-semibold text-gray-300 mb-2">Query</div>
@@ -256,7 +261,7 @@ export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster })
                 </div>
               )}
             </div>
-          ))
+          );})
         )}
       </div>
 

@@ -4,7 +4,7 @@ import "fmt"
 
 // Variable queries
 const (
-	ShowAllGlobalVariables = "SHOW GLOBAL VARIABLES"
+	ShowAllGlobalVariables  = "SHOW GLOBAL VARIABLES"
 	ShowGlobalVariablesLike = "SHOW GLOBAL VARIABLES LIKE ?"
 )
 
@@ -46,7 +46,75 @@ func BuildShowCreateTable(db, table string) string {
 // InnoDB engine status
 const ShowEngineInnoDBStatus = "SHOW ENGINE INNODB STATUS"
 
-// Slow query performance_schema query
+// systemSchemas is the SQL IN-list of schemas the advisor ignores.
+const systemSchemas = "'information_schema','mysql','performance_schema','sys'"
+
+// BuildAdvisorTableStats returns one query (and args) yielding size/row metrics
+// plus a has_pk flag for every base table — replacing per-database SHOW TABLE
+// STATUS with a single data-dictionary scan. An empty db means all schemas.
+func BuildAdvisorTableStats(db string) (string, []interface{}) {
+	q := `
+SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.ENGINE, t.TABLE_ROWS,
+       t.DATA_LENGTH, t.INDEX_LENGTH, t.DATA_FREE,
+       (c.CONSTRAINT_NAME IS NOT NULL) AS has_pk
+FROM information_schema.TABLES t
+LEFT JOIN information_schema.TABLE_CONSTRAINTS c
+  ON c.TABLE_SCHEMA = t.TABLE_SCHEMA
+ AND c.TABLE_NAME = t.TABLE_NAME
+ AND c.CONSTRAINT_TYPE = 'PRIMARY KEY'
+WHERE t.TABLE_TYPE = 'BASE TABLE'
+  AND t.TABLE_SCHEMA NOT IN (` + systemSchemas + `)`
+	var args []interface{}
+	if db != "" {
+		q += " AND t.TABLE_SCHEMA = ?"
+		args = append(args, db)
+	}
+	return q, args
+}
+
+// BuildAdvisorIndexColumns returns one query (and args) listing index columns for
+// every table, ordered so callers can group by index — replacing per-table SHOW
+// INDEX. An empty db means all schemas.
+func BuildAdvisorIndexColumns(db string) (string, []interface{}) {
+	q := `
+SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME, NON_UNIQUE
+FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA NOT IN (` + systemSchemas + `)`
+	var args []interface{}
+	if db != "" {
+		q += " AND TABLE_SCHEMA = ?"
+		args = append(args, db)
+	}
+	q += " ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX"
+	return q, args
+}
+
+// SelectTableStatsAll returns size/row metrics for every base table across all
+// user schemas in a single data-dictionary scan — used by the background
+// collector instead of per-database SHOW TABLE STATUS.
+const SelectTableStatsAll = `
+SELECT TABLE_SCHEMA, TABLE_NAME, ENGINE, TABLE_ROWS, AVG_ROW_LENGTH,
+       DATA_LENGTH, INDEX_LENGTH, DATA_FREE, AUTO_INCREMENT
+FROM information_schema.TABLES
+WHERE TABLE_TYPE = 'BASE TABLE'
+  AND TABLE_SCHEMA NOT IN (` + systemSchemas + `)`
+
+// Slow query performance_schema query. SUM_NO_INDEX_USED / SUM_NO_GOOD_INDEX_USED
+// are the engine's own "this digest ran without a usable index" counters — the
+// strongest "add an index" signal — available on MySQL 5.7+/8.x.
+//
+// Two noise categories are excluded so the results show actionable application queries:
+//
+//  1. TCL (START TRANSACTION, COMMIT, ROLLBACK, BEGIN, SAVEPOINT, XA): these
+//     accumulate enormous total time at 0.1 ms average and carry no optimization signal.
+//     Filtered via DIGEST_TEXT (normalized form) for correctness.
+//
+//  2. System-schema connections (SCHEMA_NAME IN mysql/information_schema/performance_schema/sys):
+//     queries run by monitoring tools, DBA scripts, and MySQL internals against the
+//     mysql.slow_log table or information_schema views dominate total-time rankings on
+//     busy clusters but are not application queries.
+//     NULL SCHEMA_NAME is deliberately kept — it covers connection-pool clients and
+//     application code that runs without a USE statement.
 const SelectSlowQueryDigests = `
 SELECT
 	DIGEST,
@@ -57,12 +125,100 @@ SELECT
 	AVG_TIMER_WAIT/1e9 as avg_latency_ms,
 	MAX_TIMER_WAIT/1e9 as max_latency_ms,
 	CASE WHEN COUNT_STAR > 0 THEN SUM_ROWS_EXAMINED/COUNT_STAR ELSE 0 END as avg_rows_examined,
-	CASE WHEN COUNT_STAR > 0 THEN SUM_ROWS_SENT/COUNT_STAR ELSE 0 END as avg_rows_sent
+	CASE WHEN COUNT_STAR > 0 THEN SUM_ROWS_SENT/COUNT_STAR ELSE 0 END as avg_rows_sent,
+	SUM_NO_INDEX_USED,
+	SUM_NO_GOOD_INDEX_USED
 FROM performance_schema.events_statements_summary_by_digest
 WHERE COUNT_STAR > 0
+  AND COALESCE(DIGEST_TEXT, '') NOT REGEXP
+      '^(START TRANSACTION|COMMIT|ROLLBACK|BEGIN|SAVEPOINT|RELEASE SAVEPOINT|SET TRANSACTION|XA )'
+  AND COALESCE(SCHEMA_NAME, '') NOT IN
+      ('mysql', 'information_schema', 'performance_schema', 'sys')
 ORDER BY SUM_TIMER_WAIT DESC
 LIMIT 100
 `
+
+// SelectUptime returns the server uptime in seconds — used to guard "unused index"
+// advice so a recently-restarted server (with reset perf_schema counters) doesn't
+// produce false "drop this index" recommendations. Returns (Variable_name, Value).
+const SelectUptime = `SHOW GLOBAL STATUS WHERE Variable_name = 'Uptime'`
+
+// BuildIndexUsage returns one query (and args) with per-index read/write counters
+// from performance_schema joined to table size — used by the advisor to flag unused
+// and write-only secondary indexes. PRIMARY and table-scan (NULL index) rows are
+// excluded. An empty db means all user schemas.
+func BuildIndexUsage(db string) (string, []interface{}) {
+	q := `
+SELECT i.OBJECT_SCHEMA, i.OBJECT_NAME, i.INDEX_NAME,
+       i.COUNT_FETCH, i.COUNT_INSERT, i.COUNT_UPDATE, i.COUNT_DELETE, i.COUNT_STAR,
+       t.DATA_LENGTH, t.INDEX_LENGTH
+FROM performance_schema.table_io_waits_summary_by_index_usage i
+JOIN information_schema.TABLES t
+  ON t.TABLE_SCHEMA = i.OBJECT_SCHEMA AND t.TABLE_NAME = i.OBJECT_NAME
+WHERE i.INDEX_NAME IS NOT NULL
+  AND i.INDEX_NAME <> 'PRIMARY'
+  AND i.OBJECT_SCHEMA NOT IN (` + systemSchemas + `)`
+	var args []interface{}
+	if db != "" {
+		q += " AND i.OBJECT_SCHEMA = ?"
+		args = append(args, db)
+	}
+	return q, args
+}
+
+// SelectRedundantIndexes lists indexes MySQL's own sys schema considers redundant
+// (fully covered by a dominant index), including a ready-to-run DROP statement.
+// Requires the sys schema (MySQL 5.7+/8.x); callers fall back on error.
+const SelectRedundantIndexes = `
+SELECT table_schema, table_name, redundant_index_name, redundant_index_columns,
+       dominant_index_name, dominant_index_columns, sql_drop_index
+FROM sys.schema_redundant_indexes
+WHERE table_schema NOT IN (` + systemSchemas + `)`
+
+// SelectIndexUsageAll returns per-index read/write counters for every secondary
+// index across user schemas — used by the background collector to build usage
+// history. PRIMARY and table-scan (NULL index) rows are excluded.
+const SelectIndexUsageAll = `
+SELECT OBJECT_SCHEMA, OBJECT_NAME, INDEX_NAME,
+       COUNT_FETCH, COUNT_INSERT, COUNT_UPDATE, COUNT_DELETE
+FROM performance_schema.table_io_waits_summary_by_index_usage
+WHERE INDEX_NAME IS NOT NULL
+  AND INDEX_NAME <> 'PRIMARY'
+  AND OBJECT_SCHEMA NOT IN (` + systemSchemas + `)`
+
+// SelectUserAccounts lists every account with the fields needed to flag insecure
+// configurations: accounts reachable from any host and accounts with no password.
+// authentication_string + plugin are present on MySQL 5.7+/8.x and MariaDB 10.x.
+const SelectUserAccounts = `
+SELECT User, Host, plugin, authentication_string
+FROM mysql.user`
+
+// SelectInnoDBLogVariables returns the redo-log sizing variables. Newer MySQL
+// (8.0.30+) uses innodb_redo_log_capacity; older MySQL/MariaDB use the
+// file-size × files-in-group product. Returns (Variable_name, Value).
+const SelectInnoDBLogVariables = `
+SHOW GLOBAL VARIABLES WHERE Variable_name IN
+  ('innodb_log_file_size','innodb_log_files_in_group','innodb_redo_log_capacity')`
+
+// SelectInnoDBLogWritten returns bytes written to the redo log since server start.
+const SelectInnoDBLogWritten = `SHOW GLOBAL STATUS WHERE Variable_name = 'Innodb_os_log_written'`
+
+// BuildWorkloadStats returns per-table read/write counters from performance_schema,
+// used to classify a cluster as read- or write-heavy and find the hottest tables.
+// An empty db means all user schemas.
+func BuildWorkloadStats(db string) (string, []interface{}) {
+	q := `
+SELECT OBJECT_SCHEMA, OBJECT_NAME, COUNT_READ, COUNT_WRITE
+FROM performance_schema.table_io_waits_summary_by_table
+WHERE OBJECT_SCHEMA NOT IN (` + systemSchemas + `)
+  AND COUNT_STAR > 0`
+	var args []interface{}
+	if db != "" {
+		q += " AND OBJECT_SCHEMA = ?"
+		args = append(args, db)
+	}
+	return q, args
+}
 
 // Replication delay configuration
 func BuildChangeReplicationDelay57(seconds int) string {

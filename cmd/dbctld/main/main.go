@@ -2,17 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/collector"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/crypto"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
@@ -130,19 +134,36 @@ func run(cmd *cobra.Command, args []string) error {
 	srvCfg.ListenAddr = cfg.Server.Listen
 	srvCfg.APIKey = cfg.Server.APIKey
 
+	// Cipher for app-level secrets (PMM password). Reuses the same encryption key
+	// as the store credential backend; nil when no key is configured.
+	cipher := loadCipher(cfg.Credentials.EncryptionKeyEnv, log)
+
 	deps := &api.Dependencies{
 		Repo:     repo,
 		Pool:     pool,
 		Factory:  factory,
 		Creds:    credProvider,
 		Vault:    vc,
-		Jobs:     jobs.NewManager(),
+		Jobs:     jobs.NewManagerWithStore(jobs.NewStorePersister(store.NewJobStore(pool), log)),
 		Log:      log,
 		AuditLog: audit.NewLogger(10000),
 		Executor: query.NewExecutor(),
+		Cipher:   cipher,
 	}
 
 	srv := api.New(srvCfg, deps)
+
+	// ── Step 7: Background metrics collector (optional) ───────────────────────
+	if cfg.Collector.Enabled {
+		col := collector.New(repo, factory, credProvider, log, collector.Config{
+			StatusInterval: parseDuration(cfg.Collector.Interval, 5*time.Minute),
+			SchemaInterval: parseDuration(cfg.Collector.SchemaInterval, 24*time.Hour),
+			Retention:      time.Duration(cfg.Collector.RetentionDays) * 24 * time.Hour,
+		})
+		go col.Run(ctx)
+	} else {
+		log.Info().Msg("metrics collector disabled")
+	}
 
 	log.Info().
 		Str("ui", "http://"+cfg.Server.Listen).
@@ -151,6 +172,45 @@ func run(cmd *cobra.Command, args []string) error {
 		Msg("dbctld ready")
 
 	return srv.Start(ctx)
+}
+
+// loadCipher builds an AES-256-GCM cipher from the named env var (same key as the
+// store credential backend). Returns nil when the key is absent or invalid — PMM
+// password storage is then unavailable but the daemon still runs.
+func loadCipher(envVar string, log *logger.Logger) *crypto.Cipher {
+	if envVar == "" {
+		envVar = "DBCTL_ENCRYPTION_KEY"
+	}
+	raw := os.Getenv(envVar)
+	if raw == "" {
+		return nil
+	}
+	key, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		key = []byte(raw)
+	}
+	if len(key) != 32 {
+		log.Warn().Str("env", envVar).Msg("encryption key not 32 bytes — PMM password storage disabled")
+		return nil
+	}
+	c, err := crypto.NewCipher(key)
+	if err != nil {
+		log.Warn().Err(err).Msg("could not init cipher — PMM password storage disabled")
+		return nil
+	}
+	return c
+}
+
+// parseDuration parses a Go duration string, falling back to def on error/empty.
+func parseDuration(s string, def time.Duration) time.Duration {
+	if s == "" {
+		return def
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return def
+	}
+	return d
 }
 
 func main() {

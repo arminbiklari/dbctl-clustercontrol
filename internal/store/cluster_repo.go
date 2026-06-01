@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -40,6 +41,21 @@ type ClusterRepo interface {
 	// Slow query snapshots
 	InsertSlowQuerySnapshot(ctx context.Context, s *SlowQuerySnapshot) error
 	ListSlowQuerySnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*SlowQuerySnapshot, error)
+	DeleteSlowQuerySnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
+	// Table-stat snapshots (schema growth history / performance advisor)
+	InsertTableStatSnapshots(ctx context.Context, snaps []*TableStatSnapshot) error
+	ListTableStatSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*TableStatSnapshot, error)
+	DeleteTableStatSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
+	// Index-usage snapshots (unused / write-only index detection over time)
+	InsertIndexUsageSnapshots(ctx context.Context, snaps []*IndexUsageSnapshot) error
+	ListIndexUsageSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*IndexUsageSnapshot, error)
+	DeleteIndexUsageSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
+	// Application settings (single row; holds optional PMM config)
+	GetAppSettings(ctx context.Context) (*AppSettings, error)
+	UpsertAppSettings(ctx context.Context, s *AppSettings) error
 }
 
 type pgClusterRepo struct{ pool *Pool }
@@ -394,19 +410,22 @@ func (r *pgClusterRepo) ListVariableChanges(ctx context.Context, clusterName, no
 func (r *pgClusterRepo) InsertSlowQuerySnapshot(ctx context.Context, s *SlowQuerySnapshot) error {
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO slow_query_snapshots (cluster_name, node_hostname, snapshot_at, digest, schema_name, query_sample,
-										  exec_count, total_latency_ms, avg_latency_ms, max_latency_ms, avg_rows_examined, avg_rows_sent)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+										  exec_count, total_latency_ms, avg_latency_ms, max_latency_ms, avg_rows_examined, avg_rows_sent,
+										  sum_no_index_used, sum_no_good_index_used)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 	`, s.ClusterName, s.NodeHostname, s.SnapshotAt, s.Digest, s.SchemaName, s.QuerySample,
-		s.ExecCount, s.TotalLatencyMs, s.AvgLatencyMs, s.MaxLatencyMs, s.AvgRowsExamined, s.AvgRowsSent)
+		s.ExecCount, s.TotalLatencyMs, s.AvgLatencyMs, s.MaxLatencyMs, s.AvgRowsExamined, s.AvgRowsSent,
+		s.SumNoIndexUsed, s.SumNoGoodIndexUsed)
 	return err
 }
 
 func (r *pgClusterRepo) ListSlowQuerySnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*SlowQuerySnapshot, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT id, cluster_name, node_hostname, snapshot_at, digest, schema_name, query_sample,
-			   exec_count, total_latency_ms, avg_latency_ms, max_latency_ms, avg_rows_examined, avg_rows_sent
+			   exec_count, total_latency_ms, avg_latency_ms, max_latency_ms, avg_rows_examined, avg_rows_sent,
+			   sum_no_index_used, sum_no_good_index_used
 		FROM slow_query_snapshots
-		WHERE cluster_name = $1 AND node_hostname = $2 AND snapshot_at >= $3
+		WHERE cluster_name = $1 AND ($2 = '' OR node_hostname = $2) AND snapshot_at >= $3
 		ORDER BY snapshot_at DESC
 	`, clusterName, nodeHostname, since)
 	if err != nil {
@@ -418,7 +437,8 @@ func (r *pgClusterRepo) ListSlowQuerySnapshots(ctx context.Context, clusterName,
 	for rows.Next() {
 		s := &SlowQuerySnapshot{}
 		if err := rows.Scan(&s.ID, &s.ClusterName, &s.NodeHostname, &s.SnapshotAt, &s.Digest, &s.SchemaName, &s.QuerySample,
-			&s.ExecCount, &s.TotalLatencyMs, &s.AvgLatencyMs, &s.MaxLatencyMs, &s.AvgRowsExamined, &s.AvgRowsSent); err != nil {
+			&s.ExecCount, &s.TotalLatencyMs, &s.AvgLatencyMs, &s.MaxLatencyMs, &s.AvgRowsExamined, &s.AvgRowsSent,
+			&s.SumNoIndexUsed, &s.SumNoGoodIndexUsed); err != nil {
 			return nil, err
 		}
 		snapshots = append(snapshots, s)
@@ -426,21 +446,213 @@ func (r *pgClusterRepo) ListSlowQuerySnapshots(ctx context.Context, clusterName,
 	return snapshots, rows.Err()
 }
 
+// DeleteSlowQuerySnapshotsBefore removes snapshots older than cutoff and returns the count deleted.
+func (r *pgClusterRepo) DeleteSlowQuerySnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM slow_query_snapshots WHERE snapshot_at < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ── Table-Stat Snapshots ──────────────────────────────────────────────────────
+
+func (r *pgClusterRepo) InsertTableStatSnapshots(ctx context.Context, snaps []*TableStatSnapshot) error {
+	if len(snaps) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	for _, s := range snaps {
+		batch.Queue(`
+			INSERT INTO table_stat_snapshots (cluster_name, node_hostname, schema_name, table_name, captured_at,
+											  engine, row_count, avg_row_length, data_length, index_length, data_free, auto_increment)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		`, s.ClusterName, s.NodeHostname, s.SchemaName, s.TableName, s.CapturedAt,
+			s.Engine, s.RowCount, s.AvgRowLength, s.DataLength, s.IndexLength, s.DataFree, s.AutoIncrement)
+	}
+	br := r.pool.SendBatch(ctx, batch)
+	defer br.Close()
+	for range snaps {
+		if _, err := br.Exec(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ListTableStatSnapshots returns snapshots newest-first. An empty tableName
+// matches all tables in the schema.
+func (r *pgClusterRepo) ListTableStatSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*TableStatSnapshot, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, cluster_name, node_hostname, schema_name, table_name, captured_at,
+			   engine, row_count, avg_row_length, data_length, index_length, data_free, auto_increment
+		FROM table_stat_snapshots
+		WHERE cluster_name = $1 AND node_hostname = $2
+		  AND ($3 = '' OR schema_name = $3)
+		  AND ($4 = '' OR table_name = $4) AND captured_at >= $5
+		ORDER BY captured_at DESC
+	`, clusterName, nodeHostname, schemaName, tableName, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var snaps []*TableStatSnapshot
+	for rows.Next() {
+		s := &TableStatSnapshot{}
+		if err := rows.Scan(&s.ID, &s.ClusterName, &s.NodeHostname, &s.SchemaName, &s.TableName, &s.CapturedAt,
+			&s.Engine, &s.RowCount, &s.AvgRowLength, &s.DataLength, &s.IndexLength, &s.DataFree, &s.AutoIncrement); err != nil {
+			return nil, err
+		}
+		snaps = append(snaps, s)
+	}
+	return snaps, rows.Err()
+}
+
+// DeleteTableStatSnapshotsBefore removes snapshots older than cutoff and returns the count deleted.
+func (r *pgClusterRepo) DeleteTableStatSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM table_stat_snapshots WHERE captured_at < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ── Index-Usage Snapshots ─────────────────────────────────────────────────────
+
+func (r *pgClusterRepo) InsertIndexUsageSnapshots(ctx context.Context, snaps []*IndexUsageSnapshot) error {
+	if len(snaps) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	for _, s := range snaps {
+		batch.Queue(`
+			INSERT INTO index_usage_snapshots (cluster_name, node_hostname, schema_name, table_name, index_name,
+											   captured_at, rows_read, rows_inserted, rows_updated, rows_deleted)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`, s.ClusterName, s.NodeHostname, s.SchemaName, s.TableName, s.IndexName,
+			s.CapturedAt, s.RowsRead, s.RowsInserted, s.RowsUpdated, s.RowsDeleted)
+	}
+	br := r.pool.SendBatch(ctx, batch)
+	defer br.Close()
+	for range snaps {
+		if _, err := br.Exec(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ListIndexUsageSnapshots returns snapshots newest-first. Empty schemaName/tableName
+// match all schemas/tables for the node.
+func (r *pgClusterRepo) ListIndexUsageSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*IndexUsageSnapshot, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, cluster_name, node_hostname, schema_name, table_name, index_name, captured_at,
+			   rows_read, rows_inserted, rows_updated, rows_deleted
+		FROM index_usage_snapshots
+		WHERE cluster_name = $1 AND node_hostname = $2
+		  AND ($3 = '' OR schema_name = $3)
+		  AND ($4 = '' OR table_name = $4) AND captured_at >= $5
+		ORDER BY captured_at DESC
+	`, clusterName, nodeHostname, schemaName, tableName, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var snaps []*IndexUsageSnapshot
+	for rows.Next() {
+		s := &IndexUsageSnapshot{}
+		if err := rows.Scan(&s.ID, &s.ClusterName, &s.NodeHostname, &s.SchemaName, &s.TableName, &s.IndexName, &s.CapturedAt,
+			&s.RowsRead, &s.RowsInserted, &s.RowsUpdated, &s.RowsDeleted); err != nil {
+			return nil, err
+		}
+		snaps = append(snaps, s)
+	}
+	return snaps, rows.Err()
+}
+
+// DeleteIndexUsageSnapshotsBefore removes snapshots older than cutoff and returns the count deleted.
+func (r *pgClusterRepo) DeleteIndexUsageSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM index_usage_snapshots WHERE captured_at < $1`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ── Application Settings (single row) ─────────────────────────────────────────
+
+func (r *pgClusterRepo) GetAppSettings(ctx context.Context) (*AppSettings, error) {
+	s := &AppSettings{}
+	var disabled string
+	err := r.pool.QueryRow(ctx, `
+		SELECT pmm_enabled, pmm_address, pmm_username, pmm_password_enc, pmm_tls_skip_verify,
+		       pmm_analyzer_enabled, pmm_lookback_days, analyzer_disabled
+		FROM app_settings WHERE id = 1
+	`).Scan(&s.PMMEnabled, &s.PMMAddress, &s.PMMUsername, &s.PMMPasswordEnc, &s.PMMTLSSkipVerify,
+		&s.PMMAnalyzerEnabled, &s.PMMLookbackDays, &disabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// No row yet — return zero-value (PMM disabled) defaults with a sane window.
+		return &AppSettings{PMMLookbackDays: 7}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get app settings: %w", err)
+	}
+	s.AnalyzerDisabled = splitCSV(disabled)
+	return s, nil
+}
+
+// splitCSV parses a comma-separated list into trimmed, non-empty tokens.
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// UpsertAppSettings writes the singleton settings row. A nil PMMPasswordEnc leaves
+// the stored password unchanged; a non-nil (possibly empty) value overwrites it.
+func (r *pgClusterRepo) UpsertAppSettings(ctx context.Context, s *AppSettings) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO app_settings (id, pmm_enabled, pmm_address, pmm_username, pmm_password_enc, pmm_tls_skip_verify, pmm_analyzer_enabled, pmm_lookback_days, analyzer_disabled, updated_at)
+		VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, NOW())
+		ON CONFLICT (id) DO UPDATE SET
+			pmm_enabled = EXCLUDED.pmm_enabled,
+			pmm_address = EXCLUDED.pmm_address,
+			pmm_username = EXCLUDED.pmm_username,
+			pmm_password_enc = COALESCE(EXCLUDED.pmm_password_enc, app_settings.pmm_password_enc),
+			pmm_tls_skip_verify = EXCLUDED.pmm_tls_skip_verify,
+			pmm_analyzer_enabled = EXCLUDED.pmm_analyzer_enabled,
+			pmm_lookback_days = EXCLUDED.pmm_lookback_days,
+			analyzer_disabled = EXCLUDED.analyzer_disabled,
+			updated_at = NOW()
+	`, s.PMMEnabled, s.PMMAddress, s.PMMUsername, s.PMMPasswordEnc, s.PMMTLSSkipVerify, s.PMMAnalyzerEnabled, s.LookbackDays(), strings.Join(s.AnalyzerDisabled, ","))
+	if err != nil {
+		return fmt.Errorf("upsert app settings: %w", err)
+	}
+	return nil
+}
+
 // ── Jobs (Persistence) ───────────────────────────────────────────────────────
 // These methods implement the jobs.Store interface for persisting job data to PostgreSQL.
 
 // JobRow represents a job row in the database (for type compatibility).
 type JobRow struct {
-	ID        string
-	Type      string
-	Cluster   string
-	Status    string
-	StartedAt time.Time
-	UpdatedAt time.Time
+	ID         string
+	Type       string
+	Cluster    string
+	Status     string
+	StartedAt  time.Time
+	UpdatedAt  time.Time
 	FinishedAt *time.Time
-	ErrorMsg  *string
-	Result    *string
-	CreatedAt time.Time
+	ErrorMsg   *string
+	Result     []byte
+	CreatedAt  time.Time
+	Steps      []StepRow
 }
 
 // StepRow represents a job step row in the database (for type compatibility).

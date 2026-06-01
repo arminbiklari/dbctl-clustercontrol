@@ -22,6 +22,11 @@ import {
   SlowQueryDigest,
   SlowQuerySnapshot,
   VariableChange,
+  TableStatSnapshot,
+  AdvisorResponse,
+  AdvisorSettings,
+  PMMSettings,
+  PMMSettingsUpdate,
 } from '@/types';
 
 // The dbctld API serializes Go structs with PascalCase keys for the live
@@ -242,6 +247,42 @@ export const schemaAPI = {
     apiClient.get<TableDDL>(
       `/clusters/${cluster}/nodes/${hostname}/schemas/${db}/tables/${table}/ddl`
     ),
+  snapshotTables: (cluster: string, hostname: string, db: string) =>
+    apiClient.post(
+      `/clusters/${cluster}/nodes/${hostname}/schemas/${db}/tables/snapshot`,
+      {}
+    ),
+  tableHistory: (cluster: string, hostname: string, db: string, table?: string, days?: number) => {
+    const params = new URLSearchParams();
+    if (table) params.append('table', table);
+    if (days) params.append('days', days.toString());
+    return apiClient.get<TableStatSnapshot[]>(
+      `/clusters/${cluster}/nodes/${hostname}/schemas/${db}/tables/history${params.toString() ? '?' + params.toString() : ''}`
+    );
+  },
+};
+
+// Performance Advisor API
+export const advisorAPI = {
+  get: (cluster: string, hostname: string, db?: string) => {
+    const params = new URLSearchParams();
+    if (db) params.append('db', db);
+    return apiClient.get<AdvisorResponse>(
+      `/clusters/${cluster}/nodes/${hostname}/advisor${params.toString() ? '?' + params.toString() : ''}`
+    );
+  },
+};
+
+// Application settings — PMM observability integration
+export const settingsAPI = {
+  getPMM: () => apiClient.get<PMMSettings>(`/admin/settings/pmm`),
+  updatePMM: (body: PMMSettingsUpdate) =>
+    apiClient.put<PMMSettings>(`/admin/settings/pmm`, body),
+  testPMM: (body: Partial<PMMSettingsUpdate>) =>
+    apiClient.post<{ ok: boolean; error?: string }>(`/admin/settings/pmm/test`, body),
+  getAdvisor: () => apiClient.get<AdvisorSettings>(`/admin/settings/advisor`),
+  updateAdvisor: (body: AdvisorSettings) =>
+    apiClient.put<AdvisorSettings>(`/admin/settings/advisor`, body),
 };
 
 // Slow Query API

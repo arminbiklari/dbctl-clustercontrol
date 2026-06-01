@@ -69,6 +69,33 @@ func (stubRepo) InsertSlowQuerySnapshot(ctx context.Context, s *store.SlowQueryS
 func (stubRepo) ListSlowQuerySnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*store.SlowQuerySnapshot, error) {
 	return nil, nil
 }
+func (stubRepo) DeleteSlowQuerySnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) InsertTableStatSnapshots(ctx context.Context, snaps []*store.TableStatSnapshot) error {
+	return nil
+}
+func (stubRepo) ListTableStatSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*store.TableStatSnapshot, error) {
+	return nil, nil
+}
+func (stubRepo) DeleteTableStatSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) InsertIndexUsageSnapshots(ctx context.Context, snaps []*store.IndexUsageSnapshot) error {
+	return nil
+}
+func (stubRepo) ListIndexUsageSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*store.IndexUsageSnapshot, error) {
+	return nil, nil
+}
+func (stubRepo) DeleteIndexUsageSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) GetAppSettings(ctx context.Context) (*store.AppSettings, error) {
+	return &store.AppSettings{}, nil
+}
+func (stubRepo) UpsertAppSettings(ctx context.Context, s *store.AppSettings) error {
+	return nil
+}
 
 // stubCreds always returns ErrNotFound — ensures credential errors don't panic.
 type stubCreds struct{}

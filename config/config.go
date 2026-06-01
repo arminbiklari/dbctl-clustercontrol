@@ -13,23 +13,33 @@ import (
 // Config is the top-level configuration for dbctld.
 // All secret values are read from environment variables at runtime — never stored here.
 type Config struct {
-	Database    DatabaseConfig    `mapstructure:"database"`
-	Vault       VaultConfig       `mapstructure:"vault"`
-	Credentials CredentialConfig  `mapstructure:"credentials"`
-	MySQL       MySQLConnConfig   `mapstructure:"mysql"`
-	Server      ServerConfig      `mapstructure:"server"`
-	Log         LogConfig         `mapstructure:"log"`
+	Database    DatabaseConfig   `mapstructure:"database"`
+	Vault       VaultConfig      `mapstructure:"vault"`
+	Credentials CredentialConfig `mapstructure:"credentials"`
+	MySQL       MySQLConnConfig  `mapstructure:"mysql"`
+	Server      ServerConfig     `mapstructure:"server"`
+	Log         LogConfig        `mapstructure:"log"`
+	Collector   CollectorConfig  `mapstructure:"collector"`
+}
+
+// CollectorConfig configures the background metrics collector that snapshots
+// MySQL metrics into PostgreSQL for trend analysis and the performance advisor.
+type CollectorConfig struct {
+	Enabled        bool   `mapstructure:"enabled"`         // default: true
+	Interval       string `mapstructure:"interval"`        // slow-query cadence, default: 5m
+	SchemaInterval string `mapstructure:"schema_interval"` // table-stat cadence, default: 24h
+	RetentionDays  int    `mapstructure:"retention_days"`  // default: 30
 }
 
 // DatabaseConfig controls how dbctld connects to its internal PostgreSQL store.
 // Credentials are read from env vars at call time via DSN().
 type DatabaseConfig struct {
-	Host       string `mapstructure:"host"`        // default: localhost
-	Port       int    `mapstructure:"port"`        // default: 5432
-	Name       string `mapstructure:"name"`        // default: dbctld
+	Host       string `mapstructure:"host"`         // default: localhost
+	Port       int    `mapstructure:"port"`         // default: 5432
+	Name       string `mapstructure:"name"`         // default: dbctld
 	UserEnvVar string `mapstructure:"user_env_var"` // default: DBCTL_DB_USER
 	PwdEnvVar  string `mapstructure:"pwd_env_var"`  // default: DBCTL_DB_PASSWORD
-	SSLMode    string `mapstructure:"ssl_mode"`    // default: disable
+	SSLMode    string `mapstructure:"ssl_mode"`     // default: disable
 }
 
 // ToStoreConfig converts to the store package's DBConfig.
@@ -47,10 +57,10 @@ func (d DatabaseConfig) ToStoreConfig() store.DBConfig {
 // VaultConfig controls HashiCorp Vault integration.
 // All secrets (role IDs, tokens) come from env vars.
 type VaultConfig struct {
-	Enabled       bool       `mapstructure:"enabled"`
-	Address       string     `mapstructure:"address"`
-	TLSSkipVerify bool       `mapstructure:"tls_skip_verify"`
-	Auth          VaultAuth  `mapstructure:"auth"`
+	Enabled       bool        `mapstructure:"enabled"`
+	Address       string      `mapstructure:"address"`
+	TLSSkipVerify bool        `mapstructure:"tls_skip_verify"`
+	Auth          VaultAuth   `mapstructure:"auth"`
 	Database      VaultDBConf `mapstructure:"database"`
 }
 
@@ -147,6 +157,11 @@ func defaults() {
 
 	viper.SetDefault("log.level", "info")
 	viper.SetDefault("log.format", "console")
+
+	viper.SetDefault("collector.enabled", true)
+	viper.SetDefault("collector.interval", "5m")
+	viper.SetDefault("collector.schema_interval", "24h")
+	viper.SetDefault("collector.retention_days", 30)
 }
 
 // Load reads config from the given YAML file (and DBCTL_* env overrides) and validates it.

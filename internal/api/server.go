@@ -13,6 +13,7 @@ import (
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/crypto"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
@@ -51,6 +52,9 @@ type Dependencies struct {
 	Log      *logger.Logger
 	AuditLog *audit.Logger
 	Executor *query.Executor
+	// Cipher encrypts/decrypts app-level secrets (e.g. PMM password). May be nil
+	// when no encryption key is configured.
+	Cipher *crypto.Cipher
 }
 
 // Server is the dbctld HTTP server.
@@ -87,10 +91,12 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		processlistH := handlers.NewProcessListHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
 		schemaH := handlers.NewSchemaHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		slowQueryH := handlers.NewSlowQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
+		advisorH := handlers.NewAdvisorHandler(deps.Repo, deps.Factory, deps.Creds, deps.Cipher, deps.Log)
 
 		// ── Admin (CRUD + credentials) handler ────────────────────────────
 		adminClusterH := handlers.NewClusterAdminHandler(deps.Repo, deps.Factory, deps.Creds, deps.Vault, deps.Log)
 		adminStatusH := handlers.NewAdminStatusHandler(deps.Pool, deps.Vault, deps.Log)
+		settingsH := handlers.NewSettingsHandler(deps.Repo, deps.Cipher, deps.Log)
 
 		r.Route("/clusters", func(r chi.Router) {
 			r.Get("/", clusterH.List)
@@ -123,8 +129,11 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 					r.Get("/{hostname}/innodb-status", metricsH.GetInnoDBStatus)
 					r.Get("/{hostname}/slow-queries", slowQueryH.GetSlowQueries)
 					r.Post("/{hostname}/slow-queries/snapshot", slowQueryH.TakeSnapshot)
+					r.Get("/{hostname}/advisor", advisorH.GetAdvice)
 					r.Route("/{hostname}/schemas/{db}/tables", func(r chi.Router) {
 						r.Get("/", schemaH.ListTables)
+						r.Post("/snapshot", schemaH.SnapshotTables)
+						r.Get("/history", schemaH.GetTableHistory)
 						r.Get("/{table}/indexes", schemaH.GetIndexes)
 						r.Get("/{table}/ddl", schemaH.GetTableDDL)
 					})
@@ -184,6 +193,17 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 
 		// ── Admin status ───────────────────────────────────────────────────
 		r.Get("/admin/status", adminStatusH.GetStatus)
+
+		// ── Application settings (PMM integration) ────────────────────────
+		r.Route("/admin/settings/pmm", func(r chi.Router) {
+			r.Get("/", settingsH.GetPMMSettings)
+			r.Put("/", settingsH.UpdatePMMSettings)
+			r.Post("/test", settingsH.TestPMMConnection)
+		})
+		r.Route("/admin/settings/advisor", func(r chi.Router) {
+			r.Get("/", settingsH.GetAdvisorSettings)
+			r.Put("/", settingsH.UpdateAdvisorSettings)
+		})
 	})
 
 	r.Get("/*", handlers.UIHandler())

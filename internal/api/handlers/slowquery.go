@@ -44,6 +44,8 @@ type SlowQueryDigest struct {
 	MaxLatencyMs    float64 `json:"max_latency_ms"`
 	AvgRowsExamined float64 `json:"avg_rows_examined"`
 	AvgRowsSent     float64 `json:"avg_rows_sent"`
+	NoIndexUsed     int64   `json:"no_index_used"`
+	NoGoodIndexUsed int64   `json:"no_good_index_used"`
 }
 
 // GetSlowQueries returns slow query digests from performance_schema.
@@ -109,10 +111,10 @@ func (h *SlowQueryHandler) GetSlowQueries(w http.ResponseWriter, r *http.Request
 	for rows.Next() {
 		var d SlowQueryDigest
 		var digest, schemaName, querySample sql.NullString
-		var execCount sql.NullInt64
+		var execCount, noIndexUsed, noGoodIndexUsed sql.NullInt64
 		var totalLatency, avgLatency, maxLatency, avgRowsExamined, avgRowsSent sql.NullFloat64
 
-		if err := rows.Scan(&digest, &schemaName, &querySample, &execCount, &totalLatency, &avgLatency, &maxLatency, &avgRowsExamined, &avgRowsSent); err != nil {
+		if err := rows.Scan(&digest, &schemaName, &querySample, &execCount, &totalLatency, &avgLatency, &maxLatency, &avgRowsExamined, &avgRowsSent, &noIndexUsed, &noGoodIndexUsed); err != nil {
 			h.log.Error().Err(err).Msg("scan error")
 			continue
 		}
@@ -143,6 +145,12 @@ func (h *SlowQueryHandler) GetSlowQueries(w http.ResponseWriter, r *http.Request
 		}
 		if avgRowsSent.Valid {
 			d.AvgRowsSent = avgRowsSent.Float64
+		}
+		if noIndexUsed.Valid {
+			d.NoIndexUsed = noIndexUsed.Int64
+		}
+		if noGoodIndexUsed.Valid {
+			d.NoGoodIndexUsed = noGoodIndexUsed.Int64
 		}
 
 		digests = append(digests, d)
@@ -213,27 +221,29 @@ func (h *SlowQueryHandler) TakeSnapshot(w http.ResponseWriter, r *http.Request) 
 	snapshotCount := 0
 	for rows.Next() {
 		var digest, schemaName, querySample sql.NullString
-		var execCount sql.NullInt64
+		var execCount, noIndexUsed, noGoodIndexUsed sql.NullInt64
 		var totalLatency, avgLatency, maxLatency, avgRowsExamined, avgRowsSent sql.NullFloat64
 
-		if err := rows.Scan(&digest, &schemaName, &querySample, &execCount, &totalLatency, &avgLatency, &maxLatency, &avgRowsExamined, &avgRowsSent); err != nil {
+		if err := rows.Scan(&digest, &schemaName, &querySample, &execCount, &totalLatency, &avgLatency, &maxLatency, &avgRowsExamined, &avgRowsSent, &noIndexUsed, &noGoodIndexUsed); err != nil {
 			h.log.Error().Err(err).Msg("scan error")
 			continue
 		}
 
 		snapshot := &store.SlowQuerySnapshot{
-			ClusterName:     clusterName,
-			NodeHostname:    hostname,
-			SnapshotAt:      time.Now(),
-			Digest:          digest.String,
-			SchemaName:      getOptionalStringValue(schemaName),
-			QuerySample:     getOptionalStringValue(querySample),
-			ExecCount:       getOptionalInt64Value(execCount),
-			TotalLatencyMs:  getOptionalFloat64Value(totalLatency),
-			AvgLatencyMs:    getOptionalFloat64Value(avgLatency),
-			MaxLatencyMs:    getOptionalFloat64Value(maxLatency),
-			AvgRowsExamined: getOptionalFloat64Value(avgRowsExamined),
-			AvgRowsSent:     getOptionalFloat64Value(avgRowsSent),
+			ClusterName:        clusterName,
+			NodeHostname:       hostname,
+			SnapshotAt:         time.Now(),
+			Digest:             digest.String,
+			SchemaName:         getOptionalStringValue(schemaName),
+			QuerySample:        getOptionalStringValue(querySample),
+			ExecCount:          getOptionalInt64Value(execCount),
+			TotalLatencyMs:     getOptionalFloat64Value(totalLatency),
+			AvgLatencyMs:       getOptionalFloat64Value(avgLatency),
+			MaxLatencyMs:       getOptionalFloat64Value(maxLatency),
+			AvgRowsExamined:    getOptionalFloat64Value(avgRowsExamined),
+			AvgRowsSent:        getOptionalFloat64Value(avgRowsSent),
+			SumNoIndexUsed:     getOptionalInt64Value(noIndexUsed),
+			SumNoGoodIndexUsed: getOptionalInt64Value(noGoodIndexUsed),
 		}
 
 		if err := h.repo.InsertSlowQuerySnapshot(ctx, snapshot); err != nil {

@@ -77,15 +77,15 @@ type SchemaInfo struct {
 }
 
 type TableStat struct {
-	Name          string `json:"name"`
-	Engine        string `json:"engine"`
-	RowCount      int64  `json:"row_count"`
-	AvgRowLength  int64  `json:"avg_row_length"`
+	Name          string  `json:"name"`
+	Engine        string  `json:"engine"`
+	RowCount      int64   `json:"row_count"`
+	AvgRowLength  int64   `json:"avg_row_length"`
 	DataLengthMB  float64 `json:"data_length_mb"`
 	IndexLengthMB float64 `json:"index_length_mb"`
 	FreeLengthMB  float64 `json:"free_length_mb"`
-	Collation     string `json:"collation"`
-	Comment       string `json:"comment"`
+	Collation     string  `json:"collation"`
+	Comment       string  `json:"comment"`
 }
 
 type IndexInfo struct {
@@ -102,8 +102,8 @@ type IndexInfo struct {
 }
 
 type TableDDL struct {
-	Table  string `json:"table"`
-	DDL    string `json:"ddl"`
+	Table string `json:"table"`
+	DDL   string `json:"ddl"`
 }
 
 // ListSchemas returns list of databases excluding system databases.
@@ -423,4 +423,149 @@ func (h *SchemaHandler) GetTableDDL(w http.ResponseWriter, r *http.Request) {
 		Table: table,
 		DDL:   ddl.String,
 	})
+}
+
+// ptrInt64 returns a pointer to the parsed integer, or nil when the value is empty/NULL.
+func ptrInt64(s string) *int64 {
+	if s == "" {
+		return nil
+	}
+	n := parseInt64(s)
+	return &n
+}
+
+// ptrStr returns a pointer to s, or nil when empty.
+func ptrStr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// SnapshotTables captures current SHOW TABLE STATUS metrics for every table in a
+// database and persists them to PostgreSQL for growth-trend analysis.
+func (h *SchemaHandler) SnapshotTables(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	hostname := chi.URLParam(r, "hostname")
+	db := chi.URLParam(r, "db")
+
+	c, targetNode, ok := h.resolveNode(w, r, clusterName, hostname)
+	if !ok {
+		return
+	}
+
+	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+		return
+	}
+	defer credentials.ZeroBytes(mgmtPwd)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
+		Hostname: targetNode.Hostname,
+		Host:     targetNode.Host,
+		Port:     targetNode.Port,
+	}, mgmtUser, mgmtPwd)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "connection error: "+err.Error())
+		return
+	}
+	defer client.Close()
+
+	rows, err := client.QueryContext(ctx, queries.BuildShowTableStatus(db))
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "query error: "+err.Error())
+		return
+	}
+	defer rows.Close()
+
+	rowMaps, err := scanRowsToMaps(rows)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "scan error: "+err.Error())
+		return
+	}
+
+	now := time.Now()
+	snaps := make([]*store.TableStatSnapshot, 0, len(rowMaps))
+	for _, m := range rowMaps {
+		snaps = append(snaps, &store.TableStatSnapshot{
+			ClusterName:   clusterName,
+			NodeHostname:  hostname,
+			SchemaName:    db,
+			TableName:     m["Name"],
+			CapturedAt:    now,
+			Engine:        ptrStr(m["Engine"]),
+			RowCount:      ptrInt64(m["Rows"]),
+			AvgRowLength:  ptrInt64(m["Avg_row_length"]),
+			DataLength:    ptrInt64(m["Data_length"]),
+			IndexLength:   ptrInt64(m["Index_length"]),
+			DataFree:      ptrInt64(m["Data_free"]),
+			AutoIncrement: ptrInt64(m["Auto_increment"]),
+		})
+	}
+
+	if err := h.repo.InsertTableStatSnapshots(ctx, snaps); err != nil {
+		respondError(w, http.StatusInternalServerError, "persist error: "+err.Error())
+		return
+	}
+
+	respondOK(w, map[string]interface{}{
+		"snapshots_recorded": len(snaps),
+		"timestamp":          now,
+	})
+}
+
+// GetTableHistory returns persisted table-stat snapshots for trend analysis.
+// Query params: ?table= (optional, all tables if empty) and ?days= (default 7).
+func (h *SchemaHandler) GetTableHistory(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	hostname := chi.URLParam(r, "hostname")
+	db := chi.URLParam(r, "db")
+
+	if _, _, ok := h.resolveNode(w, r, clusterName, hostname); !ok {
+		return
+	}
+
+	table := r.URL.Query().Get("table")
+	days := 7
+	if d := r.URL.Query().Get("days"); d != "" {
+		if n, err := strconv.Atoi(d); err == nil && n > 0 {
+			days = n
+		}
+	}
+	since := time.Now().AddDate(0, 0, -days)
+
+	snaps, err := h.repo.ListTableStatSnapshots(r.Context(), clusterName, hostname, db, table, since)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if snaps == nil {
+		snaps = []*store.TableStatSnapshot{}
+	}
+	respondOK(w, snaps)
+}
+
+// resolveNode looks up the cluster and the named node, writing the appropriate
+// error response and returning ok=false on failure.
+func (h *SchemaHandler) resolveNode(w http.ResponseWriter, r *http.Request, clusterName, hostname string) (*store.Cluster, *store.Node, bool) {
+	c, err := h.repo.Get(r.Context(), clusterName)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "cluster not found")
+			return nil, nil, false
+		}
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return nil, nil, false
+	}
+	for _, n := range c.Nodes {
+		if n.Hostname == hostname {
+			return c, n, true
+		}
+	}
+	respondError(w, http.StatusNotFound, "node not found")
+	return nil, nil, false
 }

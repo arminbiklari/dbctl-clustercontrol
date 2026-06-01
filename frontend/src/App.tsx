@@ -15,6 +15,7 @@ import { VariablesEditor } from './components/VariablesEditor';
 import { ProcessList } from './components/ProcessList';
 import { SchemaExplorer } from './components/SchemaExplorer';
 import { SlowQueryAnalyzer } from './components/SlowQueryAnalyzer';
+import { PerformanceAdvisor } from './components/PerformanceAdvisor';
 import { UserManagement } from './components/UserManagement';
 import { AuditLog } from './components/AuditLog';
 import SettingsPage from './pages/SettingsPage';
@@ -32,7 +33,7 @@ const queryClient = new QueryClient({
   },
 });
 
-type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'variables' | 'processlist' | 'schema' | 'slowqueries' | 'users' | 'audit' | 'settings';
+type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'variables' | 'processlist' | 'schema' | 'slowqueries' | 'advisor' | 'users' | 'audit' | 'settings';
 
 function App() {
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
@@ -207,6 +208,16 @@ function App() {
                   Slow Queries
                 </button>
                 <button
+                  onClick={() => setCurrentView('advisor')}
+                  className={`px-3 py-1 rounded text-sm ${
+                    currentView === 'advisor'
+                      ? 'bg-db-accent text-white'
+                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                  }`}
+                >
+                  Advisor
+                </button>
+                <button
                   onClick={() => setCurrentView('users')}
                   className={`px-3 py-1 rounded text-sm ${
                     currentView === 'users'
@@ -262,6 +273,7 @@ function App() {
                   {currentView === 'processlist' && <ProcessList cluster={selectedCluster} />}
                   {currentView === 'schema' && <SchemaExplorer cluster={selectedCluster} />}
                   {currentView === 'slowqueries' && <SlowQueryAnalyzer cluster={selectedCluster} />}
+                  {currentView === 'advisor' && <PerformanceAdvisor cluster={selectedCluster} />}
                   {currentView === 'users' && <UserManagement cluster={selectedCluster} />}
                   {currentView === 'audit' && <AuditLog />}
                 </>

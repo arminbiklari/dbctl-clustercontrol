@@ -400,6 +400,104 @@ export interface SlowQuerySnapshot {
   avg_rows_sent?: number;
 }
 
+// Schema table-stat history (growth trends / performance advisor)
+export interface TableStatSnapshot {
+  id: number;
+  cluster_name: string;
+  node_hostname: string;
+  schema_name: string;
+  table_name: string;
+  captured_at: string;
+  engine?: string;
+  row_count?: number;
+  avg_row_length?: number;
+  data_length?: number;
+  index_length?: number;
+  data_free?: number;
+  auto_increment?: number;
+}
+
+// Performance Advisor
+export type Severity = 'critical' | 'warning' | 'info';
+
+export interface Recommendation {
+  severity: Severity;
+  category: string;
+  object: string;
+  message: string;
+  suggested_action: string;
+}
+
+// Optional PMM-sourced metrics for the analyzed node (any field may be null).
+// cpu_busy / mem_used / disk_io_util are fractions 0..1 (rendered as percentages).
+export interface HostMetrics {
+  source: string;
+  qps: number | null;
+  threads_running: number | null;
+  buffer_pool_hit_ratio: number | null;
+  cpu_busy: number | null;
+  mem_used: number | null;
+  disk_io_util: number | null;
+}
+
+// PMM enrichment status for the advisor run — lets the UI explain why PMM data
+// is or isn't present instead of silently omitting it.
+export interface PMMStatus {
+  configured: boolean;
+  analyzer_enabled: boolean;
+  lookback_days: number;
+  matched_series: boolean;
+  note?: string;
+}
+
+export interface AdvisorResponse {
+  recommendations: Recommendation[];
+  host_metrics: HostMetrics | null;
+  pmm: PMMStatus | null;
+}
+
+export interface IndexUsageSnapshot {
+  id: number;
+  cluster_name: string;
+  node_hostname: string;
+  schema_name: string;
+  table_name: string;
+  index_name: string;
+  captured_at: string;
+  rows_read?: number;
+  rows_inserted?: number;
+  rows_updated?: number;
+  rows_deleted?: number;
+}
+
+// PMM observability integration settings. The password is write-only: reads
+// return whether one is stored, not the value.
+export interface PMMSettings {
+  pmm_enabled: boolean;
+  pmm_address: string;
+  pmm_username: string;
+  pmm_password_set: boolean;
+  pmm_tls_skip_verify: boolean;
+  pmm_analyzer_enabled: boolean;
+  pmm_lookback_days: number;
+}
+
+// Per-analyzer enable/disable config for the Performance Advisor. analyzer_disabled
+// holds the keys (== recommendation categories) of the checks that are switched off.
+export interface AdvisorSettings {
+  analyzer_disabled: string[];
+}
+
+export interface PMMSettingsUpdate {
+  pmm_enabled: boolean;
+  pmm_address: string;
+  pmm_username: string;
+  pmm_password?: string; // omit to leave unchanged; "" to clear
+  pmm_tls_skip_verify: boolean;
+  pmm_analyzer_enabled: boolean;
+  pmm_lookback_days: number;
+}
+
 // Variables Management
 export interface VariableChange {
   id: number;

@@ -19,16 +19,16 @@ const (
 
 // Job tracks a single long-running database operation.
 type Job struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"`        // e.g. "change_master", "create_user"
-	Cluster   string    `json:"cluster"`
-	Status    Status    `json:"status"`
-	StartedAt time.Time `json:"started_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID         string     `json:"id"`
+	Type       string     `json:"type"` // e.g. "change_master", "create_user"
+	Cluster    string     `json:"cluster"`
+	Status     Status     `json:"status"`
+	StartedAt  time.Time  `json:"started_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	Steps     []Step    `json:"steps"`
-	Error     string    `json:"error,omitempty"`
-	Result    any       `json:"result,omitempty"`
+	Steps      []Step     `json:"steps"`
+	Error      string     `json:"error,omitempty"`
+	Result     any        `json:"result,omitempty"`
 }
 
 // Step is one logged step within a job.
@@ -41,23 +41,51 @@ type Step struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// Manager stores and manages in-memory jobs.
-// Future phases can add PostgreSQL persistence for job history across restarts.
-type Manager struct {
-	mu   sync.RWMutex
-	jobs map[string]*Job
-	seq  int
+// Persister writes job state through to durable storage so history survives
+// daemon restarts. Save/Update/SaveStep are best-effort (implementations log
+// their own errors); LoadJobs is used once at startup to hydrate the cache.
+type Persister interface {
+	SaveJob(job *Job)
+	UpdateJob(job *Job)
+	SaveStep(jobID string, step Step)
+	LoadJobs(limit int) ([]*Job, error)
 }
 
-// NewManager creates an in-memory job manager.
+// Manager stores and manages jobs. When constructed with a Persister it writes
+// every mutation through to durable storage and hydrates from it on startup,
+// so job history is retained across restarts. Without one it is purely in-memory.
+type Manager struct {
+	mu        sync.RWMutex
+	jobs      map[string]*Job
+	seq       int
+	persister Persister
+}
+
+// NewManager creates an in-memory job manager (no persistence).
 func NewManager() *Manager {
 	return &Manager{jobs: make(map[string]*Job)}
+}
+
+// NewManagerWithStore creates a job manager that persists through to p and
+// hydrates its cache from the most recent persisted jobs.
+func NewManagerWithStore(p Persister) *Manager {
+	m := &Manager{jobs: make(map[string]*Job), persister: p}
+	if p != nil {
+		if loaded, err := p.LoadJobs(200); err == nil {
+			for _, j := range loaded {
+				m.jobs[j.ID] = j
+				if n := seqFromID(j.ID); n > m.seq {
+					m.seq = n
+				}
+			}
+		}
+	}
+	return m
 }
 
 // Create registers a new job and returns it.
 func (m *Manager) Create(jobType, cluster string) *Job {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.seq++
 	job := &Job{
 		ID:        fmt.Sprintf("job-%06d", m.seq),
@@ -68,6 +96,11 @@ func (m *Manager) Create(jobType, cluster string) *Job {
 		UpdatedAt: time.Now(),
 	}
 	m.jobs[job.ID] = job
+	m.mu.Unlock()
+
+	if m.persister != nil {
+		m.persister.SaveJob(job)
+	}
 	return job
 }
 
@@ -100,42 +133,57 @@ func (m *Manager) List() []*Job {
 // Start marks a job as running.
 func (m *Manager) Start(id string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if j, ok := m.jobs[id]; ok {
+	j := m.jobs[id]
+	if j != nil {
 		j.Status = StatusRunning
 		j.UpdatedAt = time.Now()
+	}
+	m.mu.Unlock()
+
+	if j != nil && m.persister != nil {
+		m.persister.UpdateJob(j)
 	}
 }
 
 // AddStep appends a step result to the job.
 func (m *Manager) AddStep(id string, step Step) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if j, ok := m.jobs[id]; ok {
+	j := m.jobs[id]
+	if j != nil {
 		step.Timestamp = time.Now()
 		j.Steps = append(j.Steps, step)
 		j.UpdatedAt = time.Now()
+	}
+	m.mu.Unlock()
+
+	if j != nil && m.persister != nil {
+		m.persister.SaveStep(id, step)
 	}
 }
 
 // Complete marks the job as done with an optional result payload.
 func (m *Manager) Complete(id string, result any) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if j, ok := m.jobs[id]; ok {
+	j := m.jobs[id]
+	if j != nil {
 		j.Status = StatusDone
 		now := time.Now()
 		j.FinishedAt = &now
 		j.UpdatedAt = now
 		j.Result = result
 	}
+	m.mu.Unlock()
+
+	if j != nil && m.persister != nil {
+		m.persister.UpdateJob(j)
+	}
 }
 
 // Fail marks the job as failed with an error message.
 func (m *Manager) Fail(id string, err error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if j, ok := m.jobs[id]; ok {
+	j := m.jobs[id]
+	if j != nil {
 		j.Status = StatusFailed
 		now := time.Now()
 		j.FinishedAt = &now
@@ -144,4 +192,18 @@ func (m *Manager) Fail(id string, err error) {
 			j.Error = err.Error()
 		}
 	}
+	m.mu.Unlock()
+
+	if j != nil && m.persister != nil {
+		m.persister.UpdateJob(j)
+	}
+}
+
+// seqFromID extracts the numeric suffix from a "job-000123" ID (0 if unparsable).
+func seqFromID(id string) int {
+	var n int
+	if _, err := fmt.Sscanf(id, "job-%06d", &n); err != nil {
+		return 0
+	}
+	return n
 }

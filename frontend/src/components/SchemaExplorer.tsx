@@ -1,12 +1,13 @@
 import React, { useState, useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { schemaAPI, clustersAPI } from '@/api/endpoints';
+import type { TableStatSnapshot } from '@/types';
 
 interface SchemaExplorerProps {
   cluster: string;
 }
 
-type TabType = 'stats' | 'indexes' | 'ddl';
+type TabType = 'stats' | 'indexes' | 'ddl' | 'trend';
 
 export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
   const [hostname, setHostname] = useState<string>('');
@@ -14,6 +15,9 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabType>('stats');
   const [searchTables, setSearchTables] = useState('');
+  const [snapshotting, setSnapshotting] = useState(false);
+  const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null);
+  const queryClient = useQueryClient();
 
   const { data: clusterStatus } = useQuery({
     queryKey: ['cluster-status', cluster],
@@ -60,9 +64,31 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
     enabled: !!cluster && !!selectedHostname && !!selectedDb && !!selectedTable && activeTab === 'ddl',
   });
 
+  const { data: trend, isLoading: trendLoading } = useQuery({
+    queryKey: ['table-history', cluster, selectedHostname, selectedDb, selectedTable],
+    queryFn: () => schemaAPI.tableHistory(cluster, selectedHostname, selectedDb!, selectedTable!, 30),
+    enabled: !!cluster && !!selectedHostname && !!selectedDb && !!selectedTable && activeTab === 'trend',
+  });
+
   const filteredTables = (tables || []).filter(t =>
     t.name.toLowerCase().includes(searchTables.toLowerCase())
   );
+
+  const handleSnapshot = async () => {
+    if (!selectedDb || !selectedHostname) return;
+    setSnapshotting(true);
+    setSnapshotMsg(null);
+    try {
+      await schemaAPI.snapshotTables(cluster, selectedHostname, selectedDb);
+      setSnapshotMsg('Snapshot captured');
+      queryClient.invalidateQueries({ queryKey: ['table-history', cluster, selectedHostname, selectedDb] });
+    } catch {
+      setSnapshotMsg('Snapshot failed');
+    } finally {
+      setSnapshotting(false);
+      setTimeout(() => setSnapshotMsg(null), 4000);
+    }
+  };
 
   if (!clusterStatus && !schemasLoading) {
     return <div className="p-4 text-db-muted">Loading cluster info...</div>;
@@ -78,6 +104,19 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
       <div className="flex items-center justify-between flex-shrink-0">
         <h2 className="text-xl font-bold text-gray-100">Schema Explorer</h2>
         <div className="flex items-center gap-2">
+          {snapshotMsg && (
+            <span className="text-xs text-gray-300 bg-gray-700 px-2 py-1 rounded">{snapshotMsg}</span>
+          )}
+          {selectedDb && (
+            <button
+              onClick={handleSnapshot}
+              disabled={snapshotting}
+              title="Capture current table sizes for growth-trend history"
+              className="px-3 py-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded text-white text-sm"
+            >
+              {snapshotting ? 'Snapshotting…' : '📸 Snapshot'}
+            </button>
+          )}
           {masterNodes.length === 0 && allNodes.length > 0 && (
             <span className="text-xs text-yellow-400 bg-yellow-900/30 px-2 py-1 rounded">
               No master detected — showing all nodes
@@ -215,7 +254,7 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
 
               {/* Tabs */}
               <div className="flex border-b border-gray-700 flex-shrink-0">
-                {(['stats', 'indexes', 'ddl'] as TabType[]).map(tab => (
+                {(['stats', 'indexes', 'ddl', 'trend'] as TabType[]).map(tab => (
                   <button
                     key={tab}
                     onClick={() => setActiveTab(tab)}
@@ -301,6 +340,19 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
                     )}
                   </>
                 )}
+
+                {activeTab === 'trend' && (
+                  <>
+                    {trendLoading && <div className="text-gray-400 text-sm">Loading history...</div>}
+                    {!trendLoading && (!trend || trend.length === 0) && (
+                      <div className="text-gray-500 text-sm">
+                        No history yet. Click <span className="text-gray-300">📸 Snapshot</span> to start
+                        recording table size over time (the background collector also captures it automatically).
+                      </div>
+                    )}
+                    {trend && trend.length > 0 && <TrendView snapshots={trend} />}
+                  </>
+                )}
               </div>
             </>
           )}
@@ -322,5 +374,68 @@ function StatRow({ label, value, highlight }: StatRowProps) {
       <span className="text-gray-400">{label}</span>
       <span className="font-mono">{value}</span>
     </div>
+  );
+}
+
+const totalBytes = (s: TableStatSnapshot) => (s.data_length ?? 0) + (s.index_length ?? 0);
+const fmtMB = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+
+// TrendView renders growth over time for one table from its persisted snapshots.
+function TrendView({ snapshots }: { snapshots: TableStatSnapshot[] }) {
+  // API returns newest-first; chronological order reads better for trends.
+  const ordered = [...snapshots].sort(
+    (a, b) => new Date(a.captured_at).getTime() - new Date(b.captured_at).getTime()
+  );
+  const first = ordered[0];
+  const last = ordered[ordered.length - 1];
+  const sizeDelta = totalBytes(last) - totalBytes(first);
+  const rowDelta = (last.row_count ?? 0) - (first.row_count ?? 0);
+
+  return (
+    <div className="space-y-4 text-sm">
+      <div>
+        <div className="text-gray-400 mb-1">Total size ({ordered.length} samples)</div>
+        <Sparkline values={ordered.map(totalBytes)} />
+        <div className="flex justify-between text-xs text-gray-500 mt-1">
+          <span>{fmtMB(totalBytes(first))}</span>
+          <span>{fmtMB(totalBytes(last))}</span>
+        </div>
+      </div>
+
+      <StatRow label="Size change" value={`${sizeDelta >= 0 ? '+' : ''}${fmtMB(sizeDelta)}`} highlight />
+      <StatRow label="Row change" value={`${rowDelta >= 0 ? '+' : ''}${rowDelta.toLocaleString()}`} />
+      <StatRow label="First sample" value={new Date(first.captured_at).toLocaleString()} />
+      <StatRow label="Latest sample" value={new Date(last.captured_at).toLocaleString()} />
+
+      <div className="mt-2">
+        <div className="text-gray-400 mb-1">Samples</div>
+        <div className="max-h-48 overflow-y-auto">
+          {[...ordered].reverse().map(s => (
+            <div key={s.id} className="flex justify-between text-xs text-gray-300 py-1 border-b border-gray-700 last:border-0">
+              <span className="text-gray-500">{new Date(s.captured_at).toLocaleString()}</span>
+              <span className="font-mono">{fmtMB(totalBytes(s))} · {(s.row_count ?? 0).toLocaleString()} rows</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Sparkline draws a minimal inline SVG line chart, no chart dependency required.
+function Sparkline({ values }: { values: number[] }) {
+  const w = 280, h = 48, pad = 2;
+  if (values.length === 0) return null;
+  const max = Math.max(...values, 1);
+  const min = Math.min(...values);
+  const span = max - min || 1;
+  const step = values.length > 1 ? (w - pad * 2) / (values.length - 1) : 0;
+  const points = values
+    .map((v, i) => `${pad + i * step},${h - pad - ((v - min) / span) * (h - pad * 2)}`)
+    .join(' ');
+  return (
+    <svg width={w} height={h} className="bg-gray-900 rounded">
+      <polyline points={points} fill="none" stroke="#3b82f6" strokeWidth="1.5" />
+    </svg>
   );
 }

@@ -66,3 +66,12 @@ log:
   level: info             # debug | info | warn | error
   format: console         # console | json
   # file: /var/log/dbctl/dbctl.log
+
+# Background metrics collector — periodically snapshots MySQL metrics into
+# PostgreSQL so the UI shows trends without re-querying MySQL each view and the
+# performance advisor has history to analyze.
+collector:
+  enabled: true
+  interval: 5m            # slow-query digest snapshot cadence
+  schema_interval: 24h    # table size/row snapshot cadence
+  retention_days: 30      # prune snapshots older than this

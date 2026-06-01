@@ -99,3 +99,69 @@ CREATE TABLE IF NOT EXISTS slow_query_snapshots (
     avg_rows_sent       DOUBLE PRECISION
 );
 CREATE INDEX IF NOT EXISTS idx_sqsnap_cluster ON slow_query_snapshots(cluster_name, node_hostname, snapshot_at DESC);
+
+-- "Missing index" signals recorded per digest by performance_schema (added later;
+-- guarded so existing installs migrate cleanly).
+ALTER TABLE slow_query_snapshots ADD COLUMN IF NOT EXISTS sum_no_index_used      BIGINT;
+ALTER TABLE slow_query_snapshots ADD COLUMN IF NOT EXISTS sum_no_good_index_used BIGINT;
+
+-- Periodic per-index read/write counters from performance_schema for index-usage
+-- trend analysis (unused / write-only index detection in the performance advisor).
+CREATE TABLE IF NOT EXISTS index_usage_snapshots (
+    id                  BIGSERIAL   PRIMARY KEY,
+    cluster_name        VARCHAR(255) NOT NULL,
+    node_hostname       VARCHAR(255) NOT NULL,
+    schema_name         VARCHAR(255) NOT NULL,
+    table_name          VARCHAR(255) NOT NULL,
+    index_name          VARCHAR(255) NOT NULL,
+    captured_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    rows_read           BIGINT,
+    rows_inserted       BIGINT,
+    rows_updated        BIGINT,
+    rows_deleted        BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_idxusage ON index_usage_snapshots
+    (cluster_name, node_hostname, schema_name, table_name, index_name, captured_at DESC);
+
+-- Application-level settings (single row). Holds optional PMM observability config.
+-- The PMM password is AES-256-GCM encrypted (nonce||ciphertext); never stored plaintext.
+CREATE TABLE IF NOT EXISTS app_settings (
+    id                  SMALLINT    PRIMARY KEY DEFAULT 1,
+    pmm_enabled         BOOLEAN     NOT NULL DEFAULT FALSE,
+    pmm_address         TEXT        NOT NULL DEFAULT '',
+    pmm_username        TEXT        NOT NULL DEFAULT '',
+    pmm_password_enc    BYTEA,
+    pmm_tls_skip_verify BOOLEAN     NOT NULL DEFAULT FALSE,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT app_settings_singleton CHECK (id = 1)
+);
+
+-- PMM-based analyzer enhancement (added later; idempotent migration for existing installs).
+-- When enabled, the performance advisor enriches its findings with cluster/host metrics
+-- aggregated from PMM over the configured lookback window (larger window = slower analysis).
+ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS pmm_analyzer_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS pmm_lookback_days    INTEGER NOT NULL DEFAULT 7;
+
+-- Per-analyzer enable/disable for the performance advisor. Stored as a comma-separated
+-- list of disabled analyzer keys (e.g. 'redundant_index,workload'); empty = all enabled.
+ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS analyzer_disabled TEXT NOT NULL DEFAULT '';
+
+-- Periodic snapshots of table size/row metrics for growth-trend analysis and the
+-- performance advisor. One row per table per capture.
+CREATE TABLE IF NOT EXISTS table_stat_snapshots (
+    id                  BIGSERIAL   PRIMARY KEY,
+    cluster_name        VARCHAR(255) NOT NULL,
+    node_hostname       VARCHAR(255) NOT NULL,
+    schema_name         VARCHAR(255) NOT NULL,
+    table_name          VARCHAR(255) NOT NULL,
+    captured_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    engine              VARCHAR(64),
+    row_count           BIGINT,
+    avg_row_length      BIGINT,
+    data_length         BIGINT,
+    index_length        BIGINT,
+    data_free           BIGINT,
+    auto_increment      BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_tablestat ON table_stat_snapshots
+    (cluster_name, node_hostname, schema_name, table_name, captured_at DESC);
