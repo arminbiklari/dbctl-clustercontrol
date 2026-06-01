@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -15,6 +16,44 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 )
+
+// scanRowsToMaps reads every row into a column-name→string map. SHOW
+// statements return different column sets across MySQL and MariaDB versions
+// (e.g. MariaDB's SHOW TABLE STATUS adds Max_index_length/Temporary, and
+// SHOW INDEX exposes Ignored instead of MySQL's Visible). Scanning by name
+// instead of by fixed position keeps the handler robust to those differences.
+func scanRowsToMaps(rows *sql.Rows) ([]map[string]string, error) {
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	var out []map[string]string
+	for rows.Next() {
+		raw := make([]sql.RawBytes, len(cols))
+		dest := make([]any, len(cols))
+		for i := range raw {
+			dest[i] = &raw[i]
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return nil, err
+		}
+		// raw is reused on the next iteration, so copy values into the map now.
+		m := make(map[string]string, len(cols))
+		for i, c := range cols {
+			if raw[i] != nil {
+				m[c] = string(raw[i])
+			}
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// parseInt64 returns the parsed integer, or 0 when the value is empty/NULL.
+func parseInt64(s string) int64 {
+	n, _ := strconv.ParseInt(s, 10, 64)
+	return n
+}
 
 // SchemaHandler handles schema browsing endpoints.
 type SchemaHandler struct {
@@ -197,44 +236,25 @@ func (h *SchemaHandler) ListTables(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	tables := make([]TableStat, 0)
-	for rows.Next() {
-		var t TableStat
-		var rowCount, avgRowLength, dataLength, indexLength, dataFree, autoIncrement, checksum sql.NullInt64
-		var engine, rowFormat, collation, createOptions, comment, unused1, unused2 sql.NullString
-		var createTime, updateTime, checkTime sql.NullTime
+	rowMaps, err := scanRowsToMaps(rows)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "scan error: "+err.Error())
+		return
+	}
 
-		if err := rows.Scan(&t.Name, &engine, &rowFormat, &rowCount, &avgRowLength, &dataLength, &indexLength, &dataFree, &autoIncrement, &createTime, &updateTime, &checkTime, &collation, &checksum, &createOptions, &comment, &unused1, &unused2); err != nil {
-			h.log.Error().Err(err).Msg("scan error")
-			continue
-		}
-
-		if engine.Valid {
-			t.Engine = engine.String
-		}
-		if collation.Valid {
-			t.Collation = collation.String
-		}
-		if comment.Valid {
-			t.Comment = comment.String
-		}
-		if rowCount.Valid {
-			t.RowCount = rowCount.Int64
-		}
-		if avgRowLength.Valid {
-			t.AvgRowLength = avgRowLength.Int64
-		}
-		if dataLength.Valid {
-			t.DataLengthMB = float64(dataLength.Int64) / (1024 * 1024)
-		}
-		if indexLength.Valid {
-			t.IndexLengthMB = float64(indexLength.Int64) / (1024 * 1024)
-		}
-		if dataFree.Valid {
-			t.FreeLengthMB = float64(dataFree.Int64) / (1024 * 1024)
-		}
-
-		tables = append(tables, t)
+	tables := make([]TableStat, 0, len(rowMaps))
+	for _, m := range rowMaps {
+		tables = append(tables, TableStat{
+			Name:          m["Name"],
+			Engine:        m["Engine"],
+			Collation:     m["Collation"],
+			Comment:       m["Comment"],
+			RowCount:      parseInt64(m["Rows"]),
+			AvgRowLength:  parseInt64(m["Avg_row_length"]),
+			DataLengthMB:  float64(parseInt64(m["Data_length"])) / (1024 * 1024),
+			IndexLengthMB: float64(parseInt64(m["Index_length"])) / (1024 * 1024),
+			FreeLengthMB:  float64(parseInt64(m["Data_free"])) / (1024 * 1024),
+		})
 	}
 
 	respondOK(w, tables)
@@ -300,24 +320,38 @@ func (h *SchemaHandler) GetIndexes(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 
-	var indexes []IndexInfo
-	for rows.Next() {
-		var idx IndexInfo
-		var cardinality sql.NullInt64
-		var collation sql.NullString
+	rowMaps, err := scanRowsToMaps(rows)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "scan error: "+err.Error())
+		return
+	}
 
-		if err := rows.Scan(&idx.Table, &idx.NonUnique, &idx.KeyName, &idx.SeqInIndex, &idx.ColumnName, &collation, &cardinality, nil, &idx.IndexType, &idx.Comment, &idx.Visible); err != nil {
-			h.log.Error().Err(err).Msg("scan error")
-			continue
+	indexes := make([]IndexInfo, 0, len(rowMaps))
+	for _, m := range rowMaps {
+		idx := IndexInfo{
+			Table:       m["Table"],
+			NonUnique:   int(parseInt64(m["Non_unique"])),
+			KeyName:     m["Key_name"],
+			SeqInIndex:  int(parseInt64(m["Seq_in_index"])),
+			ColumnName:  m["Column_name"],
+			Collation:   m["Collation"],
+			Cardinality: parseInt64(m["Cardinality"]),
+			IndexType:   m["Index_type"],
+			Comment:     m["Comment"],
 		}
-
-		if cardinality.Valid {
-			idx.Cardinality = cardinality.Int64
+		// MySQL 8 exposes a Visible column; MariaDB does not (an index is
+		// always usable unless explicitly IGNORED), so default to "YES".
+		if v, ok := m["Visible"]; ok {
+			idx.Visible = v
+		} else if ig, ok := m["Ignored"]; ok {
+			if ig == "YES" {
+				idx.Visible = "NO"
+			} else {
+				idx.Visible = "YES"
+			}
+		} else {
+			idx.Visible = "YES"
 		}
-		if collation.Valid {
-			idx.Collation = collation.String
-		}
-
 		indexes = append(indexes, idx)
 	}
 
