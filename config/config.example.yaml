@@ -75,4 +75,21 @@ collector:
   poll_interval: 30s      # cluster status + metrics (cluster_poll) sampling cadence
   interval: 5m            # slow-query digest snapshot cadence
   schema_interval: 24h    # table size/row + index-usage snapshot cadence
-  retention_days: 30      # prune snapshots older than this (TimescaleDB retention when available)
+  retention_days: 30      # default prune window; per-type overrides below; TimescaleDB retention when available
+
+  # Seed cadences for the focused tasks (these only set the INITIAL schedule;
+  # after first start the schedule is editable in the UI / DB and is authoritative).
+  innodb_interval: 30s        # innodb_health (buffer pool, row ops, deadlocks)
+  lag_interval: 15s           # replication_lag monitor
+  long_query_interval: 1m     # long_running_queries capture
+  cleanup_interval: 24h       # retention cleanup tasks
+  report_interval: 720h       # monthly_report (~30 days)
+
+  # Thresholds.
+  lag_threshold_seconds: 30        # replica seconds-behind that counts as a lag incident
+  long_query_threshold_seconds: 10 # capture statements running at least this long
+
+  # Optional per-type retention overrides (days), keyed by cleanup task key.
+  # retention_per_type:
+  #   cleanup_slow_query_snapshots: 14
+  #   cleanup_job_history: 60

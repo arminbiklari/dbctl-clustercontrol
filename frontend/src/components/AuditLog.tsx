@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { auditAPI } from '@/api/endpoints';
+import RefreshButton from './RefreshButton';
 
 interface AuditLogProps {
   cluster?: string;
@@ -11,7 +12,7 @@ export const AuditLog: React.FC<AuditLogProps> = ({ cluster }) => {
   const [searchFilter, setSearchFilter] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const { data: auditEntries } = useQuery({
+  const { data: auditEntries, refetch, isFetching } = useQuery({
     queryKey: ['auditLog', cluster],
     queryFn: () => auditAPI.list({ cluster, limit: 500 }),
     enabled: true,
@@ -49,7 +50,10 @@ export const AuditLog: React.FC<AuditLogProps> = ({ cluster }) => {
   return (
     <div className="space-y-4 p-4">
       {/* Header */}
-      <h2 className="text-xl font-bold text-gray-100">Audit Log</h2>
+      <div className="flex items-center justify-between">
+        <h2 className="text-xl font-bold text-gray-100">Audit Log</h2>
+        <RefreshButton onRefresh={() => refetch()} busy={isFetching} />
+      </div>
 
       {/* Filters */}
       <div className="flex gap-4">

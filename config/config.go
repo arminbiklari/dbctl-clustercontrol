@@ -30,6 +30,21 @@ type CollectorConfig struct {
 	Interval       string `mapstructure:"interval"`        // slow-query cadence, default: 5m
 	SchemaInterval string `mapstructure:"schema_interval"` // table-stat / index-usage cadence, default: 24h
 	RetentionDays  int    `mapstructure:"retention_days"`  // default: 30
+
+	// Seed cadences for the newer focused tasks (DB is source of truth after the
+	// first seed; these only set the initial value).
+	InnoDBInterval    string `mapstructure:"innodb_interval"`     // innodb_health, default: 30s
+	LagInterval       string `mapstructure:"lag_interval"`        // replication_lag, default: 15s
+	LongQueryInterval string `mapstructure:"long_query_interval"` // long_running_queries, default: 1m
+	CleanupInterval   string `mapstructure:"cleanup_interval"`    // cleanup tasks, default: 24h
+	ReportInterval    string `mapstructure:"report_interval"`     // monthly_report, default: 720h
+
+	// Thresholds.
+	LagThresholdSeconds       int64 `mapstructure:"lag_threshold_seconds"`        // default: 30
+	LongQueryThresholdSeconds int64 `mapstructure:"long_query_threshold_seconds"` // default: 10
+
+	// RetentionPerType overrides RetentionDays for specific cleanup task keys.
+	RetentionPerType map[string]int `mapstructure:"retention_per_type"`
 }
 
 // DatabaseConfig controls how dbctld connects to its internal PostgreSQL store.

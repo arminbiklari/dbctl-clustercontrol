@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -219,6 +220,70 @@ type AppSettings struct {
 	// AnalyzerDisabled lists advisor analyzer keys (== recommendation categories) the
 	// operator has switched off, so individual checks can be decoupled and silenced.
 	AnalyzerDisabled []string `json:"analyzer_disabled"`
+}
+
+// ScheduledTaskDefinition is the persisted configuration for one scheduler probe.
+// Seeded on daemon start; the UI can update enabled/interval_seconds.
+type ScheduledTaskDefinition struct {
+	ProbeKey        string     `json:"probe_key"`
+	DisplayName     string     `json:"display_name"`
+	Description     string     `json:"description"`
+	TaskType        string     `json:"task_type"` // collection | cleanup | report | monitoring
+	Enabled         bool       `json:"enabled"`
+	IntervalSeconds int        `json:"interval_seconds"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	// Enriched at read time — not persisted.
+	LastRun   *ScheduledRun `json:"last_run,omitempty"`
+	NextRunAt *time.Time    `json:"next_run_at,omitempty"`
+	Status    string        `json:"status,omitempty"` // waiting | running | disabled | error
+}
+
+// InnoDBSample is a point-in-time capture of InnoDB buffer-pool and row-operation
+// counters from SHOW GLOBAL STATUS, produced by the innodb_health probe.
+type InnoDBSample struct {
+	ClusterName           string    `json:"cluster_name"`
+	NodeHostname          string    `json:"node_hostname"`
+	CapturedAt            time.Time `json:"captured_at"`
+	BufferPoolPagesTotal  *int64    `json:"buffer_pool_pages_total"`
+	BufferPoolPagesData   *int64    `json:"buffer_pool_pages_data"`
+	BufferPoolPagesFree   *int64    `json:"buffer_pool_pages_free"`
+	BufferPoolHitRatio    *float64  `json:"buffer_pool_hit_ratio"`
+	RowsRead              *int64    `json:"rows_read"`
+	RowsInserted          *int64    `json:"rows_inserted"`
+	RowsUpdated           *int64    `json:"rows_updated"`
+	RowsDeleted           *int64    `json:"rows_deleted"`
+	Deadlocks             *int64    `json:"deadlocks"`
+}
+
+// LongRunningQuerySnapshot is one processlist entry that exceeded the duration
+// threshold at capture time, recorded by the long_running_queries probe.
+type LongRunningQuerySnapshot struct {
+	ClusterName  string    `json:"cluster_name"`
+	NodeHostname string    `json:"node_hostname"`
+	CapturedAt   time.Time `json:"captured_at"`
+	ProcessID    int64     `json:"process_id"`
+	DBUser       *string   `json:"db_user"`
+	DBName       *string   `json:"db_name"`
+	Command      *string   `json:"command"`
+	TimeSec      *int64    `json:"time_sec"`
+	State        *string   `json:"state"`
+	Info         *string   `json:"info"`
+	RowsExamined *int64    `json:"rows_examined"`
+	RowsSent     *int64    `json:"rows_sent"`
+}
+
+// Report is a generated periodic or manual report. Payload holds the aggregated
+// sections as raw JSON so report content can evolve without schema changes.
+type Report struct {
+	ID          int64      `json:"id"`
+	ClusterName string     `json:"cluster_name"`
+	ReportType  string     `json:"report_type"`
+	PeriodStart *time.Time `json:"period_start"`
+	PeriodEnd   *time.Time `json:"period_end"`
+	GeneratedAt time.Time  `json:"generated_at"`
+	// Payload is stored as JSONB and emitted as a raw JSON object (not base64).
+	Payload json.RawMessage `json:"payload"`
 }
 
 // IsAnalyzerDisabled reports whether the named advisor analyzer has been switched off.

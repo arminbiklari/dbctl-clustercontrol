@@ -12,6 +12,8 @@ import {
   ReplicationCandidate,
   Job,
   ScheduledRun,
+  ScheduledTask,
+  Report,
   QueryRequest,
   QueryResult,
   AuditEntry,
@@ -197,6 +199,26 @@ export const jobsAPI = {
   list: () => apiClient.get<Job[]>(`/jobs`),
   get: (jobId: string) => apiClient.get<Job>(`/jobs/${jobId}`),
   scheduled: (limit = 50) => apiClient.get<ScheduledRun[]>(`/jobs/scheduled?limit=${limit}`),
+};
+
+// Scheduled Tasks API — list/edit/run the recurring scheduler tasks.
+export const tasksAPI = {
+  list: () => apiClient.get<ScheduledTask[]>(`/jobs/scheduled/tasks`),
+  update: (key: string, body: { enabled?: boolean; interval_seconds?: number }) =>
+    apiClient.put(`/jobs/scheduled/tasks/${encodeURIComponent(key)}`, body),
+  run: (key: string) =>
+    apiClient.post(`/jobs/scheduled/tasks/${encodeURIComponent(key)}/run`, {}),
+};
+
+// Reports API
+export const reportsAPI = {
+  list: (cluster?: string, limit = 100) => {
+    const params = new URLSearchParams();
+    if (cluster) params.append('cluster', cluster);
+    params.append('limit', limit.toString());
+    return apiClient.get<Report[]>(`/reports?${params.toString()}`);
+  },
+  get: (id: number) => apiClient.get<Report>(`/reports/${id}`),
 };
 
 // Audit API

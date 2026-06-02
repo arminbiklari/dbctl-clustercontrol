@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { clustersAPI } from '@/api/endpoints';
 import { Search, MoreVertical } from 'lucide-react';
+import RefreshButton from './RefreshButton';
 
 interface NodeManagementProps {
   cluster: string;
@@ -11,7 +12,7 @@ function NodeManagement({ cluster }: NodeManagementProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'master' | 'replica'>('all');
 
-  const { data: status, isLoading, error } = useQuery({
+  const { data: status, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['cluster-status', cluster],
     queryFn: async () => {
       const response = await clustersAPI.status(cluster);
@@ -83,6 +84,7 @@ function NodeManagement({ cluster }: NodeManagementProps) {
             </button>
           ))}
         </div>
+        <RefreshButton onRefresh={() => refetch()} busy={isFetching} />
       </div>
 
       {/* Nodes Table */}

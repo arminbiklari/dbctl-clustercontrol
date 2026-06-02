@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
+import RefreshButton from './RefreshButton';
 import { usersAPI } from '@/api/endpoints';
 
 interface UserManagementProps {
@@ -59,12 +60,15 @@ export const UserManagement: React.FC<UserManagementProps> = ({ cluster }) => {
       {/* Header */}
       <div className="flex items-center justify-between">
         <h2 className="text-xl font-bold text-gray-100">User Management</h2>
-        <button
-          onClick={() => setShowCreateForm(!showCreateForm)}
-          className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-sm"
-        >
-          + New User
-        </button>
+        <div className="flex gap-2">
+          <button
+            onClick={() => setShowCreateForm(!showCreateForm)}
+            className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-sm"
+          >
+            + New User
+          </button>
+          <RefreshButton onRefresh={() => refetchUsers()} />
+        </div>
       </div>
 
       {/* Create Form */}

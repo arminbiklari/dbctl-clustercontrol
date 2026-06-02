@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import { ThemeProvider } from '@mui/material';
 import { dbctlTheme } from '@/theme';
-import JobsPanel from '@/components/JobsPanel';
+import OperationsList from '@/components/OperationsList';
 import * as endpoints from '@/api/endpoints';
 
 vi.mock('@/api/endpoints', () => ({
@@ -19,7 +19,7 @@ function renderComponent(cluster?: string) {
   return render(
     <ThemeProvider theme={dbctlTheme}>
       <QueryClientProvider client={queryClient}>
-        <JobsPanel cluster={cluster} />
+        <OperationsList cluster={cluster} />
       </QueryClientProvider>
     </ThemeProvider>
   );
@@ -51,7 +51,7 @@ const mockJobs = [
   },
 ];
 
-describe('JobsPanel', () => {
+describe('OperationsList', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -60,7 +60,7 @@ describe('JobsPanel', () => {
     vi.mocked(endpoints.jobsAPI.list).mockReturnValue(new Promise(() => {}));
     renderComponent();
     // LinearProgress renders while loading
-    expect(screen.queryByText(/no jobs yet/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no operations yet/i)).not.toBeInTheDocument();
   });
 
   it('shows empty state when no jobs', async () => {
@@ -68,7 +68,7 @@ describe('JobsPanel', () => {
     renderComponent();
 
     await waitFor(() => {
-      expect(screen.getByText(/no jobs yet/i)).toBeInTheDocument();
+      expect(screen.getByText(/no operations yet/i)).toBeInTheDocument();
     });
   });
 

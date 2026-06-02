@@ -15,6 +15,8 @@ var timeseriesTables = []struct{ table, timeCol string }{
 	{"slow_query_snapshots", "snapshot_at"},
 	{"table_stat_snapshots", "captured_at"},
 	{"index_usage_snapshots", "captured_at"},
+	{"innodb_samples", "captured_at"},
+	{"long_running_query_snapshots", "captured_at"},
 }
 
 // TimescaleResult summarizes what MigrateTimescale did, for logging by the caller.

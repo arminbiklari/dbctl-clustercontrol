@@ -171,26 +171,43 @@ func run(cmd *cobra.Command, args []string) error {
 		Cipher:   cipher,
 	}
 
-	log.Info().Msg("building HTTP server…")
-	srv := api.New(srvCfg, deps)
-
-	// Background collection scheduler — snapshots MySQL metrics into PostgreSQL
-	// so the UI reads from the store instead of querying MySQL on every request.
+	// Background collection scheduler — snapshots MySQL state into PostgreSQL so
+	// the UI reads from the store instead of querying MySQL on every request, and
+	// maintains the store (retention cleanup, report generation). Built before the
+	// HTTP server so its task-control interface can be wired into the handlers.
 	if cfg.Collector.Enabled {
 		schemaInterval := parseDuration(cfg.Collector.SchemaInterval, 24*time.Hour)
-		sched := scheduler.New(repo, factory, credProvider, log, scheduler.Options{
-			RetentionDays:    cfg.Collector.RetentionDays,
-			TimescaleEnabled: tsRes.Enabled,
-			CleanupInterval:  schemaInterval,
-		})
+		cleanupInterval := parseDuration(cfg.Collector.CleanupInterval, 24*time.Hour)
+		sched := scheduler.New(repo, factory, credProvider, log)
+
+		// Collectors + monitor.
 		sched.Register(scheduler.NewClusterPollProbe(repo, parseDuration(cfg.Collector.PollInterval, 30*time.Second), log))
+		sched.Register(scheduler.NewInnoDBHealthProbe(repo, parseDuration(cfg.Collector.InnoDBInterval, 30*time.Second), log))
+		sched.Register(scheduler.NewReplicationLagProbe(repo, parseDuration(cfg.Collector.LagInterval, 15*time.Second), lagThreshold(cfg.Collector.LagThresholdSeconds), log))
 		sched.Register(scheduler.NewSlowQueryProbe(repo, parseDuration(cfg.Collector.Interval, 5*time.Minute)))
+		sched.Register(scheduler.NewLongRunningQueryProbe(repo, parseDuration(cfg.Collector.LongQueryInterval, time.Minute), cfg.Collector.LongQueryThresholdSeconds))
 		sched.Register(scheduler.NewTableStatProbe(repo, schemaInterval))
 		sched.Register(scheduler.NewIndexUsageProbe(repo, schemaInterval))
+
+		// Maintenance: per-type retention cleanup + report generation.
+		for _, t := range scheduler.NewCleanupTasks(repo, scheduler.CleanupConfig{
+			RetentionDays:    cfg.Collector.RetentionDays,
+			PerType:          cfg.Collector.RetentionPerType,
+			Interval:         cleanupInterval,
+			TimescaleEnabled: tsRes.Enabled,
+		}) {
+			sched.Register(t)
+		}
+		sched.Register(scheduler.NewMonthlyReportTask(repo, parseDuration(cfg.Collector.ReportInterval, 720*time.Hour), 30))
+
+		deps.Tasks = sched
 		go sched.Run(ctx)
 	} else {
 		log.Info().Msg("collection scheduler disabled")
 	}
+
+	log.Info().Msg("building HTTP server…")
+	srv := api.New(srvCfg, deps)
 
 	log.Info().
 		Str("ui", "http://"+cfg.Server.Listen).
@@ -226,6 +243,15 @@ func loadCipher(envVar string, log *logger.Logger) *crypto.Cipher {
 		return nil
 	}
 	return c
+}
+
+// lagThreshold returns the configured replication-lag breach threshold in seconds,
+// defaulting to 30 when unset.
+func lagThreshold(v int64) int64 {
+	if v <= 0 {
+		return 30
+	}
+	return v
 }
 
 // parseDuration parses a Go duration string, falling back to def on error or empty input.

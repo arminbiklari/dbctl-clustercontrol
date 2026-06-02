@@ -196,6 +196,36 @@ export interface ScheduledRun {
   error_msg?: string;
 }
 
+// ScheduledTask mirrors the Go store.ScheduledTaskDefinition enriched by the
+// scheduler with last_run / next_run_at / status for the Tasks table.
+export type TaskType = 'collection' | 'monitoring' | 'cleanup' | 'report';
+export type TaskStatus = 'waiting' | 'running' | 'disabled' | 'error';
+
+export interface ScheduledTask {
+  probe_key: string;
+  display_name: string;
+  description: string;
+  task_type: TaskType;
+  enabled: boolean;
+  interval_seconds: number;
+  created_at: string;
+  updated_at: string;
+  last_run?: ScheduledRun;
+  next_run_at?: string;
+  status?: TaskStatus;
+}
+
+// Report is a generated periodic/manual report. payload is the aggregated JSON.
+export interface Report {
+  id: number;
+  cluster_name: string;
+  report_type: string;
+  period_start?: string;
+  period_end?: string;
+  generated_at: string;
+  payload: Record<string, any>;
+}
+
 // Query execution
 export interface QueryRequest {
   query: string;

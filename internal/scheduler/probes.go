@@ -17,7 +17,7 @@ import (
 //
 // This is the dedup keystone: cluster status and the metrics dashboard both need a
 // per-node connection and both read replication state, so they are served by this
-// single probe writing both node_status_samples and metrics_samples.
+// single collector writing both node_status_samples and metrics_samples.
 type clusterPollProbe struct {
 	repo     store.ClusterRepo
 	interval time.Duration
@@ -25,17 +25,18 @@ type clusterPollProbe struct {
 }
 
 // NewClusterPollProbe collects per-node status + global-status counters on interval.
-func NewClusterPollProbe(repo store.ClusterRepo, interval time.Duration, log *logger.Logger) Probe {
+func NewClusterPollProbe(repo store.ClusterRepo, interval time.Duration, log *logger.Logger) NodeCollector {
 	return &clusterPollProbe{repo: repo, interval: interval, log: log}
 }
 
-func (p *clusterPollProbe) Key() string            { return "cluster_poll" }
-func (p *clusterPollProbe) Interval() time.Duration { return p.interval }
-func (p *clusterPollProbe) Scope() Scope            { return PerNode }
-func (p *clusterPollProbe) Cred() CredKind          { return CredReplication }
-func (p *clusterPollProbe) RunCluster(context.Context, *Run, *store.Cluster) error {
-	return nil
+func (p *clusterPollProbe) Key() string                  { return "cluster_poll" }
+func (p *clusterPollProbe) DisplayName() string          { return "Cluster poll" }
+func (p *clusterPollProbe) Description() string {
+	return "Per-node replication/role status and SHOW GLOBAL STATUS counters"
 }
+func (p *clusterPollProbe) Type() string                 { return TypeCollection }
+func (p *clusterPollProbe) DefaultInterval() time.Duration { return p.interval }
+func (p *clusterPollProbe) Cred() CredKind               { return CredReplication }
 
 func (p *clusterPollProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	at := time.Now()
@@ -83,7 +84,7 @@ func (p *clusterPollProbe) RunNode(ctx context.Context, run *Run, clusterName st
 
 	ms := &store.MetricsSample{ClusterName: clusterName, NodeHostname: node.Hostname, CapturedAt: at}
 	gotMetrics := false
-	if stats, err := fetchGlobalStatus(ctx, client); err == nil {
+	if stats, err := fetchGlobalStatus(ctx, client, queries.ShowGlobalStatusMetrics); err == nil {
 		ms.Uptime = mget(stats, "Uptime")
 		ms.ThreadsConnected = mget(stats, "Threads_connected")
 		ms.ThreadsRunning = mget(stats, "Threads_running")
@@ -113,33 +114,110 @@ func (p *clusterPollProbe) RunNode(ctx context.Context, run *Run, clusterName st
 	return nil
 }
 
-// fetchGlobalStatus runs SHOW GLOBAL STATUS and returns the present counters.
-func fetchGlobalStatus(ctx context.Context, client *mysqlclient.NodeClient) (map[string]int64, error) {
-	rows, err := client.QueryContext(ctx, queries.ShowGlobalStatusMetrics)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make(map[string]int64)
-	for rows.Next() {
-		var name string
-		var raw []byte
-		if err := rows.Scan(&name, &raw); err != nil {
-			continue
-		}
-		var v int64
-		if _, err := fmt.Sscanf(string(raw), "%d", &v); err == nil {
-			out[name] = v
-		}
-	}
-	return out, rows.Err()
+// ── innodb_health: InnoDB buffer-pool + row-operation counters ───────────────────
+//
+// Shares cluster_poll's replication credential so the scheduler reuses one
+// connection per node when both run in the same cycle.
+type innodbHealthProbe struct {
+	repo     store.ClusterRepo
+	interval time.Duration
+	log      *logger.Logger
 }
 
-// mget returns a pointer to the named counter, or nil when absent.
-func mget(m map[string]int64, key string) *int64 {
-	if v, ok := m[key]; ok {
-		return &v
+// NewInnoDBHealthProbe collects InnoDB buffer-pool/row counters on interval.
+func NewInnoDBHealthProbe(repo store.ClusterRepo, interval time.Duration, log *logger.Logger) NodeCollector {
+	return &innodbHealthProbe{repo: repo, interval: interval, log: log}
+}
+
+func (p *innodbHealthProbe) Key() string                  { return "innodb_health" }
+func (p *innodbHealthProbe) DisplayName() string          { return "InnoDB health" }
+func (p *innodbHealthProbe) Description() string {
+	return "InnoDB buffer-pool hit ratio, page usage, row operations, and deadlocks"
+}
+func (p *innodbHealthProbe) Type() string                 { return TypeCollection }
+func (p *innodbHealthProbe) DefaultInterval() time.Duration { return p.interval }
+func (p *innodbHealthProbe) Cred() CredKind               { return CredReplication }
+
+func (p *innodbHealthProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
+	if connErr != nil {
+		return nil
+	}
+	stats, err := fetchGlobalStatus(ctx, client, queries.ShowInnoDBMetrics)
+	if err != nil {
+		return err
+	}
+
+	s := &store.InnoDBSample{
+		ClusterName:          clusterName,
+		NodeHostname:         node.Hostname,
+		CapturedAt:           time.Now(),
+		BufferPoolPagesTotal: mget(stats, "Innodb_buffer_pool_pages_total"),
+		BufferPoolPagesData:  mget(stats, "Innodb_buffer_pool_pages_data"),
+		BufferPoolPagesFree:  mget(stats, "Innodb_buffer_pool_pages_free"),
+		RowsRead:             mget(stats, "Innodb_rows_read"),
+		RowsInserted:         mget(stats, "Innodb_rows_inserted"),
+		RowsUpdated:          mget(stats, "Innodb_rows_updated"),
+		RowsDeleted:          mget(stats, "Innodb_rows_deleted"),
+		Deadlocks:            mget(stats, "Innodb_deadlocks"),
+	}
+	// Buffer-pool hit ratio = 1 - reads (physical) / read_requests (logical).
+	if req, ok := stats["Innodb_buffer_pool_read_requests"]; ok && req > 0 {
+		reads := stats["Innodb_buffer_pool_reads"]
+		ratio := 1 - float64(reads)/float64(req)
+		s.BufferPoolHitRatio = &ratio
+	}
+
+	if err := p.repo.InsertInnoDBSample(ctx, s); err != nil {
+		return err
+	}
+	run.AddRows(1)
+	return nil
+}
+
+// ── replication_lag: lightweight lag/health monitor ─────────────────────────────
+//
+// A monitoring task (not a sampler): it does not persist time-series rows — coarse
+// lag is already captured by cluster_poll. Instead it evaluates current lag/thread
+// state against a threshold and fails its run (surfaced as "Error" in the UI) when a
+// replica breaches it, so operators get a high-frequency health signal.
+type replicationLagProbe struct {
+	repo      store.ClusterRepo
+	interval  time.Duration
+	threshold int64 // seconds behind source that counts as a breach
+	log       *logger.Logger
+}
+
+// NewReplicationLagProbe builds the lag monitor. thresholdSeconds <= 0 disables the
+// lag check (thread-down is still reported).
+func NewReplicationLagProbe(repo store.ClusterRepo, interval time.Duration, thresholdSeconds int64, log *logger.Logger) NodeCollector {
+	return &replicationLagProbe{repo: repo, interval: interval, threshold: thresholdSeconds, log: log}
+}
+
+func (p *replicationLagProbe) Key() string                  { return "replication_lag" }
+func (p *replicationLagProbe) DisplayName() string          { return "Replication lag monitor" }
+func (p *replicationLagProbe) Description() string {
+	return "Frequent replica lag and IO/SQL thread health check against a threshold"
+}
+func (p *replicationLagProbe) Type() string                 { return TypeMonitoring }
+func (p *replicationLagProbe) DefaultInterval() time.Duration { return p.interval }
+func (p *replicationLagProbe) Cred() CredKind               { return CredReplication }
+
+func (p *replicationLagProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
+	if connErr != nil {
+		return nil // reachability is cluster_poll's job
+	}
+	st, err := replication.FetchNodeStatus(ctx, client, node.Hostname, node.Host)
+	if err != nil || st.ReplicaStatus == nil {
+		return nil // master or status unavailable — nothing to monitor
+	}
+	rs := st.ReplicaStatus
+	if rs.IORunning != "Yes" || rs.SQLRunning != "Yes" {
+		run.AddRows(1)
+		return fmt.Errorf("%s: replication threads down (IO=%s SQL=%s)", node.Hostname, rs.IORunning, rs.SQLRunning)
+	}
+	if p.threshold > 0 && rs.SecondsBehindSource > p.threshold {
+		run.AddRows(1)
+		return fmt.Errorf("%s: %ds behind source (threshold %ds)", node.Hostname, rs.SecondsBehindSource, p.threshold)
 	}
 	return nil
 }
@@ -150,17 +228,18 @@ type slowQueryProbe struct {
 	interval time.Duration
 }
 
-func NewSlowQueryProbe(repo store.ClusterRepo, interval time.Duration) Probe {
+func NewSlowQueryProbe(repo store.ClusterRepo, interval time.Duration) NodeCollector {
 	return &slowQueryProbe{repo: repo, interval: interval}
 }
 
-func (p *slowQueryProbe) Key() string             { return "slow_query" }
-func (p *slowQueryProbe) Interval() time.Duration { return p.interval }
-func (p *slowQueryProbe) Scope() Scope            { return PerNode }
-func (p *slowQueryProbe) Cred() CredKind          { return CredManagement }
-func (p *slowQueryProbe) RunCluster(context.Context, *Run, *store.Cluster) error {
-	return nil
+func (p *slowQueryProbe) Key() string                  { return "slow_query" }
+func (p *slowQueryProbe) DisplayName() string          { return "Slow query digests" }
+func (p *slowQueryProbe) Description() string {
+	return "performance_schema statement-digest snapshots (latency, rows, missing indexes)"
 }
+func (p *slowQueryProbe) Type() string                 { return TypeCollection }
+func (p *slowQueryProbe) DefaultInterval() time.Duration { return p.interval }
+func (p *slowQueryProbe) Cred() CredKind               { return CredManagement }
 
 func (p *slowQueryProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -205,23 +284,92 @@ func (p *slowQueryProbe) RunNode(ctx context.Context, run *Run, clusterName stri
 	return rows.Err()
 }
 
+// ── long_running_queries: processlist capture of slow in-flight statements ───────
+type longRunningQueryProbe struct {
+	repo      store.ClusterRepo
+	interval  time.Duration
+	threshold int64 // seconds a statement must have been running to be captured
+}
+
+// NewLongRunningQueryProbe captures processlist rows running longer than
+// thresholdSeconds (default 10 when <= 0).
+func NewLongRunningQueryProbe(repo store.ClusterRepo, interval time.Duration, thresholdSeconds int64) NodeCollector {
+	if thresholdSeconds <= 0 {
+		thresholdSeconds = 10
+	}
+	return &longRunningQueryProbe{repo: repo, interval: interval, threshold: thresholdSeconds}
+}
+
+func (p *longRunningQueryProbe) Key() string                  { return "long_running_queries" }
+func (p *longRunningQueryProbe) DisplayName() string          { return "Long-running queries" }
+func (p *longRunningQueryProbe) Description() string {
+	return "Captures statements running longer than the threshold for later diagnosis"
+}
+func (p *longRunningQueryProbe) Type() string                 { return TypeCollection }
+func (p *longRunningQueryProbe) DefaultInterval() time.Duration { return p.interval }
+func (p *longRunningQueryProbe) Cred() CredKind               { return CredManagement }
+
+func (p *longRunningQueryProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
+	if connErr != nil {
+		return nil
+	}
+	rows, err := client.QueryContext(ctx, queries.SelectLongRunningQueries, p.threshold)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	now := time.Now()
+	var snaps []*store.LongRunningQuerySnapshot
+	for rows.Next() {
+		var id, timeSec sql.NullInt64
+		var user, db, command, state, info sql.NullString
+		if err := rows.Scan(&id, &user, &db, &command, &timeSec, &state, &info); err != nil {
+			continue
+		}
+		snaps = append(snaps, &store.LongRunningQuerySnapshot{
+			ClusterName:  clusterName,
+			NodeHostname: node.Hostname,
+			CapturedAt:   now,
+			ProcessID:    id.Int64,
+			DBUser:       nullStr(user),
+			DBName:       nullStr(db),
+			Command:      nullStr(command),
+			TimeSec:      nullInt(timeSec),
+			State:        nullStr(state),
+			Info:         nullStr(info),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(snaps) > 0 {
+		if err := p.repo.InsertLongRunningQuerySnapshots(ctx, snaps); err != nil {
+			return err
+		}
+		run.AddRows(int64(len(snaps)))
+	}
+	return nil
+}
+
 // ── table_stat: information_schema table size/row metrics ────────────────────────
 type tableStatProbe struct {
 	repo     store.ClusterRepo
 	interval time.Duration
 }
 
-func NewTableStatProbe(repo store.ClusterRepo, interval time.Duration) Probe {
+func NewTableStatProbe(repo store.ClusterRepo, interval time.Duration) NodeCollector {
 	return &tableStatProbe{repo: repo, interval: interval}
 }
 
-func (p *tableStatProbe) Key() string             { return "table_stat" }
-func (p *tableStatProbe) Interval() time.Duration { return p.interval }
-func (p *tableStatProbe) Scope() Scope            { return PerNode }
-func (p *tableStatProbe) Cred() CredKind          { return CredManagement }
-func (p *tableStatProbe) RunCluster(context.Context, *Run, *store.Cluster) error {
-	return nil
+func (p *tableStatProbe) Key() string                  { return "table_stat" }
+func (p *tableStatProbe) DisplayName() string          { return "Table statistics" }
+func (p *tableStatProbe) Description() string {
+	return "Per-table size, row count, and free-space snapshots for growth trends"
 }
+func (p *tableStatProbe) Type() string                 { return TypeCollection }
+func (p *tableStatProbe) DefaultInterval() time.Duration { return p.interval }
+func (p *tableStatProbe) Cred() CredKind               { return CredManagement }
 
 func (p *tableStatProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -247,17 +395,18 @@ type indexUsageProbe struct {
 	interval time.Duration
 }
 
-func NewIndexUsageProbe(repo store.ClusterRepo, interval time.Duration) Probe {
+func NewIndexUsageProbe(repo store.ClusterRepo, interval time.Duration) NodeCollector {
 	return &indexUsageProbe{repo: repo, interval: interval}
 }
 
-func (p *indexUsageProbe) Key() string             { return "index_usage" }
-func (p *indexUsageProbe) Interval() time.Duration { return p.interval }
-func (p *indexUsageProbe) Scope() Scope            { return PerNode }
-func (p *indexUsageProbe) Cred() CredKind          { return CredManagement }
-func (p *indexUsageProbe) RunCluster(context.Context, *Run, *store.Cluster) error {
-	return nil
+func (p *indexUsageProbe) Key() string                  { return "index_usage" }
+func (p *indexUsageProbe) DisplayName() string          { return "Index usage" }
+func (p *indexUsageProbe) Description() string {
+	return "Per-index read/write counters to detect unused and write-only indexes"
 }
+func (p *indexUsageProbe) Type() string                 { return TypeCollection }
+func (p *indexUsageProbe) DefaultInterval() time.Duration { return p.interval }
+func (p *indexUsageProbe) Cred() CredKind               { return CredManagement }
 
 func (p *indexUsageProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -274,7 +423,38 @@ func (p *indexUsageProbe) RunNode(ctx context.Context, run *Run, clusterName str
 	return nil
 }
 
-// ── shared scan helpers (moved from internal/collector) ─────────────────────────
+// ── shared scan helpers ─────────────────────────────────────────────────────────
+
+// fetchGlobalStatus runs a SHOW GLOBAL STATUS query and returns the present counters.
+func fetchGlobalStatus(ctx context.Context, client *mysqlclient.NodeClient, query string) (map[string]int64, error) {
+	rows, err := client.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]int64)
+	for rows.Next() {
+		var name string
+		var raw []byte
+		if err := rows.Scan(&name, &raw); err != nil {
+			continue
+		}
+		var v int64
+		if _, err := fmt.Sscanf(string(raw), "%d", &v); err == nil {
+			out[name] = v
+		}
+	}
+	return out, rows.Err()
+}
+
+// mget returns a pointer to the named counter, or nil when absent.
+func mget(m map[string]int64, key string) *int64 {
+	if v, ok := m[key]; ok {
+		return &v
+	}
+	return nil
+}
 
 func snapshotTables(ctx context.Context, client *mysqlclient.NodeClient, clusterName, hostname string, at time.Time) ([]*store.TableStatSnapshot, error) {
 	rows, err := client.QueryContext(ctx, queries.SelectTableStatsAll)

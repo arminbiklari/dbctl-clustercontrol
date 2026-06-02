@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
+import RefreshButton from './RefreshButton';
 import { slowQueryAPI, clustersAPI } from '@/api/endpoints';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 
@@ -130,6 +131,7 @@ export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster })
           >
             {takeSnapshotMutation.isPending ? '…' : '📸 Snapshot'}
           </button>
+          <RefreshButton onRefresh={() => refetchDigests()} />
         </div>
       </div>
 

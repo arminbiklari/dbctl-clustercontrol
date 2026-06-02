@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { nodesAPI, clustersAPI } from '@/api/endpoints';
+import RefreshButton from './RefreshButton';
 
 interface VariablesEditorProps {
   cluster: string;
@@ -39,7 +40,7 @@ export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster }) => 
   const nodes = clusterStatus?.nodes || [];
   const selectedHostname = hostname || nodes[0]?.hostname || '';
 
-  const { data: variablesData } = useQuery({
+  const { data: variablesData, refetch: refetchVariables, isFetching: variablesFetching } = useQuery({
     queryKey: ['variables', cluster, selectedHostname],
     queryFn: () => nodesAPI.getVariables(cluster, selectedHostname),
     enabled: !!cluster && !!selectedHostname,
@@ -110,6 +111,7 @@ export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster }) => 
           >
             {showHistory ? 'Hide' : 'Show'} History
           </button>
+          <RefreshButton onRefresh={() => refetchVariables()} busy={variablesFetching} />
         </div>
       </div>
 

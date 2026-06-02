@@ -10,7 +10,7 @@ import NodeManagement from './components/NodeManagement';
 import BinlogViewer from './components/BinlogViewer';
 import QueryExecutor from './components/QueryExecutor';
 import ReplicationPanel from './components/ReplicationPanel';
-import JobsPanel from './components/JobsPanel';
+import TasksPanel from './components/TasksPanel';
 import { VariablesEditor } from './components/VariablesEditor';
 import { ProcessList } from './components/ProcessList';
 import { SchemaExplorer } from './components/SchemaExplorer';
@@ -165,7 +165,7 @@ function App() {
                       : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
                   }`}
                 >
-                  Jobs
+                  Tasks
                 </button>
                 <button
                   onClick={() => setCurrentView('variables')}
@@ -268,7 +268,7 @@ function App() {
                   {currentView === 'binlog' && <BinlogViewer cluster={selectedCluster} />}
                   {currentView === 'query' && <QueryExecutor cluster={selectedCluster} />}
                   {currentView === 'replication' && <ReplicationPanel cluster={selectedCluster} />}
-                  {currentView === 'jobs' && <JobsPanel cluster={selectedCluster} />}
+                  {currentView === 'jobs' && <TasksPanel cluster={selectedCluster} />}
                   {currentView === 'variables' && <VariablesEditor cluster={selectedCluster} />}
                   {currentView === 'processlist' && <ProcessList cluster={selectedCluster} />}
                   {currentView === 'schema' && <SchemaExplorer cluster={selectedCluster} />}

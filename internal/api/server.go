@@ -55,6 +55,9 @@ type Dependencies struct {
 	// Cipher encrypts/decrypts app-level secrets (e.g. PMM password). May be nil
 	// when no encryption key is configured.
 	Cipher *crypto.Cipher
+	// Tasks controls the scheduled-task definitions (list/edit/run-now). Nil when
+	// the collection scheduler is disabled.
+	Tasks handlers.TaskController
 }
 
 // Server is the dbctld HTTP server.
@@ -173,11 +176,21 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Put("/{username}/password", userH.ChangePassword)
 		})
 
-		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo)
+		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo, deps.Tasks)
 		r.Route("/jobs", func(r chi.Router) {
 			r.Get("/", jobH.List)
 			r.Get("/scheduled", jobH.ListScheduled)
+			r.Route("/scheduled/tasks", func(r chi.Router) {
+				r.Get("/", jobH.ListTasks)
+				r.Put("/{key}", jobH.UpdateTask)
+				r.Post("/{key}/run", jobH.TriggerTask)
+			})
 			r.Get("/{id}", jobH.Get)
+		})
+
+		r.Route("/reports", func(r chi.Router) {
+			r.Get("/", jobH.ListReports)
+			r.Get("/{id}", jobH.GetReport)
 		})
 
 		auditH := handlers.NewAuditHandler(deps.AuditLog, deps.Log)

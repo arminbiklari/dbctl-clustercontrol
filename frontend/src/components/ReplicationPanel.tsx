@@ -3,7 +3,10 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { replicationAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
 import { AlertTriangle, Zap } from 'lucide-react';
-import JobsPanel from './JobsPanel';
+import OperationsList from './OperationsList';
+import RefreshButton from './RefreshButton';
+import Card from '@mui/material/Card';
+import CardContent from '@mui/material/CardContent';
 
 interface ReplicationPanelProps {
   cluster: string;
@@ -16,7 +19,7 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
   const { user } = useAuthStore();
   const queryClient = useQueryClient();
 
-  const { data: candidates = [] } = useQuery({
+  const { data: candidates = [], refetch: refetchCandidates, isFetching: candidatesFetching } = useQuery({
     queryKey: ['replication-candidates', cluster],
     queryFn: async () => {
       const response = await replicationAPI.candidates(cluster);
@@ -149,7 +152,10 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
 
       {/* Candidate Ranking */}
       <div className="bg-db-surface border border-db-border rounded-lg p-6">
-        <h3 className="text-db-muted text-xs font-semibold uppercase mb-4">Candidate Ranking</h3>
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="text-db-muted text-xs font-semibold uppercase">Candidate Ranking</h3>
+          <RefreshButton onRefresh={() => refetchCandidates()} busy={candidatesFetching} />
+        </div>
         {candidates.length === 0 ? (
           <div className="text-center py-8 text-db-muted">No candidates available</div>
         ) : (
@@ -216,8 +222,12 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
         </div>
       )}
 
-      {/* Inline jobs (live, auto-polling every 3s) */}
-      <JobsPanel cluster={cluster} />
+      {/* Inline operations (live, auto-polling every 3s) */}
+      <Card>
+        <CardContent sx={{ p: '0 !important' }}>
+          <OperationsList cluster={cluster} />
+        </CardContent>
+      </Card>
     </div>
   );
 }

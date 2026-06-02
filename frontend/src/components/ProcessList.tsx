@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
+import RefreshButton from './RefreshButton';
 import { processlistAPI, clustersAPI } from '@/api/endpoints';
 
 interface ProcessListProps {
@@ -91,6 +92,7 @@ export const ProcessList: React.FC<ProcessListProps> = ({ cluster }) => {
           >
             {autoRefresh ? '⏸ Auto-refresh' : '▶ Auto-refresh'}
           </button>
+          <RefreshButton onRefresh={refetch} busy={isLoading} />
         </div>
       </div>
 

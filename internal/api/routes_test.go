@@ -124,6 +124,52 @@ func (stubRepo) ListScheduledRuns(ctx context.Context, limit int) ([]*store.Sche
 	return nil, nil
 }
 
+// TaskRepo methods.
+func (stubRepo) ListTaskDefinitions(ctx context.Context) ([]*store.ScheduledTaskDefinition, error) {
+	return nil, nil
+}
+func (stubRepo) GetTaskDefinition(ctx context.Context, key string) (*store.ScheduledTaskDefinition, error) {
+	return nil, store.ErrNotFound
+}
+func (stubRepo) SeedTaskDefinition(ctx context.Context, def *store.ScheduledTaskDefinition) error {
+	return nil
+}
+func (stubRepo) UpdateTaskDefinition(ctx context.Context, key string, enabled *bool, intervalSeconds *int) error {
+	return nil
+}
+func (stubRepo) InsertInnoDBSample(ctx context.Context, s *store.InnoDBSample) error { return nil }
+func (stubRepo) LatestInnoDBSamples(ctx context.Context, clusterName string) ([]*store.InnoDBSample, error) {
+	return nil, nil
+}
+func (stubRepo) DeleteInnoDBSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) InsertLongRunningQuerySnapshots(ctx context.Context, snaps []*store.LongRunningQuerySnapshot) error {
+	return nil
+}
+func (stubRepo) DeleteLongRunningQuerySnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) InsertReport(ctx context.Context, r *store.Report) (int64, error) { return 0, nil }
+func (stubRepo) ListReports(ctx context.Context, clusterName string, limit int) ([]*store.Report, error) {
+	return nil, nil
+}
+func (stubRepo) GetReport(ctx context.Context, id int64) (*store.Report, error) {
+	return nil, store.ErrNotFound
+}
+func (stubRepo) DeleteReportsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) DeleteScheduledRunsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) DeleteJobsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) CountFailedScheduledRuns(ctx context.Context, probeKey string, since time.Time) (int, error) {
+	return 0, nil
+}
+
 // stubCreds always returns ErrNotFound — ensures credential errors don't panic.
 type stubCreds struct{}
 

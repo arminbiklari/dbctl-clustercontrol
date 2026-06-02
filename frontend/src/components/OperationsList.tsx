@@ -1,19 +1,16 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { jobsAPI } from '@/api/endpoints';
-import type { Job, ScheduledRun } from '@/types';
+import type { Job } from '@/types';
 
-import Card from '@mui/material/Card';
-import CardContent from '@mui/material/CardContent';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
 import Collapse from '@mui/material/Collapse';
 import LinearProgress from '@mui/material/LinearProgress';
-import Tooltip from '@mui/material/Tooltip';
 import {
-  Refresh, ExpandMore, ExpandLess, CheckCircle, Cancel,
+  ExpandMore, ExpandLess, CheckCircle, Cancel,
   HourglassEmpty, Sync, RadioButtonUnchecked,
 } from '@mui/icons-material';
 
@@ -43,7 +40,9 @@ function duration(job: Job): string {
   return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
 
-function JobRow({ job }: { job: Job }) {
+// JobRow renders one async operation (change-master, kill, node action, …) with
+// expandable per-step detail. Exported for reuse alongside the Tasks table.
+export function JobRow({ job }: { job: Job }) {
   const [open, setOpen] = useState(job.status === 'running' || job.status === 'failed');
   const isDryRun = job.type.toLowerCase().includes('dry') ||
     (job.steps ?? []).some(s => s.detail?.toLowerCase().includes('dry run'));
@@ -119,111 +118,48 @@ function JobRow({ job }: { job: Job }) {
   );
 }
 
-// relativeTime renders a compact "Ns ago" / "Nm ago" label.
-function relativeTime(iso?: string): string {
-  if (!iso) return '—';
-  const sec = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (sec < 60) return `${Math.round(sec)}s ago`;
-  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
-  return `${Math.floor(sec / 3600)}h ago`;
+interface Props {
+  cluster?: string;
+  /** When true, render only the rows (no header) — used inside TasksPanel. */
+  embedded?: boolean;
 }
 
-function scheduledStatusIcon(status: ScheduledRun['status']) {
-  switch (status) {
-    case 'ok':      return <CheckCircle sx={{ fontSize: 16, color: '#22c55e' }} />;
-    case 'failed':  return <Cancel sx={{ fontSize: 16, color: '#ef4444' }} />;
-    default:        return <Sync sx={{ fontSize: 16, color: '#4f8ef7' }} />;
-  }
-}
-
-function ScheduledRuns() {
-  const { data: runs = [] } = useQuery({
-    queryKey: ['scheduled-runs'],
-    queryFn: () => jobsAPI.scheduled(50),
-    refetchInterval: 5000,
-  });
-
-  // Show the most recent run per probe so the panel reflects current health.
-  const latestByProbe = new Map<string, ScheduledRun>();
-  for (const run of runs) {
-    if (!latestByProbe.has(run.probe_key)) latestByProbe.set(run.probe_key, run);
-  }
-  const latest = Array.from(latestByProbe.values());
-
-  return (
-    <Box sx={{ borderBottom: '1px solid #1e2130' }}>
-      <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid #1e2130' }}>
-        <Typography variant="subtitle2" color="text.secondary">Scheduled collection jobs</Typography>
-        <Typography variant="caption" color="text.secondary">
-          Background probes feeding the dashboards from PostgreSQL
-        </Typography>
-      </Box>
-      {latest.length === 0 ? (
-        <Box sx={{ px: 2, py: 2 }}>
-          <Typography variant="caption" color="text.secondary">No scheduled runs yet.</Typography>
-        </Box>
-      ) : latest.map(run => (
-        <Box key={run.probe_key} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: 2, py: 1 }}>
-          {scheduledStatusIcon(run.status)}
-          <Typography variant="body2" sx={{ fontFamily: 'monospace', minWidth: 130 }}>{run.probe_key}</Typography>
-          <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>
-            {run.nodes_seen} nodes · {run.rows_written} rows · {relativeTime(run.started_at)}
-          </Typography>
-          {run.error_msg && (
-            <Tooltip title={run.error_msg}>
-              <Typography variant="caption" sx={{ color: '#ef4444' }}>error</Typography>
-            </Tooltip>
-          )}
-        </Box>
-      ))}
-    </Box>
-  );
-}
-
-interface Props { cluster?: string; }
-
-export default function JobsPanel({ cluster }: Props) {
-  const { data: jobs = [], isLoading, refetch } = useQuery({
+// OperationsList shows the async one-shot operations (jobs), auto-polling while any
+// may still be running.
+export default function OperationsList({ cluster, embedded }: Props) {
+  const { data: jobs = [], isLoading } = useQuery({
     queryKey: ['jobs'],
     queryFn: () => jobsAPI.list(),
-    refetchInterval: 3000, // poll while jobs may be running
+    refetchInterval: 3000,
   });
 
   const filtered = cluster ? jobs.filter(j => j.cluster === cluster) : jobs;
 
+  const body = isLoading ? (
+    <LinearProgress />
+  ) : filtered.length === 0 ? (
+    <Box sx={{ py: 6, textAlign: 'center' }}>
+      <HourglassEmpty sx={{ fontSize: 40, color: 'text.secondary', mb: 1 }} />
+      <Typography variant="body2" color="text.secondary">No operations yet.</Typography>
+      <Typography variant="caption" color="text.secondary">
+        Run a change-master or failover operation to see it here.
+      </Typography>
+    </Box>
+  ) : (
+    filtered.map(job => <JobRow key={job.id} job={job} />)
+  );
+
+  if (embedded) return <>{body}</>;
+
   return (
-    <Card>
-      <CardContent sx={{ p: '0 !important' }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 2, py: 1.5, borderBottom: '1px solid #1e2130' }}>
-          <Box>
-            <Typography variant="subtitle2" color="text.secondary">Operations & Jobs</Typography>
-            <Typography variant="caption" color="text.secondary">
-              {cluster ? `Cluster: ${cluster}` : 'All clusters'} · auto-refreshes every 3s
-            </Typography>
-          </Box>
-          <Tooltip title="Refresh">
-            <IconButton size="small" onClick={() => refetch()} sx={{ color: 'text.secondary' }}>
-              <Refresh fontSize="small" />
-            </IconButton>
-          </Tooltip>
-        </Box>
-
-        <ScheduledRuns />
-
-        {isLoading ? (
-          <LinearProgress />
-        ) : filtered.length === 0 ? (
-          <Box sx={{ py: 6, textAlign: 'center' }}>
-            <HourglassEmpty sx={{ fontSize: 40, color: 'text.secondary', mb: 1 }} />
-            <Typography variant="body2" color="text.secondary">No jobs yet.</Typography>
-            <Typography variant="caption" color="text.secondary">
-              Run a change-master or failover operation to see it here.
-            </Typography>
-          </Box>
-        ) : (
-          filtered.map(job => <JobRow key={job.id} job={job} />)
-        )}
-      </CardContent>
-    </Card>
+    <Box>
+      <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid #1e2130' }}>
+        <Typography variant="subtitle2" color="text.secondary">Operations</Typography>
+        <Typography variant="caption" color="text.secondary">
+          {cluster ? `Cluster: ${cluster}` : 'All clusters'} · async one-shot jobs · auto-refreshes every 3s
+        </Typography>
+      </Box>
+      {body}
+    </Box>
   );
 }

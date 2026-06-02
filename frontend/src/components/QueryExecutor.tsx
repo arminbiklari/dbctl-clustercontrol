@@ -3,6 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { queryAPI, nodesAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
 import { Play, AlertTriangle, Download } from 'lucide-react';
+import RefreshButton from './RefreshButton';
 
 interface Props { cluster: string; }
 
@@ -187,15 +188,22 @@ export default function QueryExecutor({ cluster }: Props) {
                 {executeQuery.data.rows.length} rows · {executeQuery.data.execution_time_ms}ms
               </span>
             </div>
-            {executeQuery.data.rows.length > 0 && (
-              <button
-                onClick={handleDownloadCSV}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-db-border text-db-accent text-xs hover:opacity-80"
-              >
-                <Download className="w-3.5 h-3.5" />
-                CSV
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              <RefreshButton
+                onRefresh={() => executeQuery.mutate()}
+                busy={executeQuery.isPending}
+                title="Re-run query"
+              />
+              {executeQuery.data.rows.length > 0 && (
+                <button
+                  onClick={handleDownloadCSV}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-db-border text-db-accent text-xs hover:opacity-80"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  CSV
+                </button>
+              )}
+            </div>
           </div>
           {executeQuery.data.rows.length === 0 ? (
             <p className="px-4 py-6 text-center text-sm text-db-muted">Query returned 0 rows.</p>

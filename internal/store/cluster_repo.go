@@ -62,6 +62,10 @@ type ClusterRepo interface {
 	StartScheduledRun(ctx context.Context, probeKey string, startedAt time.Time) (int64, error)
 	FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg string) error
 	ListScheduledRuns(ctx context.Context, limit int) ([]*ScheduledRun, error)
+
+	// TaskRepo covers the scheduler's task definitions, the new probe sample
+	// tables, reports, and the flat-table prunes (see task_repo.go).
+	TaskRepo
 }
 
 type pgClusterRepo struct {

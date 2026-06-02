@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { schemaAPI, clustersAPI } from '@/api/endpoints';
 import type { TableStatSnapshot } from '@/types';
+import RefreshButton from './RefreshButton';
 
 interface SchemaExplorerProps {
   cluster: string;
@@ -69,6 +70,13 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
     queryFn: () => schemaAPI.tableHistory(cluster, selectedHostname, selectedDb!, selectedTable!, 30),
     enabled: !!cluster && !!selectedHostname && !!selectedDb && !!selectedTable && activeTab === 'trend',
   });
+
+  // refreshSchema re-runs the active schema queries against PostgreSQL/MySQL.
+  const refreshSchema = () => {
+    for (const key of ['schemas', 'tables', 'indexes', 'ddl', 'table-history']) {
+      queryClient.invalidateQueries({ queryKey: [key, cluster, selectedHostname] });
+    }
+  };
 
   const filteredTables = (tables || []).filter(t =>
     t.name.toLowerCase().includes(searchTables.toLowerCase())
@@ -142,6 +150,7 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
               </option>
             ))}
           </select>
+          <RefreshButton onRefresh={refreshSchema} />
         </div>
       </div>
 
