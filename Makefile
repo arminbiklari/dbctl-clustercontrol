@@ -1,69 +1,82 @@
-.PHONY: help build up down logs clean test dev prod rebuild restart health
+.PHONY: help build build-go build-frontend build-local build-omnibus \
+        dev dev-logs dev-down prod prod-logs prod-down \
+        up down restart logs ps \
+        test test-backend test-frontend test-coverage \
+        health clean clean-prod lint fmt \
+        shell-api shell-postgres shell-nginx \
+        db-backup db-shell version
 
+# ── Variables ──────────────────────────────────────────────────────────────────
+VERSION   ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+GOFLAGS   := CGO_ENABLED=0
+LDFLAGS   := -ldflags="-w -s -X main.version=$(VERSION)"
+BINARY    := dbctld
+
+# ── Help ───────────────────────────────────────────────────────────────────────
 help:
-	@echo "dbctl Docker Commands"
-	@echo "===================="
+	@echo "dbctl — $(VERSION)"
 	@echo ""
 	@echo "Development:"
-	@echo "  make dev              - Start development environment"
-	@echo "  make dev-logs         - View development logs"
-	@echo "  make dev-down         - Stop development environment"
+	@echo "  make dev              Start development environment (multi-container)"
+	@echo "  make dev-logs         Stream development logs"
+	@echo "  make dev-down         Stop development environment"
 	@echo ""
 	@echo "Production:"
-	@echo "  make prod             - Start production environment"
-	@echo "  make prod-logs        - View production logs"
-	@echo "  make prod-down        - Stop production environment"
+	@echo "  make prod             Start production multi-container stack"
+	@echo "  make prod-down        Stop production stack"
 	@echo ""
-	@echo "Build & Deploy:"
-	@echo "  make build            - Build Docker images"
-	@echo "  make rebuild          - Rebuild all images (no cache)"
-	@echo "  make up               - Start all services (dev)"
-	@echo "  make down             - Stop all services"
-	@echo "  make restart          - Restart all services"
+	@echo "Omnibus (all-in-one):"
+	@echo "  make build-omnibus    Build all-in-one Docker image"
+	@echo "  make omnibus-up       Run all-in-one container"
+	@echo "  make omnibus-down     Stop all-in-one container"
 	@echo ""
-	@echo "Testing & Monitoring:"
-	@echo "  make test             - Run tests"
-	@echo "  make health           - Check service health"
-	@echo "  make logs             - Show service logs"
+	@echo "Build:"
+	@echo "  make build            Build Docker images (dev compose)"
+	@echo "  make build-go         Build Go binary locally"
+	@echo "  make build-frontend   Build React frontend locally"
+	@echo "  make build-local      Full local build (binary + frontend)"
+	@echo "  make rebuild          Rebuild Docker images (no cache)"
+	@echo ""
+	@echo "Testing:"
+	@echo "  make test             Run all tests (Go + frontend)"
+	@echo "  make test-backend     Run Go tests"
+	@echo "  make test-frontend    Run frontend tests"
+	@echo "  make test-coverage    Go tests with coverage report"
+	@echo "  make lint             Run all linters"
 	@echo ""
 	@echo "Utilities:"
-	@echo "  make clean            - Clean up volumes and data"
-	@echo "  make ps               - List running containers"
-	@echo "  make shell-api        - Shell into API container"
-	@echo "  make shell-mysql      - Shell into MySQL container"
-	@echo "  make shell-nginx      - Shell into Nginx container"
+	@echo "  make health           Check service health"
+	@echo "  make clean            Remove Docker volumes and data"
+	@echo "  make version          Show version info"
 
-# Development targets
-dev: .env
-	docker-compose up -d
-	@echo "✓ Development environment started"
-	@echo "Access UI at: http://localhost"
-	@echo "API at: http://localhost:8081"
+# ── Local build ────────────────────────────────────────────────────────────────
+build-go:
+	$(GOFLAGS) go build $(LDFLAGS) -o $(BINARY) ./cmd/dbctld
 
-dev-logs:
-	docker-compose logs -f
+build-frontend:
+	cd frontend && npm install && npm run build
 
-dev-down:
-	docker-compose down
+build-local: build-go build-frontend
+	@echo "✓ Built $(BINARY) $(VERSION)"
 
-# Production targets
-prod: .env
-	docker-compose -f docker-compose.prod.yml up -d
-	@echo "✓ Production environment started"
-	@echo "Access UI at: https://$(DOMAIN)"
-
-prod-logs:
-	docker-compose -f docker-compose.prod.yml logs -f
-
-prod-down:
-	docker-compose -f docker-compose.prod.yml down
-
-# Build targets
+# ── Docker development ─────────────────────────────────────────────────────────
 build:
-	docker-compose build
+	docker compose build
 
 rebuild:
-	docker-compose build --no-cache
+	docker compose build --no-cache
+
+dev: .env
+	docker compose up -d
+	@echo "✓ Development environment started"
+	@echo "  UI:  http://localhost"
+	@echo "  API: http://localhost:8081/api/v1"
+
+dev-logs:
+	docker compose logs -f
+
+dev-down:
+	docker compose down
 
 up: build dev
 
@@ -71,146 +84,110 @@ down: dev-down
 
 restart: down up
 
-# Health checks
-health:
-	@echo "Checking service health..."
-	@docker-compose ps
-	@echo ""
-	@echo "Nginx:"
-	@docker exec dbctl-nginx wget --quiet --tries=1 --spider http://localhost/health && echo "✓ Healthy" || echo "✗ Unhealthy"
-	@echo "API:"
-	@docker exec dbctl-api wget --quiet --tries=1 --spider http://localhost:8081/api/v1/health && echo "✓ Healthy" || echo "✗ Unhealthy"
-	@echo "MySQL:"
-	@docker exec dbctl-mysql mysqladmin ping -h localhost && echo "✓ Healthy" || echo "✗ Unhealthy"
+# ── Docker production ──────────────────────────────────────────────────────────
+prod: .env
+	docker compose -f docker-compose.prod.yml up -d
 
-# Testing
-test:
-	go test -v ./...
+prod-logs:
+	docker compose -f docker-compose.prod.yml logs -f
+
+prod-down:
+	docker compose -f docker-compose.prod.yml down
+
+# ── Omnibus (all-in-one) ───────────────────────────────────────────────────────
+build-omnibus:
+	docker build -f deploy/Dockerfile -t dbctld-omnibus:$(VERSION) -t dbctld-omnibus:latest \
+	    --build-arg VERSION=$(VERSION) .
+
+omnibus-up: build-omnibus
+	cd deploy && docker compose up -d
+	@echo "✓ Omnibus started"
+	@echo "  UI:  http://localhost"
+	@echo "  API: http://localhost:8081/api/v1"
+
+omnibus-down:
+	cd deploy && docker compose down
+
+# ── Testing ────────────────────────────────────────────────────────────────────
+test: test-backend test-frontend
+
+test-backend:
+	go test -race ./...
 
 test-frontend:
-	cd frontend && npm test
+	cd frontend && npm test -- --run
 
 test-coverage:
-	go test -coverprofile=coverage.out ./...
-	go tool cover -html=coverage.out
+	go test -race -coverprofile=coverage.out ./...
+	go tool cover -html=coverage.out -o coverage.html
+	@echo "✓ Coverage report: coverage.html"
 
-# Cleanup
-clean:
-	@echo "Cleaning up..."
-	docker-compose down -v
-	rm -rf data/*
-	@echo "✓ Cleanup complete"
+# ── Linting / formatting ───────────────────────────────────────────────────────
+lint:
+	golangci-lint run ./...
+	cd frontend && npm run lint
+	cd frontend && npm run type-check
 
-clean-prod:
-	docker-compose -f docker-compose.prod.yml down -v
+fmt:
+	go fmt ./...
+	cd frontend && npx prettier --write src/
 
-# Utilities
-ps:
-	docker-compose ps
+# ── Health checks ──────────────────────────────────────────────────────────────
+health:
+	@echo "Service health:"
+	@docker compose ps
+	@echo ""
+	@docker exec dbctl-nginx wget -qO- http://localhost/health 2>/dev/null && \
+	    echo "nginx: ✓" || echo "nginx: ✗"
+	@docker exec dbctl-api wget -qO- http://localhost:8081/api/v1/health 2>/dev/null && \
+	    echo "api:   ✓" || echo "api:   ✗"
+	@docker exec dbctl-postgres pg_isready -U dbctld 2>/dev/null && \
+	    echo "pg:    ✓" || echo "pg:    ✗"
 
+# ── Utilities ──────────────────────────────────────────────────────────────────
 logs:
-	docker-compose logs -f --all
+	docker compose logs -f
+
+ps:
+	docker compose ps
 
 shell-api:
 	docker exec -it dbctl-api sh
 
-shell-mysql:
-	docker exec -it dbctl-mysql mysql -uroot -p
+shell-postgres:
+	docker exec -it dbctl-postgres psql -U dbctld
 
 shell-nginx:
 	docker exec -it dbctl-nginx sh
 
-# Configuration
-.env:
-	@echo "Creating .env from .env.example..."
-	@cp .env.example .env
-	@echo "✓ .env created. Please edit it with your configuration."
-	@echo "  Edit: .env"
-
-# Check prerequisites
-check-docker:
-	@command -v docker >/dev/null 2>&1 || { echo "Docker is required but not installed."; exit 1; }
-	@command -v docker-compose >/dev/null 2>&1 || { echo "Docker Compose is required but not installed."; exit 1; }
-	@echo "✓ Docker and Docker Compose are installed"
-
-check-go:
-	@command -v go >/dev/null 2>&1 || { echo "Go is required but not installed."; exit 1; }
-	@echo "✓ Go is installed"
-
-check-node:
-	@command -v node >/dev/null 2>&1 || { echo "Node.js is required but not installed."; exit 1; }
-	@echo "✓ Node.js is installed"
-
-# Build locally (without Docker)
-build-go:
-	go build -o dbctld ./cmd/dbctld/main
-
-build-frontend:
-	cd frontend && npm install && npm run build
-
-build-local: build-go build-frontend
-	@echo "✓ Built locally"
-
-# Run locally (without Docker)
-run-local:
-	./dbctld --config config.yaml
-
-run-frontend:
-	cd frontend && npm run dev
-
-# CI/CD helpers
-validate-compose:
-	docker-compose config > /dev/null && echo "✓ docker-compose.yml is valid"
-
-lint-frontend:
-	cd frontend && npm run lint
-
-lint-backend:
-	golint ./...
-
-fmt-backend:
-	go fmt ./...
-
-type-check-frontend:
-	cd frontend && npm run type-check
-
-# Database operations
+# ── Database ───────────────────────────────────────────────────────────────────
 db-backup:
 	@mkdir -p ./backups
-	docker exec dbctl-mysql mysqldump -uroot -p --all-databases > ./backups/backup-$(shell date +%Y%m%d-%H%M%S).sql
-	@echo "✓ Database backed up"
-
-db-restore:
-	@read -p "Enter backup file path: " BACKUP_FILE; \
-	docker exec -i dbctl-mysql mysql -uroot -p < $$BACKUP_FILE
-	@echo "✓ Database restored"
+	docker exec dbctl-postgres pg_dump -U dbctld dbctld \
+	    > ./backups/dbctld-$(shell date +%Y%m%d-%H%M%S).sql
+	@echo "✓ PostgreSQL backup saved"
 
 db-shell:
-	docker exec -it dbctl-mysql mysql -uroot -p
+	docker exec -it dbctl-postgres psql -U dbctld
 
-# Monitoring
-monitor:
-	@echo "Starting monitoring dashboard..."
-	@echo "Prometheus: http://localhost:9090"
-	@echo "Grafana: http://localhost:3000"
+# ── Cleanup ────────────────────────────────────────────────────────────────────
+clean:
+	docker compose down -v
+	rm -f $(BINARY) coverage.out coverage.html
 
-# Size reporting
-sizes:
-	@echo "Docker image sizes:"
-	docker images | grep dbctl
-	@echo ""
-	@echo "Container sizes:"
-	docker ps -a --format="table {{.Names}}\t{{.Size}}"
+clean-prod:
+	docker compose -f docker-compose.prod.yml down -v
 
-# Version info
+# ── Configuration bootstrap ────────────────────────────────────────────────────
+.env:
+	cp .env.example .env
+	@echo "✓ .env created — edit it before starting services"
+
+# ── Version info ───────────────────────────────────────────────────────────────
 version:
-	@echo "dbctl Version Information"
-	@echo "========================"
-	@echo "Docker: $$(docker --version)"
-	@echo "Docker Compose: $$(docker-compose --version)"
-	@echo "Go: $$(go version)"
-	@echo "Node: $$(node --version)"
-	@echo "npm: $$(npm --version)"
+	@echo "dbctld:         $(VERSION)"
+	@echo "Go:             $$(go version)"
+	@echo "Node:           $$(node --version)"
+	@echo "Docker:         $$(docker --version)"
 
-# Default target
 .DEFAULT_GOAL := help

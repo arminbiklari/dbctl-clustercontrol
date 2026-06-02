@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -56,6 +56,11 @@ func init() {
 		"config.yaml path (default: ./config.yaml, ~/.dbctl/config.yaml, /etc/dbctl/config.yaml)")
 }
 
+// Execute is the entry point called from main.
+func Execute() error {
+	return rootCmd.Execute()
+}
+
 func run(cmd *cobra.Command, args []string) error {
 	cfg, err := config.Load(cfgFile)
 	if err != nil {
@@ -76,7 +81,7 @@ func run(cmd *cobra.Command, args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	// ── Step 1: Connect to PostgreSQL ─────────────────────────────────────────
+	// Connect to PostgreSQL config store.
 	dbCfg := cfg.Database.ToStoreConfig()
 	dsn, err := dbCfg.DSN()
 	if err != nil {
@@ -95,14 +100,16 @@ func run(cmd *cobra.Command, args []string) error {
 	defer pool.Close()
 	log.Info().Msg("PostgreSQL connected")
 
-	// ── Step 2: Run schema migrations ─────────────────────────────────────────
+	// Run schema migrations (idempotent).
+	log.Info().Msg("running schema migrations…")
 	if err := store.Migrate(ctx, pool); err != nil {
 		return fmt.Errorf("schema migration: %w", err)
 	}
 	log.Info().Msg("schema migrations complete")
 
 	// Promote time-series tables to TimescaleDB hypertables when the extension is
-	// available; on plain PostgreSQL this is a no-op and we fall back to flat tables.
+	// available; on plain PostgreSQL this is a no-op.
+	log.Info().Msg("checking TimescaleDB…")
 	tsRes, err := store.MigrateTimescale(ctx, pool, cfg.Collector.RetentionDays)
 	if err != nil {
 		return fmt.Errorf("timescaledb migration: %w", err)
@@ -116,7 +123,7 @@ func run(cmd *cobra.Command, args []string) error {
 		log.Info().Msg("timescaledb extension not available — using flat tables")
 	}
 
-	// ── Step 3: Vault client (optional) ──────────────────────────────────────
+	// Vault client (optional).
 	var vc *vaultpkg.Client
 	if cfg.Vault.Enabled {
 		log.Info().Str("address", cfg.Vault.Address).Msg("connecting to Vault")
@@ -129,7 +136,8 @@ func run(cmd *cobra.Command, args []string) error {
 		log.Info().Msg("Vault disabled — using store credential backend")
 	}
 
-	// ── Step 4: Credential provider ───────────────────────────────────────────
+	// Credential provider — store (AES-256-GCM) or vault_db_engine (dynamic).
+	log.Info().Msg("initialising credential provider…")
 	repo := store.NewClusterRepo(pool)
 	credProvider, err := credentials.New(credentials.Config{
 		Backend:          cfg.Credentials.Backend,
@@ -140,17 +148,14 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 	log.Info().Str("backend", cfg.Credentials.Backend).Msg("credential provider ready")
 
-	// ── Step 5: MySQL client factory ──────────────────────────────────────────
 	clientOpts := mysqlclient.DefaultClientOptions()
 	factory := mysqlclient.NewNodeClientFactory(clientOpts)
 
-	// ── Step 6: HTTP server ───────────────────────────────────────────────────
 	srvCfg := api.DefaultServerConfig()
 	srvCfg.ListenAddr = cfg.Server.Listen
 	srvCfg.APIKey = cfg.Server.APIKey
 
-	// Cipher for app-level secrets (PMM password). Reuses the same encryption key
-	// as the store credential backend; nil when no key is configured.
+	// Cipher reuses the store encryption key for PMM password storage.
 	cipher := loadCipher(cfg.Credentials.EncryptionKeyEnv, log)
 
 	deps := &api.Dependencies{
@@ -166,11 +171,11 @@ func run(cmd *cobra.Command, args []string) error {
 		Cipher:   cipher,
 	}
 
+	log.Info().Msg("building HTTP server…")
 	srv := api.New(srvCfg, deps)
 
-	// ── Step 7: Background collection scheduler (optional) ────────────────────
-	// All monitoring data (status, metrics, slow queries, table/index stats) is
-	// produced here so the UI reads from PostgreSQL instead of querying MySQL live.
+	// Background collection scheduler — snapshots MySQL metrics into PostgreSQL
+	// so the UI reads from the store instead of querying MySQL on every request.
 	if cfg.Collector.Enabled {
 		schemaInterval := parseDuration(cfg.Collector.SchemaInterval, 24*time.Hour)
 		sched := scheduler.New(repo, factory, credProvider, log, scheduler.Options{
@@ -196,9 +201,9 @@ func run(cmd *cobra.Command, args []string) error {
 	return srv.Start(ctx)
 }
 
-// loadCipher builds an AES-256-GCM cipher from the named env var (same key as the
-// store credential backend). Returns nil when the key is absent or invalid — PMM
-// password storage is then unavailable but the daemon still runs.
+// loadCipher builds an AES-256-GCM cipher from the named env var.
+// Returns nil when the key is absent or invalid — PMM password storage
+// is then unavailable but the daemon still starts.
 func loadCipher(envVar string, log *logger.Logger) *crypto.Cipher {
 	if envVar == "" {
 		envVar = "DBCTL_ENCRYPTION_KEY"
@@ -223,7 +228,7 @@ func loadCipher(envVar string, log *logger.Logger) *crypto.Cipher {
 	return c
 }
 
-// parseDuration parses a Go duration string, falling back to def on error/empty.
+// parseDuration parses a Go duration string, falling back to def on error or empty input.
 func parseDuration(s string, def time.Duration) time.Duration {
 	if s == "" {
 		return def
@@ -233,11 +238,4 @@ func parseDuration(s string, def time.Duration) time.Duration {
 		return def
 	}
 	return d
-}
-
-func main() {
-	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
 }

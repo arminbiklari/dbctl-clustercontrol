@@ -1,0 +1,33 @@
+# Single-container deployment using the omnibus image.
+# All components (PostgreSQL, nginx, dbctld) run inside one container.
+# For multi-container production setup use the docker-compose.yml at the repo root.
+
+services:
+  dbctld:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: dbctld-omnibus:latest
+    container_name: dbctld-omnibus
+    ports:
+      - "80:80"       # nginx reverse proxy (UI + API)
+      - "8081:8081"   # dbctld API direct access
+    env_file:
+      - .env
+    environment:
+      DBCTL_DB_HOST: "127.0.0.1"
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - dbctld-pg:/var/lib/postgresql/data
+      - dbctld-logs:/var/log/dbctl
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 45s
+      retries: 5
+
+volumes:
+  dbctld-pg:
+  dbctld-logs:

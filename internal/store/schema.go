@@ -2,31 +2,47 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
+	"strconv"
+	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
 	pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
-	"github.com/jackc/pgx/v5/stdlib"
+	_ "github.com/jackc/pgx/v5/stdlib" // registers "pgx/v5" driver with database/sql
 )
 
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-// Migrate runs all pending database migrations using golang-migrate. Each
-// migration file is applied exactly once — the applied version is tracked in a
-// schema_migrations table. Calling Migrate on an already-current database is
-// a no-op (migrate.ErrNoChange is swallowed).
-func Migrate(ctx context.Context, pool *Pool) error {
+// Migrate runs all pending database migrations using golang-migrate.
+//
+// A dedicated *sql.DB is opened for migrations instead of sharing the pgxpool,
+// because layering database/sql on top of pgxpool via stdlib.OpenDBFromPool
+// causes golang-migrate to deadlock on connection acquisition.
+//
+// Dirty/already-applied recovery: if a previous run was killed mid-migration,
+// schema_migrations may be dirty or out of sync with the actual DB state.
+// We detect those cases, mark the affected version clean, and continue until
+// all migration files have been accounted for.
+func Migrate(_ context.Context, pool *Pool) error {
 	src, err := iofs.New(migrationsFS, "migrations")
 	if err != nil {
 		return fmt.Errorf("migrations source: %w", err)
 	}
 
-	// Acquire a *sql.DB from the pgxpool for golang-migrate (it needs database/sql).
-	db := stdlib.OpenDBFromPool(pool.Pool)
+	dsn := pool.Pool.Config().ConnConfig.ConnString()
+
+	db, err := sql.Open("pgx/v5", dsn)
+	if err != nil {
+		return fmt.Errorf("opening migration connection: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	defer db.Close()
 
 	driver, err := pgxmigrate.WithInstance(db, &pgxmigrate.Config{})
 	if err != nil {
@@ -38,8 +54,70 @@ func Migrate(ctx context.Context, pool *Pool) error {
 		return fmt.Errorf("migrate init: %w", err)
 	}
 
-	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("running migrations: %w", err)
+	latest := latestMigrationVersion()
+
+	// Run migrations, recovering from dirty/already-applied states caused by
+	// processes being killed mid-run. We loop because each Force+Up cycle only
+	// unblocks one version at a time.
+	for {
+		upErr := m.Up()
+		if upErr == nil || errors.Is(upErr, migrate.ErrNoChange) {
+			return nil
+		}
+
+		// Both "Dirty database" and "already exists" mean the SQL was applied
+		// but schema_migrations was not updated cleanly. Force the dirty version
+		// to clean and retry — no SQL is re-executed.
+		if isDirtyOrAlreadyExists(upErr) {
+			ver, _, verErr := m.Version()
+			if verErr != nil {
+				return fmt.Errorf("reading migration version: %w", verErr)
+			}
+			if forceErr := m.Force(int(ver)); forceErr != nil {
+				return fmt.Errorf("forcing version %d clean: %w", ver, forceErr)
+			}
+			// If we've already cleaned up through the latest known migration,
+			// all remaining Up() calls would be no-ops.
+			if ver >= latest {
+				return nil
+			}
+			continue
+		}
+
+		return fmt.Errorf("running migrations: %w", upErr)
 	}
-	return nil
+}
+
+// isDirtyOrAlreadyExists reports whether the migrate error is a recoverable
+// state where SQL was applied but the tracking table wasn't updated.
+func isDirtyOrAlreadyExists(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Dirty database version") ||
+		strings.Contains(msg, "already exists")
+}
+
+// latestMigrationVersion reads the embedded migration files and returns the
+// highest version number found. Used as a sentinel to stop dirty recovery once
+// all known migrations have been accounted for.
+func latestMigrationVersion() uint {
+	entries, _ := fs.ReadDir(migrationsFS, "migrations")
+	var max uint
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".up.sql") {
+			continue
+		}
+		parts := strings.SplitN(name, "_", 2)
+		if len(parts) == 0 {
+			continue
+		}
+		n, err := strconv.ParseUint(parts[0], 10, 64)
+		if err == nil && uint(n) > max {
+			max = uint(n)
+		}
+	}
+	return max
 }

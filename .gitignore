@@ -1,30 +1,43 @@
-# Compiled binaries (root-level only)
+# ── Compiled binaries ──────────────────────────────────────────────────────────
 /dbctl
 /dbctld
+/main
 dist/
 
-#Claude files
-.claude/
-TEST_STATUS.md
-TESTING_GUIDE.md
-CLAUDE.md
-VAULT_SETUP.md
-
-# Config with real paths (may contain sensitive inventory paths)
-config.yaml
-config.local.yaml
-
-# Go build cache
+# ── Go build artifacts ─────────────────────────────────────────────────────────
 *.test
 *.out
 coverage.html
+coverage.out
 
-# IDE
+# ── Config with real credentials (never commit) ────────────────────────────────
+config.yaml
+config.local.yaml
+.env
+
+# ── IDE / editor ───────────────────────────────────────────────────────────────
 .idea/
 .vscode/
 *.swp
 *.swo
 
-# Vault password files (never commit these)
+# ── Vault secrets ──────────────────────────────────────────────────────────────
 .vault_password
 *.vault_pass
+
+# ── Local Claude Code settings (user-specific) ─────────────────────────────────
+.claude/settings.local.json
+
+# ── Local dev scripts (personal, not for CI) ──────────────────────────────────
+restart-backend.sh
+
+# ── macOS ──────────────────────────────────────────────────────────────────────
+.DS_Store
+
+# ── Node / frontend ────────────────────────────────────────────────────────────
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
+# ── Database backups ───────────────────────────────────────────────────────────
+backups/
