@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { jobsAPI } from '@/api/endpoints';
-import type { Job } from '@/types';
+import type { Job, ScheduledRun } from '@/types';
 
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
@@ -119,6 +119,67 @@ function JobRow({ job }: { job: Job }) {
   );
 }
 
+// relativeTime renders a compact "Ns ago" / "Nm ago" label.
+function relativeTime(iso?: string): string {
+  if (!iso) return '—';
+  const sec = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (sec < 60) return `${Math.round(sec)}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  return `${Math.floor(sec / 3600)}h ago`;
+}
+
+function scheduledStatusIcon(status: ScheduledRun['status']) {
+  switch (status) {
+    case 'ok':      return <CheckCircle sx={{ fontSize: 16, color: '#22c55e' }} />;
+    case 'failed':  return <Cancel sx={{ fontSize: 16, color: '#ef4444' }} />;
+    default:        return <Sync sx={{ fontSize: 16, color: '#4f8ef7' }} />;
+  }
+}
+
+function ScheduledRuns() {
+  const { data: runs = [] } = useQuery({
+    queryKey: ['scheduled-runs'],
+    queryFn: () => jobsAPI.scheduled(50),
+    refetchInterval: 5000,
+  });
+
+  // Show the most recent run per probe so the panel reflects current health.
+  const latestByProbe = new Map<string, ScheduledRun>();
+  for (const run of runs) {
+    if (!latestByProbe.has(run.probe_key)) latestByProbe.set(run.probe_key, run);
+  }
+  const latest = Array.from(latestByProbe.values());
+
+  return (
+    <Box sx={{ borderBottom: '1px solid #1e2130' }}>
+      <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid #1e2130' }}>
+        <Typography variant="subtitle2" color="text.secondary">Scheduled collection jobs</Typography>
+        <Typography variant="caption" color="text.secondary">
+          Background probes feeding the dashboards from PostgreSQL
+        </Typography>
+      </Box>
+      {latest.length === 0 ? (
+        <Box sx={{ px: 2, py: 2 }}>
+          <Typography variant="caption" color="text.secondary">No scheduled runs yet.</Typography>
+        </Box>
+      ) : latest.map(run => (
+        <Box key={run.probe_key} sx={{ display: 'flex', alignItems: 'center', gap: 1.5, px: 2, py: 1 }}>
+          {scheduledStatusIcon(run.status)}
+          <Typography variant="body2" sx={{ fontFamily: 'monospace', minWidth: 130 }}>{run.probe_key}</Typography>
+          <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>
+            {run.nodes_seen} nodes · {run.rows_written} rows · {relativeTime(run.started_at)}
+          </Typography>
+          {run.error_msg && (
+            <Tooltip title={run.error_msg}>
+              <Typography variant="caption" sx={{ color: '#ef4444' }}>error</Typography>
+            </Tooltip>
+          )}
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
 interface Props { cluster?: string; }
 
 export default function JobsPanel({ cluster }: Props) {
@@ -146,6 +207,8 @@ export default function JobsPanel({ cluster }: Props) {
             </IconButton>
           </Tooltip>
         </Box>
+
+        <ScheduledRuns />
 
         {isLoading ? (
           <LinearProgress />

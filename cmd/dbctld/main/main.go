@@ -14,13 +14,13 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/collector"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/crypto"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/scheduler"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	vaultpkg "gitlab.ecoex.ir/a.biklari/dbctl/internal/vault"
 )
@@ -101,6 +101,21 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 	log.Info().Msg("schema migrations complete")
 
+	// Promote time-series tables to TimescaleDB hypertables when the extension is
+	// available; on plain PostgreSQL this is a no-op and we fall back to flat tables.
+	tsRes, err := store.MigrateTimescale(ctx, pool, cfg.Collector.RetentionDays)
+	if err != nil {
+		return fmt.Errorf("timescaledb migration: %w", err)
+	}
+	if tsRes.Enabled {
+		log.Info().Int("warnings", len(tsRes.Warnings)).Msg("TimescaleDB hypertables ready")
+		for _, w := range tsRes.Warnings {
+			log.Debug().Str("detail", w).Msg("timescaledb migration warning")
+		}
+	} else {
+		log.Info().Msg("timescaledb extension not available — using flat tables")
+	}
+
 	// ── Step 3: Vault client (optional) ──────────────────────────────────────
 	var vc *vaultpkg.Client
 	if cfg.Vault.Enabled {
@@ -153,16 +168,23 @@ func run(cmd *cobra.Command, args []string) error {
 
 	srv := api.New(srvCfg, deps)
 
-	// ── Step 7: Background metrics collector (optional) ───────────────────────
+	// ── Step 7: Background collection scheduler (optional) ────────────────────
+	// All monitoring data (status, metrics, slow queries, table/index stats) is
+	// produced here so the UI reads from PostgreSQL instead of querying MySQL live.
 	if cfg.Collector.Enabled {
-		col := collector.New(repo, factory, credProvider, log, collector.Config{
-			StatusInterval: parseDuration(cfg.Collector.Interval, 5*time.Minute),
-			SchemaInterval: parseDuration(cfg.Collector.SchemaInterval, 24*time.Hour),
-			Retention:      time.Duration(cfg.Collector.RetentionDays) * 24 * time.Hour,
+		schemaInterval := parseDuration(cfg.Collector.SchemaInterval, 24*time.Hour)
+		sched := scheduler.New(repo, factory, credProvider, log, scheduler.Options{
+			RetentionDays:    cfg.Collector.RetentionDays,
+			TimescaleEnabled: tsRes.Enabled,
+			CleanupInterval:  schemaInterval,
 		})
-		go col.Run(ctx)
+		sched.Register(scheduler.NewClusterPollProbe(repo, parseDuration(cfg.Collector.PollInterval, 30*time.Second), log))
+		sched.Register(scheduler.NewSlowQueryProbe(repo, parseDuration(cfg.Collector.Interval, 5*time.Minute)))
+		sched.Register(scheduler.NewTableStatProbe(repo, schemaInterval))
+		sched.Register(scheduler.NewIndexUsageProbe(repo, schemaInterval))
+		go sched.Run(ctx)
 	} else {
-		log.Info().Msg("metrics collector disabled")
+		log.Info().Msg("collection scheduler disabled")
 	}
 
 	log.Info().

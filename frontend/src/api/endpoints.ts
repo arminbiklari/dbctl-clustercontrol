@@ -11,6 +11,7 @@ import {
   UserAccount,
   ReplicationCandidate,
   Job,
+  ScheduledRun,
   QueryRequest,
   QueryResult,
   AuditEntry,
@@ -75,6 +76,8 @@ function normalizeClusterStatus(raw: any): ClusterStatus {
     instance_name: raw?.InstanceName ?? raw?.instance_name,
     nodes: nodes.map(normalizeInstanceStatus),
     timestamp: raw?.timestamp ?? new Date().toISOString(),
+    captured_at: raw?.captured_at,
+    data_age_seconds: raw?.data_age_seconds,
   };
 }
 
@@ -193,6 +196,7 @@ export const usersAPI = {
 export const jobsAPI = {
   list: () => apiClient.get<Job[]>(`/jobs`),
   get: (jobId: string) => apiClient.get<Job>(`/jobs/${jobId}`),
+  scheduled: (limit = 50) => apiClient.get<ScheduledRun[]>(`/jobs/scheduled?limit=${limit}`),
 };
 
 // Audit API

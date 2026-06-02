@@ -9,6 +9,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	storedb "gitlab.ecoex.ir/a.biklari/dbctl/internal/store/db"
 )
 
 // ErrNotFound is returned when a requested entity does not exist.
@@ -27,95 +30,82 @@ type ClusterRepo interface {
 	UpdateNode(ctx context.Context, clusterID uuid.UUID, hostname string, in *NodeInput) (*Node, error)
 	DeleteNode(ctx context.Context, clusterID uuid.UUID, hostname string) error
 
-	// SetEncryptedReplicationPassword stores an AES-GCM encrypted blob (nonce||ciphertext).
 	SetEncryptedReplicationPassword(ctx context.Context, clusterID uuid.UUID, enc []byte) error
-	// SetEncryptedManagementPassword stores an AES-GCM encrypted blob (nonce||ciphertext).
 	SetEncryptedManagementPassword(ctx context.Context, clusterID uuid.UUID, enc []byte) error
-	// GetEncryptedPasswords returns the stored encrypted blobs; either may be nil.
 	GetEncryptedPasswords(ctx context.Context, clusterID uuid.UUID) (replEnc, mgmtEnc []byte, err error)
 
-	// Variable changes audit trail
 	InsertVariableChange(ctx context.Context, vc *VariableChange) error
 	ListVariableChanges(ctx context.Context, clusterName, nodeHostname string, limit int) ([]*VariableChange, error)
 
-	// Slow query snapshots
 	InsertSlowQuerySnapshot(ctx context.Context, s *SlowQuerySnapshot) error
 	ListSlowQuerySnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*SlowQuerySnapshot, error)
 	DeleteSlowQuerySnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 
-	// Table-stat snapshots (schema growth history / performance advisor)
 	InsertTableStatSnapshots(ctx context.Context, snaps []*TableStatSnapshot) error
 	ListTableStatSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*TableStatSnapshot, error)
 	DeleteTableStatSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 
-	// Index-usage snapshots (unused / write-only index detection over time)
 	InsertIndexUsageSnapshots(ctx context.Context, snaps []*IndexUsageSnapshot) error
 	ListIndexUsageSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*IndexUsageSnapshot, error)
 	DeleteIndexUsageSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 
-	// Application settings (single row; holds optional PMM config)
 	GetAppSettings(ctx context.Context) (*AppSettings, error)
 	UpsertAppSettings(ctx context.Context, s *AppSettings) error
+
+	InsertNodeStatusSamples(ctx context.Context, samples []*NodeStatusSample) error
+	LatestNodeStatusSamples(ctx context.Context, clusterName string) ([]*NodeStatusSample, error)
+	InsertMetricsSamples(ctx context.Context, samples []*MetricsSample) error
+	LatestMetricsSamples(ctx context.Context, clusterName string) ([]*MetricsSample, error)
+	DeleteNodeStatusSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error)
+	DeleteMetricsSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
+	StartScheduledRun(ctx context.Context, probeKey string, startedAt time.Time) (int64, error)
+	FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg string) error
+	ListScheduledRuns(ctx context.Context, limit int) ([]*ScheduledRun, error)
 }
 
-type pgClusterRepo struct{ pool *Pool }
+type pgClusterRepo struct {
+	pool *Pool
+	q    *storedb.Queries
+}
 
 // NewClusterRepo returns a PostgreSQL-backed ClusterRepo.
-func NewClusterRepo(pool *Pool) ClusterRepo { return &pgClusterRepo{pool: pool} }
+func NewClusterRepo(pool *Pool) ClusterRepo {
+	return &pgClusterRepo{pool: pool, q: newQueries(pool)}
+}
 
-// ── List ──────────────────────────────────────────────────────────────────────
+// ── Clusters ──────────────────────────────────────────────────────────────────
 
 func (r *pgClusterRepo) List(ctx context.Context) ([]*ClusterSummary, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT c.id, c.name, c.instance_name, c.replication_user, c.cred_backend, c.created_at,
-		       COUNT(n.id) AS node_count
-		FROM clusters c
-		LEFT JOIN cluster_nodes n ON n.cluster_id = c.id
-		GROUP BY c.id
-		ORDER BY c.name
-	`)
+	rows, err := r.q.ListClusters(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list clusters: %w", err)
 	}
-	defer rows.Close()
-
-	var result []*ClusterSummary
-	for rows.Next() {
-		s := &ClusterSummary{}
-		var backend string
-		if err := rows.Scan(&s.ID, &s.Name, &s.InstanceName, &s.ReplicationUser,
-			&backend, &s.CreatedAt, &s.NodeCount); err != nil {
-			return nil, fmt.Errorf("scan cluster summary: %w", err)
-		}
-		s.CredBackend = CredBackend(backend)
-		result = append(result, s)
+	out := make([]*ClusterSummary, 0, len(rows))
+	for _, row := range rows {
+		id, _ := uuidFromPG(row.ID)
+		out = append(out, &ClusterSummary{
+			ID:              id,
+			Name:            row.Name,
+			InstanceName:    row.InstanceName,
+			ReplicationUser: row.ReplicationUser,
+			CredBackend:     CredBackend(row.CredBackend),
+			CreatedAt:       row.CreatedAt.Time,
+			NodeCount:       int(ptrInt64(row.NodeCount)),
+		})
 	}
-	return result, rows.Err()
+	return out, nil
 }
 
-// ── Get ───────────────────────────────────────────────────────────────────────
-
 func (r *pgClusterRepo) Get(ctx context.Context, name string) (*Cluster, error) {
-	c := &Cluster{}
-	var backend string
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, name, instance_name, mysql_port, replication_user, management_user,
-		       cred_backend, vault_db_repl_role, vault_db_mgmt_role, created_at, updated_at
-		FROM clusters WHERE name = $1
-	`, name).Scan(
-		&c.ID, &c.Name, &c.InstanceName, &c.MySQLPort,
-		&c.ReplicationUser, &c.ManagementUser,
-		&backend, &c.VaultDBReplRole, &c.VaultDBMgmtRole,
-		&c.CreatedAt, &c.UpdatedAt,
-	)
+	row, err := r.q.GetClusterByName(ctx, name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("cluster %q: %w", name, ErrNotFound)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get cluster %q: %w", name, err)
 	}
-	c.CredBackend = CredBackend(backend)
-
+	c := clusterFromRow(row)
 	nodes, err := r.ListNodes(ctx, c.ID)
 	if err != nil {
 		return nil, err
@@ -124,31 +114,17 @@ func (r *pgClusterRepo) Get(ctx context.Context, name string) (*Cluster, error) 
 	return c, nil
 }
 
-// GetByID fetches a cluster by UUID (used internally).
 func (r *pgClusterRepo) getByID(ctx context.Context, id uuid.UUID) (*Cluster, error) {
-	c := &Cluster{}
-	var backend string
-	err := r.pool.QueryRow(ctx, `
-		SELECT id, name, instance_name, mysql_port, replication_user, management_user,
-		       cred_backend, vault_db_repl_role, vault_db_mgmt_role, created_at, updated_at
-		FROM clusters WHERE id = $1
-	`, id).Scan(
-		&c.ID, &c.Name, &c.InstanceName, &c.MySQLPort,
-		&c.ReplicationUser, &c.ManagementUser,
-		&backend, &c.VaultDBReplRole, &c.VaultDBMgmtRole,
-		&c.CreatedAt, &c.UpdatedAt,
-	)
+	pgID := pgtype.UUID{Bytes: id, Valid: true}
+	row, err := r.q.GetClusterByID(ctx, pgID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	c.CredBackend = CredBackend(backend)
-	return c, nil
+	return clusterFromIDRow(row), nil
 }
-
-// ── Create ────────────────────────────────────────────────────────────────────
 
 func (r *pgClusterRepo) Create(ctx context.Context, in *CreateClusterInput) (*Cluster, error) {
 	backend := in.CredBackend
@@ -164,20 +140,24 @@ func (r *pgClusterRepo) Create(ctx context.Context, in *CreateClusterInput) (*Cl
 		replUser = "infra-replication-user"
 	}
 
-	var id uuid.UUID
-	err := r.pool.QueryRow(ctx, `
-		INSERT INTO clusters (name, instance_name, mysql_port, replication_user, management_user,
-		                      cred_backend, vault_db_repl_role, vault_db_mgmt_role)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		RETURNING id
-	`,
-		in.Name, in.InstanceName, mysqlPort, replUser, in.ManagementUser,
-		string(backend), in.VaultDBReplRole, in.VaultDBMgmtRole,
-	).Scan(&id)
+	pgID, err := r.q.CreateCluster(ctx, storedb.CreateClusterParams{
+		Name:            in.Name,
+		InstanceName:    in.InstanceName,
+		MysqlPort:       int32(mysqlPort),
+		ReplicationUser: replUser,
+		ManagementUser:  in.ManagementUser,
+		CredBackend:     string(backend),
+		VaultDbReplRole: in.VaultDBReplRole,
+		VaultDbMgmtRole: in.VaultDBMgmtRole,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("create cluster: %w", err)
 	}
 
+	id, err := uuidFromPG(pgID)
+	if err != nil {
+		return nil, err
+	}
 	c, err := r.getByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -186,14 +166,11 @@ func (r *pgClusterRepo) Create(ctx context.Context, in *CreateClusterInput) (*Cl
 	return c, nil
 }
 
-// ── Update ────────────────────────────────────────────────────────────────────
-
 func (r *pgClusterRepo) Update(ctx context.Context, name string, in *UpdateClusterInput) (*Cluster, error) {
 	c, err := r.Get(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-
 	if in.InstanceName != nil {
 		c.InstanceName = *in.InstanceName
 	}
@@ -216,30 +193,27 @@ func (r *pgClusterRepo) Update(ctx context.Context, name string, in *UpdateClust
 		c.VaultDBMgmtRole = *in.VaultDBMgmtRole
 	}
 
-	_, err = r.pool.Exec(ctx, `
-		UPDATE clusters
-		SET instance_name=$1, mysql_port=$2, replication_user=$3, management_user=$4,
-		    cred_backend=$5, vault_db_repl_role=$6, vault_db_mgmt_role=$7,
-		    updated_at=NOW()
-		WHERE id=$8
-	`,
-		c.InstanceName, c.MySQLPort, c.ReplicationUser, c.ManagementUser,
-		string(c.CredBackend), c.VaultDBReplRole, c.VaultDBMgmtRole, c.ID,
-	)
-	if err != nil {
+	if err := r.q.UpdateCluster(ctx, storedb.UpdateClusterParams{
+		InstanceName:    c.InstanceName,
+		MysqlPort:       int32(c.MySQLPort),
+		ReplicationUser: c.ReplicationUser,
+		ManagementUser:  c.ManagementUser,
+		CredBackend:     string(c.CredBackend),
+		VaultDbReplRole: c.VaultDBReplRole,
+		VaultDbMgmtRole: c.VaultDBMgmtRole,
+		ID:              pgtype.UUID{Bytes: c.ID, Valid: true},
+	}); err != nil {
 		return nil, fmt.Errorf("update cluster: %w", err)
 	}
 	return r.Get(ctx, name)
 }
 
-// ── Delete ────────────────────────────────────────────────────────────────────
-
 func (r *pgClusterRepo) Delete(ctx context.Context, name string) error {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM clusters WHERE name = $1`, name)
+	n, err := r.q.DeleteCluster(ctx, name)
 	if err != nil {
 		return fmt.Errorf("delete cluster: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if n == 0 {
 		return fmt.Errorf("cluster %q: %w", name, ErrNotFound)
 	}
 	return nil
@@ -248,29 +222,15 @@ func (r *pgClusterRepo) Delete(ctx context.Context, name string) error {
 // ── Nodes ─────────────────────────────────────────────────────────────────────
 
 func (r *pgClusterRepo) ListNodes(ctx context.Context, clusterID uuid.UUID) ([]*Node, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT id, cluster_id, hostname, host, port, ssh_port,
-		       proxysql_reader_weight, is_backup_node, is_data_node, created_at, updated_at
-		FROM cluster_nodes
-		WHERE cluster_id = $1
-		ORDER BY proxysql_reader_weight, hostname
-	`, clusterID)
+	rows, err := r.q.ListNodes(ctx, pgtype.UUID{Bytes: clusterID, Valid: true})
 	if err != nil {
 		return nil, fmt.Errorf("list nodes: %w", err)
 	}
-	defer rows.Close()
-
-	var result []*Node
-	for rows.Next() {
-		n := &Node{}
-		if err := rows.Scan(&n.ID, &n.ClusterID, &n.Hostname, &n.Host, &n.Port,
-			&n.SSHPort, &n.ProxySQLReaderWeight, &n.IsBackupNode, &n.IsDataNode,
-			&n.CreatedAt, &n.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("scan node: %w", err)
-		}
-		result = append(result, n)
+	out := make([]*Node, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, nodeFromListRow(row))
 	}
-	return result, rows.Err()
+	return out, nil
 }
 
 func (r *pgClusterRepo) AddNode(ctx context.Context, clusterID uuid.UUID, in *NodeInput) (*Node, error) {
@@ -287,61 +247,66 @@ func (r *pgClusterRepo) AddNode(ctx context.Context, clusterID uuid.UUID, in *No
 		weight = 50
 	}
 
-	var id uuid.UUID
-	err := r.pool.QueryRow(ctx, `
-		INSERT INTO cluster_nodes
-		    (cluster_id, hostname, host, port, ssh_port, proxysql_reader_weight, is_backup_node, is_data_node)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-		RETURNING id
-	`, clusterID, in.Hostname, in.Host, port, sshPort, weight, in.IsBackupNode, in.IsDataNode).Scan(&id)
+	pgNodeID, err := r.q.AddNode(ctx, storedb.AddNodeParams{
+		ClusterID:            pgtype.UUID{Bytes: clusterID, Valid: true},
+		Hostname:             in.Hostname,
+		Host:                 in.Host,
+		Port:                 int32(port),
+		SshPort:              int32(sshPort),
+		ProxysqlReaderWeight: int32(weight),
+		IsBackupNode:         in.IsBackupNode,
+		IsDataNode:           in.IsDataNode,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("add node: %w", err)
 	}
-
-	n := &Node{}
-	err = r.pool.QueryRow(ctx, `
-		SELECT id, cluster_id, hostname, host, port, ssh_port,
-		       proxysql_reader_weight, is_backup_node, is_data_node, created_at, updated_at
-		FROM cluster_nodes WHERE id = $1
-	`, id).Scan(&n.ID, &n.ClusterID, &n.Hostname, &n.Host, &n.Port,
-		&n.SSHPort, &n.ProxySQLReaderWeight, &n.IsBackupNode, &n.IsDataNode,
-		&n.CreatedAt, &n.UpdatedAt)
-	return n, err
+	nodeID, err := uuidFromPG(pgNodeID)
+	if err != nil {
+		return nil, err
+	}
+	nrow, err := r.q.GetNodeByID(ctx, pgtype.UUID{Bytes: nodeID, Valid: true})
+	if err != nil {
+		return nil, err
+	}
+	return nodeFromRow(nrow), nil
 }
 
 func (r *pgClusterRepo) UpdateNode(ctx context.Context, clusterID uuid.UUID, hostname string, in *NodeInput) (*Node, error) {
-	tag, err := r.pool.Exec(ctx, `
-		UPDATE cluster_nodes
-		SET host=$1, port=$2, ssh_port=$3, proxysql_reader_weight=$4,
-		    is_backup_node=$5, is_data_node=$6, updated_at=NOW()
-		WHERE cluster_id=$7 AND hostname=$8
-	`, in.Host, in.Port, in.SSHPort, in.ProxySQLReaderWeight,
-		in.IsBackupNode, in.IsDataNode, clusterID, hostname)
+	n, err := r.q.UpdateNode(ctx, storedb.UpdateNodeParams{
+		Host:                 in.Host,
+		Port:                 int32(in.Port),
+		SshPort:              int32(in.SSHPort),
+		ProxysqlReaderWeight: int32(in.ProxySQLReaderWeight),
+		IsBackupNode:         in.IsBackupNode,
+		IsDataNode:           in.IsDataNode,
+		ClusterID:            pgtype.UUID{Bytes: clusterID, Valid: true},
+		Hostname:             hostname,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("update node: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if n == 0 {
 		return nil, fmt.Errorf("node %q: %w", hostname, ErrNotFound)
 	}
-
-	n := &Node{}
-	err = r.pool.QueryRow(ctx, `
-		SELECT id, cluster_id, hostname, host, port, ssh_port,
-		       proxysql_reader_weight, is_backup_node, is_data_node, created_at, updated_at
-		FROM cluster_nodes WHERE cluster_id=$1 AND hostname=$2
-	`, clusterID, hostname).Scan(&n.ID, &n.ClusterID, &n.Hostname, &n.Host, &n.Port,
-		&n.SSHPort, &n.ProxySQLReaderWeight, &n.IsBackupNode, &n.IsDataNode,
-		&n.CreatedAt, &n.UpdatedAt)
-	return n, err
+	row, err := r.q.GetNodeByHostname(ctx, storedb.GetNodeByHostnameParams{
+		ClusterID: pgtype.UUID{Bytes: clusterID, Valid: true},
+		Hostname:  hostname,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return nodeFromHostnameRow(row), nil
 }
 
 func (r *pgClusterRepo) DeleteNode(ctx context.Context, clusterID uuid.UUID, hostname string) error {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM cluster_nodes WHERE cluster_id=$1 AND hostname=$2`,
-		clusterID, hostname)
+	n, err := r.q.DeleteNode(ctx, storedb.DeleteNodeParams{
+		ClusterID: pgtype.UUID{Bytes: clusterID, Valid: true},
+		Hostname:  hostname,
+	})
 	if err != nil {
 		return fmt.Errorf("delete node: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if n == 0 {
 		return fmt.Errorf("node %q: %w", hostname, ErrNotFound)
 	}
 	return nil
@@ -350,297 +315,243 @@ func (r *pgClusterRepo) DeleteNode(ctx context.Context, clusterID uuid.UUID, hos
 // ── Encrypted Passwords ───────────────────────────────────────────────────────
 
 func (r *pgClusterRepo) SetEncryptedReplicationPassword(ctx context.Context, clusterID uuid.UUID, enc []byte) error {
-	_, err := r.pool.Exec(ctx,
-		`UPDATE clusters SET repl_pwd_enc=$1, updated_at=NOW() WHERE id=$2`, enc, clusterID)
-	return err
+	return r.q.SetReplicationPassword(ctx, storedb.SetReplicationPasswordParams{
+		ReplPwdEnc: enc,
+		ID:         pgtype.UUID{Bytes: clusterID, Valid: true},
+	})
 }
 
 func (r *pgClusterRepo) SetEncryptedManagementPassword(ctx context.Context, clusterID uuid.UUID, enc []byte) error {
-	_, err := r.pool.Exec(ctx,
-		`UPDATE clusters SET mgmt_pwd_enc=$1, updated_at=NOW() WHERE id=$2`, enc, clusterID)
-	return err
+	return r.q.SetManagementPassword(ctx, storedb.SetManagementPasswordParams{
+		MgmtPwdEnc: enc,
+		ID:         pgtype.UUID{Bytes: clusterID, Valid: true},
+	})
 }
 
 func (r *pgClusterRepo) GetEncryptedPasswords(ctx context.Context, clusterID uuid.UUID) (replEnc, mgmtEnc []byte, err error) {
-	err = r.pool.QueryRow(ctx,
-		`SELECT repl_pwd_enc, mgmt_pwd_enc FROM clusters WHERE id=$1`, clusterID,
-	).Scan(&replEnc, &mgmtEnc)
+	row, err := r.q.GetEncryptedPasswords(ctx, pgtype.UUID{Bytes: clusterID, Valid: true})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, fmt.Errorf("cluster id %s: %w", clusterID, ErrNotFound)
 	}
-	return replEnc, mgmtEnc, err
+	if err != nil {
+		return nil, nil, err
+	}
+	return row.ReplPwdEnc, row.MgmtPwdEnc, nil
 }
 
-// ── Variable Changes (Audit Trail) ────────────────────────────────────────────
+// ── Variable Changes ──────────────────────────────────────────────────────────
 
 func (r *pgClusterRepo) InsertVariableChange(ctx context.Context, vc *VariableChange) error {
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO variable_changes (cluster_name, node_hostname, variable_name, old_value, new_value, changed_by, changed_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, vc.ClusterName, vc.NodeHostname, vc.VariableName, vc.OldValue, vc.NewValue, vc.ChangedBy, vc.ChangedAt)
-	return err
+	return r.q.InsertVariableChange(ctx, storedb.InsertVariableChangeParams{
+		ClusterName:  vc.ClusterName,
+		NodeHostname: vc.NodeHostname,
+		VariableName: vc.VariableName,
+		OldValue:     textFromPtr(vc.OldValue),
+		NewValue:     vc.NewValue,
+		ChangedBy:    vc.ChangedBy,
+		ChangedAt:    pgtype.Timestamptz{Time: vc.ChangedAt, Valid: true},
+	})
 }
 
 func (r *pgClusterRepo) ListVariableChanges(ctx context.Context, clusterName, nodeHostname string, limit int) ([]*VariableChange, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT id, cluster_name, node_hostname, variable_name, old_value, new_value, changed_by, changed_at
-		FROM variable_changes
-		WHERE cluster_name = $1 AND node_hostname = $2
-		ORDER BY changed_at DESC
-		LIMIT $3
-	`, clusterName, nodeHostname, limit)
+	rows, err := r.q.ListVariableChanges(ctx, storedb.ListVariableChangesParams{
+		ClusterName:  clusterName,
+		NodeHostname: nodeHostname,
+		Limit:        int32(limit),
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var changes []*VariableChange
-	for rows.Next() {
-		vc := &VariableChange{}
-		if err := rows.Scan(&vc.ID, &vc.ClusterName, &vc.NodeHostname, &vc.VariableName, &vc.OldValue, &vc.NewValue, &vc.ChangedBy, &vc.ChangedAt); err != nil {
-			return nil, err
+	out := make([]*VariableChange, 0, len(rows))
+	for _, row := range rows {
+		vc := &VariableChange{
+			ID:           row.ID,
+			ClusterName:  row.ClusterName,
+			NodeHostname: row.NodeHostname,
+			VariableName: row.VariableName,
+			NewValue:     row.NewValue,
+			ChangedBy:    row.ChangedBy,
+			ChangedAt:    row.ChangedAt.Time,
 		}
-		changes = append(changes, vc)
+		if row.OldValue.Valid {
+			vc.OldValue = &row.OldValue.String
+		}
+		out = append(out, vc)
 	}
-	return changes, rows.Err()
+	return out, nil
 }
 
 // ── Slow Query Snapshots ──────────────────────────────────────────────────────
 
 func (r *pgClusterRepo) InsertSlowQuerySnapshot(ctx context.Context, s *SlowQuerySnapshot) error {
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO slow_query_snapshots (cluster_name, node_hostname, snapshot_at, digest, schema_name, query_sample,
-										  exec_count, total_latency_ms, avg_latency_ms, max_latency_ms, avg_rows_examined, avg_rows_sent,
-										  sum_no_index_used, sum_no_good_index_used)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-	`, s.ClusterName, s.NodeHostname, s.SnapshotAt, s.Digest, s.SchemaName, s.QuerySample,
-		s.ExecCount, s.TotalLatencyMs, s.AvgLatencyMs, s.MaxLatencyMs, s.AvgRowsExamined, s.AvgRowsSent,
-		s.SumNoIndexUsed, s.SumNoGoodIndexUsed)
-	return err
+	return r.q.InsertSlowQuerySnapshot(ctx, storedb.InsertSlowQuerySnapshotParams{
+		ClusterName:         s.ClusterName,
+		NodeHostname:        s.NodeHostname,
+		SnapshotAt:          pgtype.Timestamptz{Time: s.SnapshotAt, Valid: true},
+		Digest:              s.Digest,
+		SchemaName:          textFromPtr(s.SchemaName),
+		QuerySample:         textFromPtr(s.QuerySample),
+		ExecCount:           int64FromPtr(s.ExecCount),
+		TotalLatencyMs:      float64FromPtr(s.TotalLatencyMs),
+		AvgLatencyMs:        float64FromPtr(s.AvgLatencyMs),
+		MaxLatencyMs:        float64FromPtr(s.MaxLatencyMs),
+		AvgRowsExamined:     float64FromPtr(s.AvgRowsExamined),
+		AvgRowsSent:         float64FromPtr(s.AvgRowsSent),
+		SumNoIndexUsed:      int64FromPtr(s.SumNoIndexUsed),
+		SumNoGoodIndexUsed:  int64FromPtr(s.SumNoGoodIndexUsed),
+	})
 }
 
 func (r *pgClusterRepo) ListSlowQuerySnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*SlowQuerySnapshot, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT id, cluster_name, node_hostname, snapshot_at, digest, schema_name, query_sample,
-			   exec_count, total_latency_ms, avg_latency_ms, max_latency_ms, avg_rows_examined, avg_rows_sent,
-			   sum_no_index_used, sum_no_good_index_used
-		FROM slow_query_snapshots
-		WHERE cluster_name = $1 AND ($2 = '' OR node_hostname = $2) AND snapshot_at >= $3
-		ORDER BY snapshot_at DESC
-	`, clusterName, nodeHostname, since)
+	rows, err := r.q.ListSlowQuerySnapshots(ctx, storedb.ListSlowQuerySnapshotsParams{
+		ClusterName:  clusterName,
+		NodeHostname: nodeHostname,
+		SnapshotAt:   pgtype.Timestamptz{Time: since, Valid: true},
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var snapshots []*SlowQuerySnapshot
-	for rows.Next() {
-		s := &SlowQuerySnapshot{}
-		if err := rows.Scan(&s.ID, &s.ClusterName, &s.NodeHostname, &s.SnapshotAt, &s.Digest, &s.SchemaName, &s.QuerySample,
-			&s.ExecCount, &s.TotalLatencyMs, &s.AvgLatencyMs, &s.MaxLatencyMs, &s.AvgRowsExamined, &s.AvgRowsSent,
-			&s.SumNoIndexUsed, &s.SumNoGoodIndexUsed); err != nil {
-			return nil, err
-		}
-		snapshots = append(snapshots, s)
+	out := make([]*SlowQuerySnapshot, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, slowQueryFromRow(row))
 	}
-	return snapshots, rows.Err()
+	return out, nil
 }
 
-// DeleteSlowQuerySnapshotsBefore removes snapshots older than cutoff and returns the count deleted.
 func (r *pgClusterRepo) DeleteSlowQuerySnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM slow_query_snapshots WHERE snapshot_at < $1`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
+	n, err := r.q.DeleteSlowQuerySnapshotsBefore(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true})
+	return n, err
 }
 
-// ── Table-Stat Snapshots ──────────────────────────────────────────────────────
+// ── Table Stat Snapshots ──────────────────────────────────────────────────────
 
 func (r *pgClusterRepo) InsertTableStatSnapshots(ctx context.Context, snaps []*TableStatSnapshot) error {
-	if len(snaps) == 0 {
-		return nil
-	}
-	batch := &pgx.Batch{}
 	for _, s := range snaps {
-		batch.Queue(`
-			INSERT INTO table_stat_snapshots (cluster_name, node_hostname, schema_name, table_name, captured_at,
-											  engine, row_count, avg_row_length, data_length, index_length, data_free, auto_increment)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-		`, s.ClusterName, s.NodeHostname, s.SchemaName, s.TableName, s.CapturedAt,
-			s.Engine, s.RowCount, s.AvgRowLength, s.DataLength, s.IndexLength, s.DataFree, s.AutoIncrement)
-	}
-	br := r.pool.SendBatch(ctx, batch)
-	defer br.Close()
-	for range snaps {
-		if _, err := br.Exec(); err != nil {
+		if err := r.q.InsertTableStatSnapshot(ctx, storedb.InsertTableStatSnapshotParams{
+			ClusterName:   s.ClusterName,
+			NodeHostname:  s.NodeHostname,
+			SchemaName:    s.SchemaName,
+			TableName:     s.TableName,
+			CapturedAt:    pgtype.Timestamptz{Time: s.CapturedAt, Valid: true},
+			Engine:        textFromPtr(s.Engine),
+			RowCount:      int64FromPtr(s.RowCount),
+			AvgRowLength:  int64FromPtr(s.AvgRowLength),
+			DataLength:    int64FromPtr(s.DataLength),
+			IndexLength:   int64FromPtr(s.IndexLength),
+			DataFree:      int64FromPtr(s.DataFree),
+			AutoIncrement: int64FromPtr(s.AutoIncrement),
+		}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ListTableStatSnapshots returns snapshots newest-first. An empty tableName
-// matches all tables in the schema.
 func (r *pgClusterRepo) ListTableStatSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*TableStatSnapshot, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT id, cluster_name, node_hostname, schema_name, table_name, captured_at,
-			   engine, row_count, avg_row_length, data_length, index_length, data_free, auto_increment
-		FROM table_stat_snapshots
-		WHERE cluster_name = $1 AND node_hostname = $2
-		  AND ($3 = '' OR schema_name = $3)
-		  AND ($4 = '' OR table_name = $4) AND captured_at >= $5
-		ORDER BY captured_at DESC
-	`, clusterName, nodeHostname, schemaName, tableName, since)
+	rows, err := r.q.ListTableStatSnapshots(ctx, storedb.ListTableStatSnapshotsParams{
+		ClusterName:  clusterName,
+		NodeHostname: nodeHostname,
+		Column3:      schemaName,
+		Column4:      tableName,
+		CapturedAt:   pgtype.Timestamptz{Time: since, Valid: true},
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var snaps []*TableStatSnapshot
-	for rows.Next() {
-		s := &TableStatSnapshot{}
-		if err := rows.Scan(&s.ID, &s.ClusterName, &s.NodeHostname, &s.SchemaName, &s.TableName, &s.CapturedAt,
-			&s.Engine, &s.RowCount, &s.AvgRowLength, &s.DataLength, &s.IndexLength, &s.DataFree, &s.AutoIncrement); err != nil {
-			return nil, err
-		}
-		snaps = append(snaps, s)
+	out := make([]*TableStatSnapshot, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, tableStatFromRow(row))
 	}
-	return snaps, rows.Err()
+	return out, nil
 }
 
-// DeleteTableStatSnapshotsBefore removes snapshots older than cutoff and returns the count deleted.
 func (r *pgClusterRepo) DeleteTableStatSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM table_stat_snapshots WHERE captured_at < $1`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
+	return r.q.DeleteTableStatSnapshotsBefore(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true})
 }
 
-// ── Index-Usage Snapshots ─────────────────────────────────────────────────────
+// ── Index Usage Snapshots ─────────────────────────────────────────────────────
 
 func (r *pgClusterRepo) InsertIndexUsageSnapshots(ctx context.Context, snaps []*IndexUsageSnapshot) error {
-	if len(snaps) == 0 {
-		return nil
-	}
-	batch := &pgx.Batch{}
 	for _, s := range snaps {
-		batch.Queue(`
-			INSERT INTO index_usage_snapshots (cluster_name, node_hostname, schema_name, table_name, index_name,
-											   captured_at, rows_read, rows_inserted, rows_updated, rows_deleted)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		`, s.ClusterName, s.NodeHostname, s.SchemaName, s.TableName, s.IndexName,
-			s.CapturedAt, s.RowsRead, s.RowsInserted, s.RowsUpdated, s.RowsDeleted)
-	}
-	br := r.pool.SendBatch(ctx, batch)
-	defer br.Close()
-	for range snaps {
-		if _, err := br.Exec(); err != nil {
+		if err := r.q.InsertIndexUsageSnapshot(ctx, storedb.InsertIndexUsageSnapshotParams{
+			ClusterName:  s.ClusterName,
+			NodeHostname: s.NodeHostname,
+			SchemaName:   s.SchemaName,
+			TableName:    s.TableName,
+			IndexName:    s.IndexName,
+			CapturedAt:   pgtype.Timestamptz{Time: s.CapturedAt, Valid: true},
+			RowsRead:     int64FromPtr(s.RowsRead),
+			RowsInserted: int64FromPtr(s.RowsInserted),
+			RowsUpdated:  int64FromPtr(s.RowsUpdated),
+			RowsDeleted:  int64FromPtr(s.RowsDeleted),
+		}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ListIndexUsageSnapshots returns snapshots newest-first. Empty schemaName/tableName
-// match all schemas/tables for the node.
 func (r *pgClusterRepo) ListIndexUsageSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*IndexUsageSnapshot, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT id, cluster_name, node_hostname, schema_name, table_name, index_name, captured_at,
-			   rows_read, rows_inserted, rows_updated, rows_deleted
-		FROM index_usage_snapshots
-		WHERE cluster_name = $1 AND node_hostname = $2
-		  AND ($3 = '' OR schema_name = $3)
-		  AND ($4 = '' OR table_name = $4) AND captured_at >= $5
-		ORDER BY captured_at DESC
-	`, clusterName, nodeHostname, schemaName, tableName, since)
+	rows, err := r.q.ListIndexUsageSnapshots(ctx, storedb.ListIndexUsageSnapshotsParams{
+		ClusterName:  clusterName,
+		NodeHostname: nodeHostname,
+		Column3:      schemaName,
+		Column4:      tableName,
+		CapturedAt:   pgtype.Timestamptz{Time: since, Valid: true},
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var snaps []*IndexUsageSnapshot
-	for rows.Next() {
-		s := &IndexUsageSnapshot{}
-		if err := rows.Scan(&s.ID, &s.ClusterName, &s.NodeHostname, &s.SchemaName, &s.TableName, &s.IndexName, &s.CapturedAt,
-			&s.RowsRead, &s.RowsInserted, &s.RowsUpdated, &s.RowsDeleted); err != nil {
-			return nil, err
-		}
-		snaps = append(snaps, s)
+	out := make([]*IndexUsageSnapshot, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, indexUsageFromRow(row))
 	}
-	return snaps, rows.Err()
+	return out, nil
 }
 
-// DeleteIndexUsageSnapshotsBefore removes snapshots older than cutoff and returns the count deleted.
 func (r *pgClusterRepo) DeleteIndexUsageSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	tag, err := r.pool.Exec(ctx, `DELETE FROM index_usage_snapshots WHERE captured_at < $1`, cutoff)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
+	return r.q.DeleteIndexUsageSnapshotsBefore(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true})
 }
 
-// ── Application Settings (single row) ─────────────────────────────────────────
+// ── App Settings ──────────────────────────────────────────────────────────────
 
 func (r *pgClusterRepo) GetAppSettings(ctx context.Context) (*AppSettings, error) {
-	s := &AppSettings{}
-	var disabled string
-	err := r.pool.QueryRow(ctx, `
-		SELECT pmm_enabled, pmm_address, pmm_username, pmm_password_enc, pmm_tls_skip_verify,
-		       pmm_analyzer_enabled, pmm_lookback_days, analyzer_disabled
-		FROM app_settings WHERE id = 1
-	`).Scan(&s.PMMEnabled, &s.PMMAddress, &s.PMMUsername, &s.PMMPasswordEnc, &s.PMMTLSSkipVerify,
-		&s.PMMAnalyzerEnabled, &s.PMMLookbackDays, &disabled)
+	row, err := r.q.GetAppSettings(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// No row yet — return zero-value (PMM disabled) defaults with a sane window.
 		return &AppSettings{PMMLookbackDays: 7}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get app settings: %w", err)
 	}
-	s.AnalyzerDisabled = splitCSV(disabled)
+	s := &AppSettings{
+		PMMEnabled:         row.PmmEnabled,
+		PMMAddress:         row.PmmAddress,
+		PMMUsername:        row.PmmUsername,
+		PMMPasswordEnc:     row.PmmPasswordEnc,
+		PMMTLSSkipVerify:   row.PmmTlsSkipVerify,
+		PMMAnalyzerEnabled: row.PmmAnalyzerEnabled,
+		PMMLookbackDays:    int(row.PmmLookbackDays),
+		AnalyzerDisabled:   splitCSV(row.AnalyzerDisabled),
+	}
 	return s, nil
 }
 
-// splitCSV parses a comma-separated list into trimmed, non-empty tokens.
-func splitCSV(s string) []string {
-	var out []string
-	for _, p := range strings.Split(s, ",") {
-		if t := strings.TrimSpace(p); t != "" {
-			out = append(out, t)
-		}
-	}
-	return out
-}
-
-// UpsertAppSettings writes the singleton settings row. A nil PMMPasswordEnc leaves
-// the stored password unchanged; a non-nil (possibly empty) value overwrites it.
 func (r *pgClusterRepo) UpsertAppSettings(ctx context.Context, s *AppSettings) error {
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO app_settings (id, pmm_enabled, pmm_address, pmm_username, pmm_password_enc, pmm_tls_skip_verify, pmm_analyzer_enabled, pmm_lookback_days, analyzer_disabled, updated_at)
-		VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, NOW())
-		ON CONFLICT (id) DO UPDATE SET
-			pmm_enabled = EXCLUDED.pmm_enabled,
-			pmm_address = EXCLUDED.pmm_address,
-			pmm_username = EXCLUDED.pmm_username,
-			pmm_password_enc = COALESCE(EXCLUDED.pmm_password_enc, app_settings.pmm_password_enc),
-			pmm_tls_skip_verify = EXCLUDED.pmm_tls_skip_verify,
-			pmm_analyzer_enabled = EXCLUDED.pmm_analyzer_enabled,
-			pmm_lookback_days = EXCLUDED.pmm_lookback_days,
-			analyzer_disabled = EXCLUDED.analyzer_disabled,
-			updated_at = NOW()
-	`, s.PMMEnabled, s.PMMAddress, s.PMMUsername, s.PMMPasswordEnc, s.PMMTLSSkipVerify, s.PMMAnalyzerEnabled, s.LookbackDays(), strings.Join(s.AnalyzerDisabled, ","))
-	if err != nil {
-		return fmt.Errorf("upsert app settings: %w", err)
-	}
-	return nil
+	return r.q.UpsertAppSettings(ctx, storedb.UpsertAppSettingsParams{
+		PmmEnabled:         s.PMMEnabled,
+		PmmAddress:         s.PMMAddress,
+		PmmUsername:        s.PMMUsername,
+		PmmPasswordEnc:     s.PMMPasswordEnc,
+		PmmTlsSkipVerify:   s.PMMTLSSkipVerify,
+		PmmAnalyzerEnabled: s.PMMAnalyzerEnabled,
+		PmmLookbackDays:    int32(s.LookbackDays()),
+		AnalyzerDisabled:   strings.Join(s.AnalyzerDisabled, ","),
+	})
 }
 
-// ── Jobs (Persistence) ───────────────────────────────────────────────────────
-// These methods implement the jobs.Store interface for persisting job data to PostgreSQL.
+// ── Job persistence (implements store.JobStore) ────────────────────────────────
 
-// JobRow represents a job row in the database (for type compatibility).
+// JobRow and StepRow are kept here for the jobs.Persister adapter.
 type JobRow struct {
 	ID         string
 	Type       string
@@ -655,7 +566,6 @@ type JobRow struct {
 	Steps      []StepRow
 }
 
-// StepRow represents a job step row in the database (for type compatibility).
 type StepRow struct {
 	Number    int
 	Name      string
@@ -666,41 +576,386 @@ type StepRow struct {
 }
 
 func (r *pgClusterRepo) InsertJob(ctx context.Context, jobID, jobType, cluster string, startedAt time.Time) error {
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO jobs (id, job_type, cluster_name, status, started_at, updated_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, jobID, jobType, cluster, "pending", startedAt, startedAt, startedAt)
-	return err
+	return r.q.InsertJob(ctx, storedb.InsertJobParams{
+		ID:          jobID,
+		JobType:     jobType,
+		ClusterName: cluster,
+		Status:      "pending",
+		StartedAt:   pgtype.Timestamptz{Time: startedAt, Valid: true},
+	})
 }
 
 func (r *pgClusterRepo) UpdateJob(ctx context.Context, jobID, status, errorMsg string, finishedAt *time.Time, resultJSON []byte, updatedAt time.Time) error {
-	var resultVal interface{} = nil
+	var fin pgtype.Timestamptz
+	if finishedAt != nil {
+		fin = pgtype.Timestamptz{Time: *finishedAt, Valid: true}
+	}
+	var result pgtype.Text
 	if len(resultJSON) > 0 {
-		resultVal = resultJSON
+		result = pgtype.Text{String: string(resultJSON), Valid: true}
 	}
-
-	errorPtr := (*string)(nil)
+	var errTxt pgtype.Text
 	if errorMsg != "" {
-		errorPtr = &errorMsg
+		errTxt = pgtype.Text{String: errorMsg, Valid: true}
 	}
-
-	_, err := r.pool.Exec(ctx, `
-		UPDATE jobs
-		SET status = $1, updated_at = $2, finished_at = $3, error_msg = $4, result = $5
-		WHERE id = $6
-	`, status, updatedAt, finishedAt, errorPtr, resultVal, jobID)
-	return err
+	return r.q.UpdateJob(ctx, storedb.UpdateJobParams{
+		ID:         jobID,
+		Status:     status,
+		ErrorMsg:   errTxt,
+		FinishedAt: fin,
+		Result:     []byte(result.String),
+		UpdatedAt:  pgtype.Timestamptz{Time: updatedAt, Valid: true},
+	})
 }
 
 func (r *pgClusterRepo) AppendJobStep(ctx context.Context, jobID string, stepNumber int, stepName, target, status, detail string, ts time.Time) error {
-	detailPtr := (*string)(nil)
+	var d pgtype.Text
 	if detail != "" {
-		detailPtr = &detail
+		d = pgtype.Text{String: detail, Valid: true}
 	}
+	return r.q.AppendJobStep(ctx, storedb.AppendJobStepParams{
+		JobID:      jobID,
+		StepNumber: int32(stepNumber),
+		Name:       stepName,
+		Target:     target,
+		Status:     status,
+		Detail:     d,
+		Ts:         pgtype.Timestamptz{Time: ts, Valid: true},
+	})
+}
 
-	_, err := r.pool.Exec(ctx, `
-		INSERT INTO job_steps (job_id, step_number, name, target, status, detail, ts)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, jobID, stepNumber, stepName, target, status, detailPtr, ts)
-	return err
+func (r *pgClusterRepo) LoadJobs(ctx context.Context, limit int) ([]*JobRow, error) {
+	rows, err := r.q.LoadJobs(ctx, int32(limit))
+	if err != nil {
+		return nil, err
+	}
+	jobMap := make(map[string]*JobRow, len(rows))
+	jobs := make([]*JobRow, 0, len(rows))
+	for _, row := range rows {
+		jr := &JobRow{
+			ID:        row.ID,
+			Type:      row.JobType,
+			Cluster:   row.ClusterName,
+			Status:    row.Status,
+			CreatedAt: row.CreatedAt.Time,
+		}
+		if row.StartedAt.Valid {
+			jr.StartedAt = row.StartedAt.Time
+		}
+		if row.UpdatedAt.Valid {
+			jr.UpdatedAt = row.UpdatedAt.Time
+		}
+		if row.FinishedAt.Valid {
+			t := row.FinishedAt.Time
+			jr.FinishedAt = &t
+		}
+		if row.ErrorMsg.Valid {
+			jr.ErrorMsg = &row.ErrorMsg.String
+		}
+		jr.Result = row.Result
+		jobs = append(jobs, jr)
+		jobMap[jr.ID] = jr
+	}
+	if err := r.attachSteps(ctx, jobMap); err != nil {
+		return nil, err
+	}
+	return jobs, nil
+}
+
+func (r *pgClusterRepo) GetJob(ctx context.Context, jobID string) (*JobRow, error) {
+	row, err := r.q.GetJob(ctx, jobID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	jr := &JobRow{
+		ID:        row.ID,
+		Type:      row.JobType,
+		Cluster:   row.ClusterName,
+		Status:    row.Status,
+		CreatedAt: row.CreatedAt.Time,
+	}
+	if row.StartedAt.Valid {
+		jr.StartedAt = row.StartedAt.Time
+	}
+	if row.UpdatedAt.Valid {
+		jr.UpdatedAt = row.UpdatedAt.Time
+	}
+	if row.FinishedAt.Valid {
+		t := row.FinishedAt.Time
+		jr.FinishedAt = &t
+	}
+	if row.ErrorMsg.Valid {
+		jr.ErrorMsg = &row.ErrorMsg.String
+	}
+	jr.Result = row.Result
+	if err := r.attachSteps(ctx, map[string]*JobRow{jr.ID: jr}); err != nil {
+		return nil, err
+	}
+	return jr, nil
+}
+
+func (r *pgClusterRepo) attachSteps(ctx context.Context, index map[string]*JobRow) error {
+	ids := make([]string, 0, len(index))
+	for id := range index {
+		ids = append(ids, id)
+	}
+	steps, err := r.q.LoadJobSteps(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, s := range steps {
+		jr, ok := index[s.JobID]
+		if !ok {
+			continue
+		}
+		sr := StepRow{
+			Number:    int(s.StepNumber),
+			Name:      s.Name,
+			Target:    s.Target,
+			Status:    s.Status,
+			Timestamp: s.Ts.Time,
+		}
+		if s.Detail.Valid {
+			sr.Detail = &s.Detail.String
+		}
+		jr.Steps = append(jr.Steps, sr)
+	}
+	return nil
+}
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+
+func clusterFromRow(row storedb.GetClusterByNameRow) *Cluster {
+	id, _ := uuidFromPG(row.ID)
+	return &Cluster{
+		ID:              id,
+		Name:            row.Name,
+		InstanceName:    row.InstanceName,
+		MySQLPort:       int(row.MysqlPort),
+		ReplicationUser: row.ReplicationUser,
+		ManagementUser:  row.ManagementUser,
+		CredBackend:     CredBackend(row.CredBackend),
+		VaultDBReplRole: row.VaultDbReplRole,
+		VaultDBMgmtRole: row.VaultDbMgmtRole,
+		CreatedAt:       row.CreatedAt.Time,
+		UpdatedAt:       row.UpdatedAt.Time,
+	}
+}
+
+func clusterFromIDRow(row storedb.GetClusterByIDRow) *Cluster {
+	id, _ := uuidFromPG(row.ID)
+	return &Cluster{
+		ID:              id,
+		Name:            row.Name,
+		InstanceName:    row.InstanceName,
+		MySQLPort:       int(row.MysqlPort),
+		ReplicationUser: row.ReplicationUser,
+		ManagementUser:  row.ManagementUser,
+		CredBackend:     CredBackend(row.CredBackend),
+		VaultDBReplRole: row.VaultDbReplRole,
+		VaultDBMgmtRole: row.VaultDbMgmtRole,
+		CreatedAt:       row.CreatedAt.Time,
+		UpdatedAt:       row.UpdatedAt.Time,
+	}
+}
+
+func nodeFromRow(row storedb.GetNodeByIDRow) *Node {
+	id, _ := uuidFromPG(row.ID)
+	clusterID, _ := uuidFromPG(row.ClusterID)
+	return &Node{
+		ID:                   id,
+		ClusterID:            clusterID,
+		Hostname:             row.Hostname,
+		Host:                 row.Host,
+		Port:                 int(row.Port),
+		SSHPort:              int(row.SshPort),
+		ProxySQLReaderWeight: int(row.ProxysqlReaderWeight),
+		IsBackupNode:         row.IsBackupNode,
+		IsDataNode:           row.IsDataNode,
+		CreatedAt:            row.CreatedAt.Time,
+		UpdatedAt:            row.UpdatedAt.Time,
+	}
+}
+
+func nodeFromListRow(row storedb.ListNodesRow) *Node {
+	id, _ := uuidFromPG(row.ID)
+	clusterID, _ := uuidFromPG(row.ClusterID)
+	return &Node{
+		ID:                   id,
+		ClusterID:            clusterID,
+		Hostname:             row.Hostname,
+		Host:                 row.Host,
+		Port:                 int(row.Port),
+		SSHPort:              int(row.SshPort),
+		ProxySQLReaderWeight: int(row.ProxysqlReaderWeight),
+		IsBackupNode:         row.IsBackupNode,
+		IsDataNode:           row.IsDataNode,
+		CreatedAt:            row.CreatedAt.Time,
+		UpdatedAt:            row.UpdatedAt.Time,
+	}
+}
+
+func nodeFromHostnameRow(row storedb.GetNodeByHostnameRow) *Node {
+	id, _ := uuidFromPG(row.ID)
+	clusterID, _ := uuidFromPG(row.ClusterID)
+	return &Node{
+		ID:                   id,
+		ClusterID:            clusterID,
+		Hostname:             row.Hostname,
+		Host:                 row.Host,
+		Port:                 int(row.Port),
+		SSHPort:              int(row.SshPort),
+		ProxySQLReaderWeight: int(row.ProxysqlReaderWeight),
+		IsBackupNode:         row.IsBackupNode,
+		IsDataNode:           row.IsDataNode,
+		CreatedAt:            row.CreatedAt.Time,
+		UpdatedAt:            row.UpdatedAt.Time,
+	}
+}
+
+func slowQueryFromRow(row storedb.ListSlowQuerySnapshotsRow) *SlowQuerySnapshot {
+	s := &SlowQuerySnapshot{
+		ID:           row.ID,
+		ClusterName:  row.ClusterName,
+		NodeHostname: row.NodeHostname,
+		SnapshotAt:   row.SnapshotAt.Time,
+		Digest:       row.Digest,
+	}
+	if row.SchemaName.Valid {
+		s.SchemaName = &row.SchemaName.String
+	}
+	if row.QuerySample.Valid {
+		s.QuerySample = &row.QuerySample.String
+	}
+	if row.ExecCount.Valid {
+		s.ExecCount = &row.ExecCount.Int64
+	}
+	if row.TotalLatencyMs.Valid {
+		s.TotalLatencyMs = &row.TotalLatencyMs.Float64
+	}
+	if row.AvgLatencyMs.Valid {
+		s.AvgLatencyMs = &row.AvgLatencyMs.Float64
+	}
+	if row.MaxLatencyMs.Valid {
+		s.MaxLatencyMs = &row.MaxLatencyMs.Float64
+	}
+	if row.AvgRowsExamined.Valid {
+		s.AvgRowsExamined = &row.AvgRowsExamined.Float64
+	}
+	if row.AvgRowsSent.Valid {
+		s.AvgRowsSent = &row.AvgRowsSent.Float64
+	}
+	if row.SumNoIndexUsed.Valid {
+		s.SumNoIndexUsed = &row.SumNoIndexUsed.Int64
+	}
+	if row.SumNoGoodIndexUsed.Valid {
+		s.SumNoGoodIndexUsed = &row.SumNoGoodIndexUsed.Int64
+	}
+	return s
+}
+
+func tableStatFromRow(row storedb.ListTableStatSnapshotsRow) *TableStatSnapshot {
+	s := &TableStatSnapshot{
+		ID:           row.ID,
+		ClusterName:  row.ClusterName,
+		NodeHostname: row.NodeHostname,
+		SchemaName:   row.SchemaName,
+		TableName:    row.TableName,
+		CapturedAt:   row.CapturedAt.Time,
+	}
+	if row.Engine.Valid {
+		s.Engine = &row.Engine.String
+	}
+	if row.RowCount.Valid {
+		s.RowCount = &row.RowCount.Int64
+	}
+	if row.AvgRowLength.Valid {
+		s.AvgRowLength = &row.AvgRowLength.Int64
+	}
+	if row.DataLength.Valid {
+		s.DataLength = &row.DataLength.Int64
+	}
+	if row.IndexLength.Valid {
+		s.IndexLength = &row.IndexLength.Int64
+	}
+	if row.DataFree.Valid {
+		s.DataFree = &row.DataFree.Int64
+	}
+	if row.AutoIncrement.Valid {
+		s.AutoIncrement = &row.AutoIncrement.Int64
+	}
+	return s
+}
+
+func indexUsageFromRow(row storedb.ListIndexUsageSnapshotsRow) *IndexUsageSnapshot {
+	s := &IndexUsageSnapshot{
+		ID:           row.ID,
+		ClusterName:  row.ClusterName,
+		NodeHostname: row.NodeHostname,
+		SchemaName:   row.SchemaName,
+		TableName:    row.TableName,
+		IndexName:    row.IndexName,
+		CapturedAt:   row.CapturedAt.Time,
+	}
+	if row.RowsRead.Valid {
+		s.RowsRead = &row.RowsRead.Int64
+	}
+	if row.RowsInserted.Valid {
+		s.RowsInserted = &row.RowsInserted.Int64
+	}
+	if row.RowsUpdated.Valid {
+		s.RowsUpdated = &row.RowsUpdated.Int64
+	}
+	if row.RowsDeleted.Valid {
+		s.RowsDeleted = &row.RowsDeleted.Int64
+	}
+	return s
+}
+
+func uuidFromPG(p pgtype.UUID) (uuid.UUID, error) {
+	if !p.Valid {
+		return uuid.UUID{}, fmt.Errorf("null UUID")
+	}
+	return p.Bytes, nil
+}
+
+func textFromPtr(s *string) pgtype.Text {
+	if s == nil {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: *s, Valid: true}
+}
+
+func int64FromPtr(v *int64) pgtype.Int8 {
+	if v == nil {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: *v, Valid: true}
+}
+
+func float64FromPtr(v *float64) pgtype.Float8 {
+	if v == nil {
+		return pgtype.Float8{}
+	}
+	return pgtype.Float8{Float64: *v, Valid: true}
+}
+
+func ptrInt64(v pgtype.Int8) int64 {
+	if !v.Valid {
+		return 0
+	}
+	return v.Int64
+}
+
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }

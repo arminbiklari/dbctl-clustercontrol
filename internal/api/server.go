@@ -173,9 +173,10 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Put("/{username}/password", userH.ChangePassword)
 		})
 
-		jobH := handlers.NewJobHandler(deps.Jobs)
+		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo)
 		r.Route("/jobs", func(r chi.Router) {
 			r.Get("/", jobH.List)
+			r.Get("/scheduled", jobH.ListScheduled)
 			r.Get("/{id}", jobH.Get)
 		})
 

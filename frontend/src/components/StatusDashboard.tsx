@@ -230,6 +230,16 @@ export default function StatusDashboard({ cluster }: Props) {
                 </Typography>
               </Box>
 
+              {status?.data_age_seconds != null && (
+                <Tooltip title={status.captured_at ? `Sampled at ${new Date(status.captured_at).toLocaleString()}` : ''}>
+                  <Typography variant="caption" color="text.secondary">
+                    updated {status.data_age_seconds < 60
+                      ? `${Math.round(status.data_age_seconds)}s`
+                      : `${Math.floor(status.data_age_seconds / 60)}m`} ago
+                  </Typography>
+                </Tooltip>
+              )}
+
               <Tooltip title="Refresh metrics">
                 <IconButton size="small" onClick={handleRefresh} sx={{ color: 'text.secondary' }}>
                   <Refresh fontSize="small" />

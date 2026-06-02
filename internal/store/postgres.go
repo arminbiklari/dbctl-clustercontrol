@@ -6,6 +6,8 @@ import (
 	"os"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	storedb "gitlab.ecoex.ir/a.biklari/dbctl/internal/store/db"
 )
 
 // Pool wraps a pgxpool connection pool.
@@ -85,4 +87,10 @@ func NewPool(ctx context.Context, dsn string) (*Pool, error) {
 		return nil, fmt.Errorf("pinging PostgreSQL: %w", err)
 	}
 	return &Pool{pool}, nil
+}
+
+// newQueries creates a storedb.Queries bound to the pool. Centralised so that
+// both NewClusterRepo and NewJobStore wire the same generated query layer.
+func newQueries(pool *Pool) *storedb.Queries {
+	return storedb.New(pool)
 }

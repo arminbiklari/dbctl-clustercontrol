@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/replication"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 )
 
@@ -61,7 +61,18 @@ func (h *ClusterHandler) Get(w http.ResponseWriter, r *http.Request) {
 	respondOK(w, c)
 }
 
-// Status returns live per-node replication status (requires MySQL connection).
+// statusResponse is the cluster status enriched with a freshness indicator. The
+// embedded InspectResult keeps the JSON shape backward-compatible with the live
+// endpoint it replaced; CapturedAt/DataAgeSeconds report how old the data is.
+type statusResponse struct {
+	*cluster.InspectResult
+	CapturedAt     *time.Time `json:"captured_at,omitempty"`
+	DataAgeSeconds float64    `json:"data_age_seconds"`
+}
+
+// Status returns per-node replication status read from PostgreSQL. The data is
+// produced by the cluster_poll scheduler probe rather than queried live, so the
+// dashboard never connects to MySQL on a page view.
 func (h *ClusterHandler) Status(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "cluster")
 	c, err := h.repo.Get(r.Context(), name)
@@ -74,23 +85,76 @@ func (h *ClusterHandler) Status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
-	if err != nil {
-		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
-		return
-	}
-	defer credentials.ZeroBytes(replPwd)
-
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-
-	mgr := cluster.NewManager(c, h.factory, replUser, replPwd, h.log)
-	result, err := mgr.Inspect(ctx)
+	samples, err := h.repo.LatestNodeStatusSamples(r.Context(), name)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	respondOK(w, result)
+	byHost := make(map[string]*store.NodeStatusSample, len(samples))
+	var latest time.Time
+	for _, s := range samples {
+		byHost[s.NodeHostname] = s
+		if s.CapturedAt.After(latest) {
+			latest = s.CapturedAt
+		}
+	}
+
+	result := &cluster.InspectResult{
+		ClusterName:  c.Name,
+		InstanceName: c.InstanceName,
+		Nodes:        make([]*cluster.NodeInspection, 0, len(c.Nodes)),
+	}
+	for _, node := range c.Nodes {
+		result.Nodes = append(result.Nodes, nodeInspectionFromSample(node, byHost[node.Hostname]))
+	}
+
+	resp := statusResponse{InspectResult: result}
+	if !latest.IsZero() {
+		resp.CapturedAt = &latest
+		resp.DataAgeSeconds = time.Since(latest).Seconds()
+	}
+	respondOK(w, resp)
+}
+
+// nodeInspectionFromSample maps a stored status sample back to the live-shaped
+// NodeInspection the frontend expects. A nil sample means the scheduler has not
+// polled this node yet.
+func nodeInspectionFromSample(node *store.Node, s *store.NodeStatusSample) *cluster.NodeInspection {
+	ni := &cluster.NodeInspection{Node: node}
+	if s == nil {
+		ni.ConnectError = "awaiting first poll"
+		return ni
+	}
+	if s.ConnectError != nil && !s.Reachable {
+		ni.ConnectError = *s.ConnectError
+	}
+	ns := &replication.NodeStatus{
+		Hostname:  node.Hostname,
+		Host:      node.Host,
+		Reachable: s.Reachable,
+		IsMaster:  s.IsMaster,
+	}
+	if s.Role != nil {
+		ns.Role = *s.Role
+	}
+	if s.ServerVersion != nil {
+		ns.ServerVersion = *s.ServerVersion
+	}
+	if !s.IsMaster && s.SecondsBehind != nil {
+		rs := &replication.Status{SecondsBehindSource: *s.SecondsBehind}
+		if s.IORunning != nil {
+			rs.IORunning = *s.IORunning
+		}
+		if s.SQLRunning != nil {
+			rs.SQLRunning = *s.SQLRunning
+		}
+		if s.GTIDExecuted != nil {
+			rs.ExecutedGTIDSet = *s.GTIDExecuted
+		}
+		ns.ReplicaStatus = rs
+	}
+	ni.Status = ns
+	return ni
 }
 
 // ListNodes returns the node list for a cluster.

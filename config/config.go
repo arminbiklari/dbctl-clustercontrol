@@ -26,8 +26,9 @@ type Config struct {
 // MySQL metrics into PostgreSQL for trend analysis and the performance advisor.
 type CollectorConfig struct {
 	Enabled        bool   `mapstructure:"enabled"`         // default: true
+	PollInterval   string `mapstructure:"poll_interval"`   // cluster_poll (status+metrics) cadence, default: 30s
 	Interval       string `mapstructure:"interval"`        // slow-query cadence, default: 5m
-	SchemaInterval string `mapstructure:"schema_interval"` // table-stat cadence, default: 24h
+	SchemaInterval string `mapstructure:"schema_interval"` // table-stat / index-usage cadence, default: 24h
 	RetentionDays  int    `mapstructure:"retention_days"`  // default: 30
 }
 
@@ -159,6 +160,7 @@ func defaults() {
 	viper.SetDefault("log.format", "console")
 
 	viper.SetDefault("collector.enabled", true)
+	viper.SetDefault("collector.poll_interval", "30s")
 	viper.SetDefault("collector.interval", "5m")
 	viper.SetDefault("collector.schema_interval", "24h")
 	viper.SetDefault("collector.retention_days", 30)

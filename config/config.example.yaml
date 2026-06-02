@@ -72,6 +72,7 @@ log:
 # performance advisor has history to analyze.
 collector:
   enabled: true
+  poll_interval: 30s      # cluster status + metrics (cluster_poll) sampling cadence
   interval: 5m            # slow-query digest snapshot cadence
-  schema_interval: 24h    # table size/row snapshot cadence
-  retention_days: 30      # prune snapshots older than this
+  schema_interval: 24h    # table size/row + index-usage snapshot cadence
+  retention_days: 30      # prune snapshots older than this (TimescaleDB retention when available)

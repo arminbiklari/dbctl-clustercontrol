@@ -61,6 +61,10 @@ export interface ClusterStatus {
   instance_name?: string;
   nodes: InstanceStatus[];
   timestamp: string;
+  // Freshness of the underlying scheduler samples (data is read from PostgreSQL,
+  // not queried live). Absent before the first poll completes.
+  captured_at?: string;
+  data_age_seconds?: number;
 }
 
 // Metrics
@@ -176,6 +180,20 @@ export interface JobStep {
   target?: string;
   detail?: string;
   timestamp?: string;
+}
+
+// ScheduledRun is one execution of a recurring background collection probe
+// (cluster_poll, slow_query, table_stat, index_usage).
+export interface ScheduledRun {
+  id: number;
+  probe_key: string;
+  started_at: string;
+  finished_at?: string;
+  status: 'running' | 'ok' | 'failed';
+  clusters_seen: number;
+  nodes_seen: number;
+  rows_written: number;
+  error_msg?: string;
 }
 
 // Query execution

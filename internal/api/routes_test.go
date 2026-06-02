@@ -96,6 +96,33 @@ func (stubRepo) GetAppSettings(ctx context.Context) (*store.AppSettings, error) 
 func (stubRepo) UpsertAppSettings(ctx context.Context, s *store.AppSettings) error {
 	return nil
 }
+func (stubRepo) InsertNodeStatusSamples(ctx context.Context, samples []*store.NodeStatusSample) error {
+	return nil
+}
+func (stubRepo) LatestNodeStatusSamples(ctx context.Context, clusterName string) ([]*store.NodeStatusSample, error) {
+	return nil, nil
+}
+func (stubRepo) InsertMetricsSamples(ctx context.Context, samples []*store.MetricsSample) error {
+	return nil
+}
+func (stubRepo) LatestMetricsSamples(ctx context.Context, clusterName string) ([]*store.MetricsSample, error) {
+	return nil, nil
+}
+func (stubRepo) DeleteNodeStatusSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) DeleteMetricsSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) StartScheduledRun(ctx context.Context, probeKey string, startedAt time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg string) error {
+	return nil
+}
+func (stubRepo) ListScheduledRuns(ctx context.Context, limit int) ([]*store.ScheduledRun, error) {
+	return nil, nil
+}
 
 // stubCreds always returns ErrNotFound — ensures credential errors don't panic.
 type stubCreds struct{}

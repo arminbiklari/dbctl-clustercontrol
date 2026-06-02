@@ -158,6 +158,52 @@ type IndexUsageSnapshot struct {
 	RowsDeleted  *int64    `json:"rows_deleted"`
 }
 
+// NodeStatusSample is a point-in-time capture of a node's replication/role status,
+// produced by the cluster_poll scheduler probe so the UI can render cluster status
+// from PostgreSQL instead of querying MySQL live.
+type NodeStatusSample struct {
+	ClusterName   string    `json:"cluster_name"`
+	NodeHostname  string    `json:"node_hostname"`
+	CapturedAt    time.Time `json:"captured_at"`
+	Reachable     bool      `json:"reachable"`
+	Role          *string   `json:"role"`
+	IsMaster      bool      `json:"is_master"`
+	ServerVersion *string   `json:"server_version"`
+	SecondsBehind *int64    `json:"seconds_behind"` // nil for masters; -1 = not connected
+	IORunning     *string   `json:"io_running"`
+	SQLRunning    *string   `json:"sql_running"`
+	GTIDExecuted  *string   `json:"gtid_executed"`
+	ConnectError  *string   `json:"connect_error"`
+}
+
+// MetricsSample is a point-in-time capture of a node's SHOW GLOBAL STATUS counters,
+// produced by the cluster_poll scheduler probe.
+type MetricsSample struct {
+	ClusterName      string    `json:"cluster_name"`
+	NodeHostname     string    `json:"node_hostname"`
+	CapturedAt       time.Time `json:"captured_at"`
+	Uptime           *int64    `json:"uptime"`
+	ThreadsConnected *int64    `json:"threads_connected"`
+	ThreadsRunning   *int64    `json:"threads_running"`
+	Questions        *int64    `json:"questions"`
+	SlowQueries      *int64    `json:"slow_queries"`
+	QPS              *float64  `json:"qps"`
+}
+
+// ScheduledRun is one execution of a recurring scheduler probe, surfaced in the
+// Jobs UI alongside one-shot jobs.
+type ScheduledRun struct {
+	ID           int64      `json:"id"`
+	ProbeKey     string     `json:"probe_key"`
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at"`
+	Status       string     `json:"status"`
+	ClustersSeen int        `json:"clusters_seen"`
+	NodesSeen    int        `json:"nodes_seen"`
+	RowsWritten  int64      `json:"rows_written"`
+	ErrorMsg     *string    `json:"error_msg"`
+}
+
 // AppSettings holds application-level configuration (single row). The PMM
 // password is never included here in plaintext when crossing the API boundary.
 type AppSettings struct {
