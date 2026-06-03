@@ -7,38 +7,33 @@ function Login() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const { setAuth } = useAuthStore();
+  const { login } = useAuthStore();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError('');
 
+    if (!username.trim() || !password) {
+      setError('Username and password are required');
+      setLoading(false);
+      return;
+    }
+
     try {
-      // For development: mock authentication
-      // In production, call actual API endpoint: POST /api/v1/auth/login
-      if (!username || !password) {
-        setError('Username and password are required');
-        setLoading(false);
-        return;
+      await login(username.trim(), password);
+      // On success the auth store flips isAuthenticated; App re-renders.
+    } catch (err: any) {
+      const status = err?.response?.status;
+      if (status === 401) {
+        setError('Invalid username or password');
+      } else if (status === 403) {
+        setError('This account is disabled');
+      } else if (err?.code === 'ERR_NETWORK' || err?.code === 'ECONNREFUSED') {
+        setError('Cannot reach backend — is dbctld running?');
+      } else {
+        setError(err?.response?.data?.error || 'Login failed — please try again');
       }
-
-      // Mock authentication (for demo purposes)
-      // TODO: Replace with actual API call
-      const mockToken = 'demo-token-' + Date.now();
-      const mockUser = {
-        username: username,
-        role: 'admin' as const,
-        clusters: ['production', 'staging'], // Demo clusters
-      };
-
-      // Store auth
-      setAuth(mockUser, mockToken);
-
-      // Small delay to show loading state
-      await new Promise(resolve => setTimeout(resolve, 500));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
     } finally {
       setLoading(false);
     }
@@ -48,27 +43,18 @@ function Login() {
     <div className="min-h-screen bg-db-bg flex items-center justify-center p-4">
       <div className="w-full max-w-md">
         <div className="bg-db-surface border border-db-border rounded-lg shadow-lg p-8">
-          {/* Logo */}
           <div className="flex flex-col items-center mb-8">
             <Logo size={48} variant="full" />
             <p className="text-db-muted text-sm mt-2">MySQL Cluster Control Panel</p>
           </div>
 
-          {/* Error Message */}
           {error && (
             <div className="mb-6 p-4 rounded bg-db-danger bg-opacity-20 border border-db-danger text-db-danger text-sm">
               {error}
             </div>
           )}
 
-          {/* Demo Mode Notice */}
-          <div className="mb-6 p-4 rounded bg-db-accent bg-opacity-20 border border-db-accent text-db-accent text-sm">
-            <strong>Demo Mode:</strong> Use any username and password to login
-          </div>
-
-          {/* Login Form */}
           <form onSubmit={handleLogin} className="space-y-4">
-            {/* Username */}
             <div>
               <label className="block text-db-muted text-xs font-semibold uppercase mb-2">
                 Username
@@ -77,13 +63,14 @@ function Login() {
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="Enter your username"
-                className="w-full px-4 py-2 rounded bg-db-bg border border-db-border text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent"
+                placeholder="admin"
+                className="w-full px-4 py-2 rounded bg-db-bg border border-db-border text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent text-sm"
                 disabled={loading}
+                autoComplete="username"
+                autoFocus
               />
             </div>
 
-            {/* Password */}
             <div>
               <label className="block text-db-muted text-xs font-semibold uppercase mb-2">
                 Password
@@ -92,13 +79,13 @@ function Login() {
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
-                className="w-full px-4 py-2 rounded bg-db-bg border border-db-border text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent"
+                placeholder="Your password"
+                className="w-full px-4 py-2 rounded bg-db-bg border border-db-border text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent text-sm"
                 disabled={loading}
+                autoComplete="current-password"
               />
             </div>
 
-            {/* Sign In Button */}
             <button
               type="submit"
               disabled={loading}
@@ -106,7 +93,7 @@ function Login() {
             >
               {loading ? (
                 <span className="flex items-center justify-center gap-2">
-                  <span className="inline-block w-4 h-4 border-2 border-db-border border-t-white rounded-full animate-spin"></span>
+                  <span className="inline-block w-4 h-4 border-2 border-db-border border-t-white rounded-full animate-spin" />
                   Signing in...
                 </span>
               ) : (
@@ -115,22 +102,17 @@ function Login() {
             </button>
           </form>
 
-          {/* Footer Info */}
           <div className="mt-8 pt-6 border-t border-db-border text-center text-xs text-db-muted">
-            <p className="mb-2">🔒 Secure Connection</p>
-            <p>© 2024 dbctl. All rights reserved.</p>
+            <p>🔒 Session secured with a short-lived token + httpOnly refresh cookie</p>
           </div>
         </div>
 
-        {/* Demo Instructions */}
-        <div className="mt-6 p-4 rounded bg-db-surface border border-db-border">
-          <h3 className="text-sm font-semibold text-db-text mb-2">📝 Demo Credentials</h3>
-          <ul className="text-xs text-db-muted space-y-1">
-            <li>• <strong>Username:</strong> Any value (e.g., "admin")</li>
-            <li>• <strong>Password:</strong> Any value (e.g., "password")</li>
-            <li>• Access to: production, staging clusters</li>
-            <li>• Role: admin (all permissions)</li>
-          </ul>
+        <div className="mt-6 p-4 rounded bg-db-surface border border-db-border text-xs text-db-muted space-y-1">
+          <p className="font-semibold text-db-text">First time?</p>
+          <p>• On first start, dbctld creates an <code className="text-db-accent">admin</code> account.</p>
+          <p>• The one-time password is printed in the server log:</p>
+          <p className="pl-3"><code className="text-db-accent">INITIAL ADMIN CREATED … password=…</code></p>
+          <p>• You'll be asked to change it right after signing in.</p>
         </div>
       </div>
     </div>

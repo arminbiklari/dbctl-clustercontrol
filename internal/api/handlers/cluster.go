@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cluster"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
@@ -32,17 +33,24 @@ func NewClusterHandler(
 	return &ClusterHandler{repo: repo, factory: factory, creds: creds, log: log}
 }
 
-// List returns all clusters (summaries only, no credentials).
+// List returns the clusters the caller may access (summaries only, no
+// credentials). Results are filtered by the user's per-cluster ACL so a scoped
+// user only ever sees their own clusters; a "*" ACL (admin / wildcard) sees all.
 func (h *ClusterHandler) List(w http.ResponseWriter, r *http.Request) {
 	summaries, err := h.repo.List(r.Context())
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if summaries == nil {
-		summaries = []*store.ClusterSummary{}
+
+	user := apimiddleware.GetUser(r)
+	filtered := make([]*store.ClusterSummary, 0, len(summaries))
+	for _, s := range summaries {
+		if user == nil || user.CanAccessCluster(s.Name) {
+			filtered = append(filtered, s)
+		}
 	}
-	respondOK(w, summaries)
+	respondOK(w, filtered)
 }
 
 // Get returns inventory topology for a single cluster.

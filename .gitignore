@@ -25,6 +25,9 @@ config.local.yaml
 .vault_password
 *.vault_pass
 
+# ── Auto-generated self-signed TLS certificates (dev mode) ────────────────────
+tls/
+
 # ── Local Claude Code settings (user-specific) ─────────────────────────────────
 .claude/settings.local.json
 

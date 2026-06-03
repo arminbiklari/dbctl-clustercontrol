@@ -4,6 +4,7 @@ import { ThemeProvider, CssBaseline } from '@mui/material';
 import { dbctlTheme } from './theme';
 import Layout from './components/Layout';
 import Login from './components/Login';
+import ChangePassword from './components/ChangePassword';
 import ClusterSelector from './components/ClusterSelector';
 import Logo from './components/Logo';
 import { useAuthStore } from './stores/auth';
@@ -22,6 +23,7 @@ const SchemaExplorer   = lazy(() => import('./components/SchemaExplorer').then(m
 const SlowQueryAnalyzer= lazy(() => import('./components/SlowQueryAnalyzer').then(m => ({ default: m.SlowQueryAnalyzer })));
 const PerformanceAdvisor= lazy(() => import('./components/PerformanceAdvisor').then(m => ({ default: m.PerformanceAdvisor })));
 const UserManagement   = lazy(() => import('./components/UserManagement').then(m => ({ default: m.UserManagement })));
+const AccountManagement= lazy(() => import('./components/AccountManagement').then(m => ({ default: m.AccountManagement })));
 const AuditLog         = lazy(() => import('./components/AuditLog').then(m => ({ default: m.AuditLog })));
 const SettingsPage     = lazy(() => import('./pages/SettingsPage'));
 
@@ -34,19 +36,18 @@ const queryClient = new QueryClient({
   },
 });
 
-type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'variables' | 'processlist' | 'schema' | 'slowqueries' | 'advisor' | 'users' | 'audit' | 'settings';
+type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'variables' | 'processlist' | 'schema' | 'slowqueries' | 'advisor' | 'users' | 'accounts' | 'audit' | 'settings';
 
 function App() {
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
-  const { isAuthenticated, user, clearAuth } = useAuthStore();
+  const { isAuthenticated, user, mustChangePassword, initializing, initialize, logout } = useAuthStore();
   const { selectedCluster } = useClusterStore();
 
+  // On app load the in-memory access token is gone (it never persists), so try
+  // a silent refresh against the httpOnly cookie to restore the session.
   useEffect(() => {
-    const token = localStorage.getItem('authToken');
-    if (token) {
-      // Token present — auth state already initialized from localStorage in Zustand store
-    }
-  }, []);
+    initialize();
+  }, [initialize]);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -57,8 +58,23 @@ function App() {
     return () => window.removeEventListener('dbctl:navigate', handler);
   }, []);
 
+  // Splash while the silent refresh is in flight, so already-logged-in users
+  // don't see a flash of the login screen on reload.
+  if (initializing) {
+    return (
+      <div className="min-h-screen bg-db-bg flex items-center justify-center">
+        <div className="w-6 h-6 border-2 border-db-border border-t-db-accent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
   if (!isAuthenticated) {
     return <Login />;
+  }
+
+  // Mandatory password change (first login / admin reset) gates everything else.
+  if (mustChangePassword) {
+    return <ChangePassword forced />;
   }
 
   return (
@@ -91,8 +107,20 @@ function App() {
               <div className="text-xs text-db-muted">
                 {user?.username} • {user?.role}
               </div>
+              {user?.role === 'admin' && (
+                <button
+                  onClick={() => setCurrentView('accounts')}
+                  className={`w-full px-3 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                    currentView === 'accounts'
+                      ? 'bg-db-accent text-white'
+                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+                  }`}
+                >
+                  👤 Accounts
+                </button>
+              )}
               <button
-                onClick={() => clearAuth()}
+                onClick={() => logout()}
                 className="w-full px-3 py-1 rounded text-xs font-medium bg-db-border text-db-text hover:bg-db-danger hover:text-white transition-colors"
               >
                 Sign Out
@@ -102,8 +130,8 @@ function App() {
         }
         mainContent={
           <div className="flex flex-col h-full">
-            {/* Top navigation (hidden in settings view) */}
-            {currentView !== 'settings' && <div className="flex items-center gap-4 p-4 border-b border-db-border bg-db-surface">
+            {/* Top navigation (hidden in settings / accounts views) */}
+            {currentView !== 'settings' && currentView !== 'accounts' && <div className="flex items-center gap-4 p-4 border-b border-db-border bg-db-surface">
               <h1 className="text-lg font-semibold flex-1">
                 {selectedCluster || 'Select a cluster'}
               </h1>
@@ -246,6 +274,8 @@ function App() {
               <Suspense fallback={<div className="flex items-center justify-center h-full"><div className="text-db-muted text-sm">Loading…</div></div>}>
                 {currentView === 'settings' ? (
                   <SettingsPage />
+                ) : currentView === 'accounts' ? (
+                  <AccountManagement />
                 ) : !selectedCluster ? (
                   <div className="flex items-center justify-center h-full text-center">
                     <div>

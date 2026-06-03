@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { clustersAPI } from '@/api/endpoints';
 import { useClusterStore } from '@/stores/cluster';
@@ -23,12 +23,13 @@ function ClusterSelector({ onClusterSelect }: ClusterSelectorProps) {
   const { user } = useAuthStore();
 
   const accessibleClusters = useMemo(() => {
-    // Admins and DBAs can see every cluster; other roles are limited to
-    // the clusters explicitly granted to them.
-    if (user?.role === 'admin' || user?.role === 'dba') {
-      return clusters;
-    }
-    return clusters.filter((c) => user?.clusters.includes(c.name));
+    // Cluster visibility is governed by the per-user cluster ACL, independent of
+    // role (role controls which actions are allowed, not which clusters are
+    // visible). A "*" entry grants access to every cluster. The backend already
+    // filters GET /clusters the same way; this keeps the UI consistent.
+    if (!user) return [];
+    if (user.clusters.includes('*')) return clusters;
+    return clusters.filter((c) => user.clusters.includes(c.name));
   }, [clusters, user]);
 
   const filteredClusters = useMemo(() => {
@@ -36,6 +37,16 @@ function ClusterSelector({ onClusterSelect }: ClusterSelectorProps) {
       c.name.toLowerCase().includes(searchTerm.toLowerCase())
     );
   }, [accessibleClusters, searchTerm]);
+
+  // Clear a stale selection that the current user can't access (e.g. a cluster
+  // cached in localStorage from a previous, more-privileged session). Wait until
+  // the cluster list has loaded so we don't clear a valid selection prematurely.
+  useEffect(() => {
+    if (isLoading) return;
+    if (selectedCluster && !accessibleClusters.some((c) => c.name === selectedCluster)) {
+      setSelectedCluster(null);
+    }
+  }, [isLoading, selectedCluster, accessibleClusters, setSelectedCluster]);
 
   const handleClusterSelect = (clusterName: string) => {
     setSelectedCluster(clusterName);

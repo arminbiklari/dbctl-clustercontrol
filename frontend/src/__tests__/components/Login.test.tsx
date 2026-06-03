@@ -9,77 +9,63 @@ vi.mock('@/stores/auth', () => ({
 import { useAuthStore } from '@/stores/auth';
 
 describe('Login', () => {
-  const mockSetAuth = vi.fn();
+  const mockLogin = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(useAuthStore).mockReturnValue({ setAuth: mockSetAuth } as any);
+    vi.mocked(useAuthStore).mockReturnValue({ login: mockLogin } as any);
   });
 
-  it('renders login form', () => {
+  it('renders username and password inputs and a sign-in button', () => {
     render(<Login />);
-    expect(screen.getByPlaceholderText(/enter your username/i)).toBeInTheDocument();
-    expect(screen.getByPlaceholderText(/enter your password/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/admin/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/your password/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /sign in/i })).toBeInTheDocument();
   });
 
-  it('shows demo mode notice', () => {
+  it('shows error when fields are empty', async () => {
     render(<Login />);
-    expect(screen.getByText(/demo mode/i)).toBeInTheDocument();
-  });
-
-  it('shows error when username is empty', async () => {
-    render(<Login />);
-    const submitBtn = screen.getByRole('button', { name: /sign in/i });
-    fireEvent.click(submitBtn);
-
+    fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
     await waitFor(() => {
       expect(screen.getByText(/username and password are required/i)).toBeInTheDocument();
     });
+    expect(mockLogin).not.toHaveBeenCalled();
   });
 
-  it('shows error when password is empty', async () => {
+  it('calls login with the entered credentials', async () => {
+    mockLogin.mockResolvedValueOnce(undefined);
     render(<Login />);
-    fireEvent.change(screen.getByPlaceholderText(/enter your username/i), {
-      target: { value: 'admin' },
-    });
+
+    fireEvent.change(screen.getByPlaceholderText(/admin/i), { target: { value: 'jane' } });
+    fireEvent.change(screen.getByPlaceholderText(/your password/i), { target: { value: 'hunter2hunter2' } });
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/username and password are required/i)).toBeInTheDocument();
+      expect(mockLogin).toHaveBeenCalledWith('jane', 'hunter2hunter2');
     });
   });
 
-  it('calls setAuth with user and token on successful login', async () => {
+  it('shows an error on invalid credentials (401)', async () => {
+    mockLogin.mockRejectedValueOnce({ response: { status: 401 } });
     render(<Login />);
 
-    fireEvent.change(screen.getByPlaceholderText(/enter your username/i), {
-      target: { value: 'admin' },
-    });
-    fireEvent.change(screen.getByPlaceholderText(/enter your password/i), {
-      target: { value: 'password' },
-    });
+    fireEvent.change(screen.getByPlaceholderText(/admin/i), { target: { value: 'jane' } });
+    fireEvent.change(screen.getByPlaceholderText(/your password/i), { target: { value: 'wrongpassword1' } });
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
     await waitFor(() => {
-      expect(mockSetAuth).toHaveBeenCalledWith(
-        expect.objectContaining({ username: 'admin', role: 'admin' }),
-        expect.stringContaining('demo-token-')
-      );
+      expect(screen.getByText(/invalid username or password/i)).toBeInTheDocument();
     });
   });
 
-  it('disables button and shows loading during login', async () => {
+  it('shows a loading state while signing in', async () => {
+    mockLogin.mockReturnValueOnce(new Promise(() => {}));
     render(<Login />);
 
-    fireEvent.change(screen.getByPlaceholderText(/enter your username/i), {
-      target: { value: 'admin' },
-    });
-    fireEvent.change(screen.getByPlaceholderText(/enter your password/i), {
-      target: { value: 'password' },
-    });
+    fireEvent.change(screen.getByPlaceholderText(/admin/i), { target: { value: 'jane' } });
+    fireEvent.change(screen.getByPlaceholderText(/your password/i), { target: { value: 'hunter2hunter2' } });
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
-    expect(screen.getByText(/signing in/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /signing in/i })).toBeInTheDocument();
   });
 });

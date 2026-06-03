@@ -194,6 +194,41 @@ export const usersAPI = {
     ),
 };
 
+// ── Authentication & local accounts ──────────────────────────────────────────
+
+export interface DbctlAccount {
+  id: string;
+  username: string;
+  role: 'viewer' | 'operator' | 'dba' | 'admin';
+  clusters: string[];
+  must_change_password: boolean;
+  is_active: boolean;
+  last_login_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export const authAPI = {
+  // self-service: change own password
+  changeMyPassword: (currentPassword: string, newPassword: string) =>
+    apiClient.put('/auth/me/password', {
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+};
+
+// Admin management of dbctl login accounts (distinct from MySQL users).
+export const accountsAPI = {
+  list: () => apiClient.get<DbctlAccount[]>(`/admin/users`),
+  create: (body: { username: string; password: string; role: string; clusters: string[] }) =>
+    apiClient.post<DbctlAccount>(`/admin/users`, body),
+  update: (id: string, body: { role: string; clusters: string[]; is_active: boolean }) =>
+    apiClient.put(`/admin/users/${id}`, body),
+  remove: (id: string) => apiClient.delete(`/admin/users/${id}`),
+  resetPassword: (id: string, newPassword: string) =>
+    apiClient.post(`/admin/users/${id}/reset-password`, { new_password: newPassword }),
+};
+
 // Jobs API
 export const jobsAPI = {
   list: () => apiClient.get<Job[]>(`/jobs`),

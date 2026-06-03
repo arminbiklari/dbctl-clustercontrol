@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/go-chi/chi/v5"
+
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 )
 
@@ -17,11 +19,25 @@ const (
 	RoleDBA      Role = "dba"
 )
 
+// ClusterWildcard in a user's Clusters list grants access to every cluster.
+const ClusterWildcard = "*"
+
 // User holds authentication and authorization info
 type User struct {
 	Username string
 	Role     Role
 	Clusters []string // List of cluster names this user can access
+}
+
+// CanAccessCluster reports whether the user's ACL grants access to the named
+// cluster. A "*" entry (ClusterWildcard) grants access to every cluster.
+func (u *User) CanAccessCluster(name string) bool {
+	for _, c := range u.Clusters {
+		if c == ClusterWildcard || c == name {
+			return true
+		}
+	}
+	return false
 }
 
 // RBACMiddleware enforces role-based access control
@@ -64,24 +80,17 @@ func ClusterAccessMiddleware(log *logger.Logger) func(http.Handler) http.Handler
 				return
 			}
 
-			// Get cluster name from URL (assuming pattern /clusters/{cluster}/...)
-			clusterName := r.PathValue("cluster")
+			// Get cluster name from the chi route param (pattern /clusters/{cluster}/...).
+			// chi populates its own RouteContext, not the stdlib r.PathValue, so the
+			// param must be read via chi.URLParam.
+			clusterName := chi.URLParam(r, "cluster")
 			if clusterName == "" {
 				// If no cluster in path, allow
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			// Check if user has access to this cluster
-			hasAccess := false
-			for _, c := range user.Clusters {
-				if c == clusterName {
-					hasAccess = true
-					break
-				}
-			}
-
-			if !hasAccess {
+			if !user.CanAccessCluster(clusterName) {
 				log.Warn().
 					Str("user", user.Username).
 					Str("cluster", clusterName).

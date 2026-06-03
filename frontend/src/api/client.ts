@@ -3,83 +3,88 @@ import axios, { AxiosInstance, AxiosRequestConfig } from 'axios';
 const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1';
 
 export interface ClientConfig {
-  apiKey?: string;
-  hmacSecret?: string;
   timeout?: number;
 }
 
 class APIClient {
   private axiosInstance: AxiosInstance;
-  private apiKey?: string;
-  private hmacSecret?: string;
+  // Access token is held in memory only (never localStorage) so it is not
+  // readable by XSS-injected scripts (CWE-312). It is lost on a full page
+  // reload and re-obtained via the httpOnly refresh cookie on app start.
+  private accessToken: string | null = null;
+  // refreshHandler is registered by the auth store. It uses the httpOnly
+  // refresh cookie to obtain a new access token. Returns the new token or null.
+  private refreshHandler: (() => Promise<string | null>) | null = null;
+  // onAuthFailure is invoked when authentication cannot be recovered.
+  private onAuthFailure: (() => void) | null = null;
+  // Guards against concurrent refreshes — all 401s share one in-flight refresh.
+  private refreshing: Promise<string | null> | null = null;
 
   constructor(config: ClientConfig = {}) {
-    this.apiKey = config.apiKey;
-    this.hmacSecret = config.hmacSecret;
-
     this.axiosInstance = axios.create({
       baseURL: API_BASE,
       timeout: config.timeout || 30000,
       headers: {
         'Content-Type': 'application/json',
       },
+      // Send the httpOnly refresh cookie on same-origin requests so /auth/refresh
+      // and /auth/logout receive it.
+      withCredentials: true,
     });
 
-    // Request interceptor: add auth headers
+    // Request interceptor: attach the Bearer access token.
     this.axiosInstance.interceptors.request.use(
-      async (config) => {
-        if (this.apiKey) {
-          config.headers['X-API-Key'] = this.apiKey;
+      (config) => {
+        if (this.accessToken) {
+          config.headers['Authorization'] = `Bearer ${this.accessToken}`;
         }
-
-        // Add HMAC signature if configured
-        if (this.hmacSecret && config.method !== 'get') {
-          const signature = await this.signRequest(
-            config.method?.toUpperCase() || 'GET',
-            config.url || '',
-            config.data
-          );
-          config.headers['X-Signature'] = signature;
-          config.headers['X-Timestamp'] = new Date().toISOString();
-        }
-
         return config;
       },
       (error) => Promise.reject(error)
     );
 
-    // Response interceptor: handle errors
+    // Response interceptor: on 401, transparently try a single token refresh and
+    // replay the original request. If refresh fails, surface the auth failure.
     this.axiosInstance.interceptors.response.use(
       (response) => response,
-      (error) => {
-        if (error.response?.status === 401) {
-          // Handle auth error — redirect to login
-          window.location.href = '/login';
+      async (error) => {
+        const original = error.config as (AxiosRequestConfig & { _retried?: boolean }) | undefined;
+        const status = error.response?.status;
+        const url: string = original?.url || '';
+        const isAuthEndpoint = url.includes('/auth/login') || url.includes('/auth/refresh');
+
+        if (status === 401 && original && !original._retried && !isAuthEndpoint && this.refreshHandler) {
+          original._retried = true;
+          const newToken = await this.tryRefresh();
+          if (newToken) {
+            original.headers = { ...(original.headers || {}), Authorization: `Bearer ${newToken}` };
+            return this.axiosInstance(original);
+          }
+          this.handleAuthFailure();
         }
         return Promise.reject(error);
       }
     );
   }
 
-  private async signRequest(method: string, url: string, data?: any): Promise<string> {
-    if (!this.hmacSecret) return '';
+  // tryRefresh de-duplicates concurrent refreshes into one in-flight call.
+  private tryRefresh(): Promise<string | null> {
+    if (!this.refreshHandler) return Promise.resolve(null);
+    if (!this.refreshing) {
+      this.refreshing = this.refreshHandler()
+        .catch(() => null)
+        .finally(() => { this.refreshing = null; });
+    }
+    return this.refreshing;
+  }
 
-    const timestamp = new Date().toISOString();
-    const body = data ? JSON.stringify(data) : '';
-    const message = `${method}\n${url}\n${body}\n${timestamp}`;
-
-    // Use Web Crypto API for HMAC
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      'raw',
-      encoder.encode(this.hmacSecret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign']
-    );
-
-    const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(message));
-    return btoa(String.fromCharCode(...new Uint8Array(signature)));
+  private handleAuthFailure() {
+    this.accessToken = null;
+    if (this.onAuthFailure) {
+      this.onAuthFailure();
+    } else if (!window.location.pathname.startsWith('/login')) {
+      window.location.href = '/login';
+    }
   }
 
   // Note: the dbctld API returns bare JSON values (no { data } envelope),
@@ -112,12 +117,20 @@ class APIClient {
     return response.data;
   }
 
-  setApiKey(key: string) {
-    this.apiKey = key;
+  // setAccessToken updates the in-memory Bearer token (empty string clears it).
+  setAccessToken(token: string | null) {
+    this.accessToken = token || null;
   }
 
-  setHmacSecret(secret: string) {
-    this.hmacSecret = secret;
+  // setRefreshHandler registers the callback used to obtain a new access token
+  // from the httpOnly refresh cookie when a request returns 401.
+  setRefreshHandler(fn: (() => Promise<string | null>) | null) {
+    this.refreshHandler = fn;
+  }
+
+  // setOnAuthFailure registers a callback invoked when re-authentication fails.
+  setOnAuthFailure(fn: (() => void) | null) {
+    this.onAuthFailure = fn;
   }
 
   // ── Cluster CRUD ────────────────────────────────────────────────────────────
@@ -159,10 +172,15 @@ class APIClient {
   }
 }
 
+// Clear credentials persisted by older builds so they no longer linger in
+// browser storage (tokens are now memory-only; the refresh token is an
+// httpOnly cookie the JS cannot read).
+localStorage.removeItem('hmacSecret');
+localStorage.removeItem('apiKey');
+localStorage.removeItem('authToken');
+localStorage.removeItem('user');
+
 // Singleton instance
-const apiClient = new APIClient({
-  apiKey: localStorage.getItem('apiKey') || undefined,
-  hmacSecret: localStorage.getItem('hmacSecret') || undefined,
-});
+const apiClient = new APIClient();
 
 export default apiClient;

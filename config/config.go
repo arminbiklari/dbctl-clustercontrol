@@ -33,12 +33,12 @@ type CollectorConfig struct {
 
 	// Seed cadences for the newer focused tasks (DB is source of truth after the
 	// first seed; these only set the initial value).
-	InnoDBInterval    string `mapstructure:"innodb_interval"`     // innodb_health, default: 30s
-	LagInterval       string `mapstructure:"lag_interval"`        // replication_lag, default: 15s
+	InnoDBInterval      string `mapstructure:"innodb_interval"`       // innodb_health, default: 30s
+	LagInterval         string `mapstructure:"lag_interval"`          // replication_lag, default: 15s
 	LongQueryInterval   string `mapstructure:"long_query_interval"`   // long_running_queries, default: 1m
 	LockMonitorInterval string `mapstructure:"lock_monitor_interval"` // lock_monitor, default: 30s
-	CleanupInterval   string `mapstructure:"cleanup_interval"`    // cleanup tasks, default: 24h
-	ReportInterval    string `mapstructure:"report_interval"`     // monthly_report, default: 720h
+	CleanupInterval     string `mapstructure:"cleanup_interval"`      // cleanup tasks, default: 24h
+	ReportInterval      string `mapstructure:"report_interval"`       // monthly_report, default: 720h
 
 	// Thresholds.
 	LagThresholdSeconds       int64 `mapstructure:"lag_threshold_seconds"`        // default: 30
@@ -135,7 +135,34 @@ type MySQLConnConfig struct {
 // ServerConfig holds HTTP server settings.
 type ServerConfig struct {
 	Listen string `mapstructure:"listen"`  // default: 0.0.0.0:8081
-	APIKey string `mapstructure:"api_key"` // optional bearer token
+	APIKey string `mapstructure:"api_key"` // REQUIRED machine API key (X-API-Key)
+
+	// JWTSecret signs and verifies user access tokens (HS256). Set via
+	// DBCTL_SERVER_JWT_SECRET. When empty a random secret is generated at
+	// startup — interactive sessions then survive only until the next restart.
+	JWTSecret string `mapstructure:"jwt_secret"`
+
+	// BootstrapAdminUsername is the username of the auto-created initial admin
+	// when the user table is empty. Default: "admin".
+	BootstrapAdminUsername string `mapstructure:"bootstrap_admin_username"`
+
+	// TLSEnabled activates in-process HTTPS (TLS 1.3 minimum). When true and
+	// TLSCertFile/TLSKeyFile are not set, a self-signed certificate is generated
+	// automatically and stored in TLSAutoCertDir. Leave false when TLS is
+	// terminated by a fronting proxy (nginx).
+	TLSEnabled  bool   `mapstructure:"tls_enabled"`
+	TLSCertFile string `mapstructure:"tls_cert_file"`
+	TLSKeyFile  string `mapstructure:"tls_key_file"`
+	// TLSAutoCertDir is where auto-generated self-signed certs are stored.
+	// Default: "./tls" (relative to CWD). Override via DBCTL_SERVER_TLS_AUTO_CERT_DIR.
+	TLSAutoCertDir string `mapstructure:"tls_auto_cert_dir"`
+
+	// AllowedOrigins is the CORS allow-list. Empty means same-origin only.
+	AllowedOrigins []string `mapstructure:"allowed_origins"`
+
+	// RateLimitRPS / RateLimitBurst bound requests per client IP. 0 disables.
+	RateLimitRPS   float64 `mapstructure:"rate_limit_rps"`   // default: 20
+	RateLimitBurst int     `mapstructure:"rate_limit_burst"` // default: 40
 }
 
 // LogConfig configures structured log output.
@@ -171,6 +198,11 @@ func defaults() {
 
 	viper.SetDefault("server.listen", "0.0.0.0:8081")
 	viper.SetDefault("server.api_key", "")
+	viper.SetDefault("server.tls_enabled", false)
+	viper.SetDefault("server.tls_auto_cert_dir", "./tls")
+	viper.SetDefault("server.bootstrap_admin_username", "admin")
+	viper.SetDefault("server.rate_limit_rps", 20)
+	viper.SetDefault("server.rate_limit_burst", 40)
 
 	viper.SetDefault("log.level", "info")
 	viper.SetDefault("log.format", "console")

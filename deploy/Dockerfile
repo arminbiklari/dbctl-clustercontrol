@@ -49,7 +49,8 @@ LABEL org.opencontainers.image.title="dbctld-omnibus" \
 # Install nginx and supervisord for process management.
 RUN apk add --no-cache nginx supervisor ca-certificates tzdata wget curl && \
     mkdir -p /run/nginx /etc/supervisor.d /var/log/supervisor \
-             /etc/dbctl /var/log/dbctl /var/log/nginx
+             /etc/dbctl /var/log/dbctl /var/log/nginx && \
+    mkdir -p /data/dbctl/tls && chmod 700 /data/dbctl/tls
 
 # Copy compiled binary.
 COPY --from=backend-builder /app/dbctld /usr/local/bin/dbctld
@@ -76,11 +77,17 @@ ENV DBCTL_DB_HOST=127.0.0.1 \
     DBCTL_DB_USER=dbctld \
     DBCTL_DB_PASSWORD=changeme \
     DBCTL_ENCRYPTION_KEY="" \
+    # REQUIRED at runtime — no default intentionally.
+    # Pass: -e DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+    DBCTL_SERVER_API_KEY="" \
+    # TLS auto-cert dir: self-signed cert is stored here when tls_enabled=true
+    # and no cert/key paths are configured. Mount a volume to persist across restarts.
+    DBCTL_SERVER_TLS_AUTO_CERT_DIR=/data/dbctl/tls \
     CONFIG_PATH=/etc/dbctl/config.yaml \
     LOG_LEVEL=info \
     LOG_FORMAT=json
 
-VOLUME ["/var/lib/postgresql/data", "/var/log/dbctl", "/var/log/nginx"]
+VOLUME ["/var/lib/postgresql/data", "/var/log/dbctl", "/var/log/nginx", "/data/dbctl/tls"]
 
 EXPOSE 80 8081 5432
 

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/auth"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/crypto"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
@@ -22,6 +24,7 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/scheduler"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/tlsutil"
 	vaultpkg "gitlab.ecoex.ir/a.biklari/dbctl/internal/vault"
 )
 
@@ -65,6 +68,13 @@ func run(cmd *cobra.Command, args []string) error {
 	cfg, err := config.Load(cfgFile)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
+	}
+
+	// Fail closed: an empty API key previously skipped auth middleware entirely,
+	// leaving every endpoint public (OWASP A07). Require an explicit key.
+	if cfg.Server.APIKey == "" {
+		return fmt.Errorf("server.api_key is required and must be non-empty; " +
+			"set it in config.yaml or via DBCTL_SERVER_API_KEY (generate one with: openssl rand -base64 32)")
 	}
 
 	log, err := logger.New(cfg.Log.Level, cfg.Log.Format, cfg.Log.File)
@@ -151,12 +161,64 @@ func run(cmd *cobra.Command, args []string) error {
 	clientOpts := mysqlclient.DefaultClientOptions()
 	factory := mysqlclient.NewNodeClientFactory(clientOpts)
 
+	// TLS auto-cert: when tls_enabled=true but no cert/key files are supplied,
+	// generate (or reuse) a self-signed ECDSA P-256 certificate. The cert is
+	// stored in tls_auto_cert_dir so it survives restarts.
+	if cfg.Server.TLSEnabled && (cfg.Server.TLSCertFile == "" || cfg.Server.TLSKeyFile == "") {
+		autoCertDir := cfg.Server.TLSAutoCertDir
+		if autoCertDir == "" {
+			autoCertDir = "./tls"
+		}
+		certFile, keyFile, isNew, tlsErr := tlsutil.EnsureSelfSigned(autoCertDir)
+		if tlsErr != nil {
+			return fmt.Errorf("TLS auto-cert: %w", tlsErr)
+		}
+		if isNew {
+			log.Warn().
+				Str("cert", certFile).
+				Str("key", keyFile).
+				Msg("generated self-signed TLS certificate — add it to your trust store or supply a CA-signed cert for production")
+		} else {
+			log.Info().Str("cert", certFile).Str("key", keyFile).Msg("reusing existing self-signed TLS certificate")
+		}
+		cfg.Server.TLSCertFile = certFile
+		cfg.Server.TLSKeyFile = keyFile
+	}
+
 	srvCfg := api.DefaultServerConfig()
 	srvCfg.ListenAddr = cfg.Server.Listen
 	srvCfg.APIKey = cfg.Server.APIKey
+	srvCfg.TLSCertFile = cfg.Server.TLSCertFile
+	srvCfg.TLSKeyFile = cfg.Server.TLSKeyFile
+	srvCfg.AllowedOrigins = cfg.Server.AllowedOrigins
+	srvCfg.RateLimitRPS = cfg.Server.RateLimitRPS
+	srvCfg.RateLimitBurst = cfg.Server.RateLimitBurst
 
 	// Cipher reuses the store encryption key for PMM password storage.
 	cipher := loadCipher(cfg.Credentials.EncryptionKeyEnv, log)
+
+	// Local user authentication (login → JWT + refresh cookie).
+	jwtSecret, ephemeral := resolveJWTSecret(cfg.Server.JWTSecret)
+	if ephemeral {
+		log.Warn().Msg("server.jwt_secret not set — generated an ephemeral signing key; " +
+			"user sessions will not survive a restart. Set DBCTL_SERVER_JWT_SECRET in production")
+	}
+	authSvc := auth.NewService(auth.NewStore(pool.Pool), jwtSecret)
+
+	bootstrapUser := cfg.Server.BootstrapAdminUsername
+	if bootstrapUser == "" {
+		bootstrapUser = "admin"
+	}
+	initialPwd, err := authSvc.BootstrapAdmin(ctx, bootstrapUser)
+	if err != nil {
+		return fmt.Errorf("bootstrapping initial admin: %w", err)
+	}
+	if initialPwd != "" {
+		log.Warn().
+			Str("username", bootstrapUser).
+			Str("password", initialPwd).
+			Msg("════ INITIAL ADMIN CREATED ════ log in with this one-time password, then change it immediately")
+	}
 
 	deps := &api.Dependencies{
 		Repo:     repo,
@@ -169,6 +231,7 @@ func run(cmd *cobra.Command, args []string) error {
 		AuditLog: audit.NewLogger(10000),
 		Executor: query.NewExecutor(),
 		Cipher:   cipher,
+		Auth:     authSvc,
 	}
 
 	// Background collection scheduler — snapshots MySQL state into PostgreSQL so
@@ -210,10 +273,13 @@ func run(cmd *cobra.Command, args []string) error {
 	log.Info().Msg("building HTTP server…")
 	srv := api.New(srvCfg, deps)
 
+	scheme := "http"
+	if cfg.Server.TLSCertFile != "" && cfg.Server.TLSKeyFile != "" {
+		scheme = "https" // auto-cert path sets TLSCertFile before we reach here
+	}
 	log.Info().
-		Str("ui", "http://"+cfg.Server.Listen).
-		Str("api", "http://"+cfg.Server.Listen+"/api/v1").
-		Bool("auth", cfg.Server.APIKey != "").
+		Str("ui", scheme+"://"+cfg.Server.Listen).
+		Str("api", scheme+"://"+cfg.Server.Listen+"/api/v1").
 		Msg("dbctld ready")
 
 	return srv.Start(ctx)
@@ -230,9 +296,13 @@ func loadCipher(envVar string, log *logger.Logger) *crypto.Cipher {
 	if raw == "" {
 		return nil
 	}
+	// Require a valid base64-encoded key. Falling back to the raw string would
+	// silently accept weak/short keys that defeat the 32-byte AES-256 guarantee
+	// (CWE-321), so a malformed value disables PMM storage instead.
 	key, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
-		key = []byte(raw)
+		log.Warn().Str("env", envVar).Msg("encryption key is not valid base64 — PMM password storage disabled")
+		return nil
 	}
 	if len(key) != 32 {
 		log.Warn().Str("env", envVar).Msg("encryption key not 32 bytes — PMM password storage disabled")
@@ -244,6 +314,23 @@ func loadCipher(envVar string, log *logger.Logger) *crypto.Cipher {
 		return nil
 	}
 	return c
+}
+
+// resolveJWTSecret returns the access-token signing key. A configured secret is
+// used as-is (UTF-8 bytes); otherwise a 32-byte random key is generated and the
+// ephemeral flag is set so the caller can warn that sessions won't survive a
+// restart.
+func resolveJWTSecret(configured string) (secret []byte, ephemeral bool) {
+	if configured != "" {
+		return []byte(configured), false
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand failure is fatal-adjacent; fall back to a fixed-length
+		// derived value so the server can still start (dev only).
+		copy(b, []byte("dbctl-ephemeral-fallback-key-0000"))
+	}
+	return b, true
 }
 
 // lagThreshold returns the configured replication-lag breach threshold in seconds,

@@ -14,8 +14,10 @@ services:
       POSTGRES_PASSWORD: ${DBCTL_DB_PASSWORD:-devpassword}
     volumes:
       - postgres-data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
+    # Do NOT expose port 5432 on the host — PostgreSQL is internal-only.
+    # If you need direct psql access, use: docker exec -it dbctl-postgres psql -U dbctld
+    expose:
+      - "5432"
     networks:
       - dbctl-network
     healthcheck:
@@ -51,17 +53,25 @@ services:
     expose:
       - "8081"
     environment:
-      # PostgreSQL config store
+      # ── Auth (REQUIRED) ──────────────────────────────────────────────────────
+      # The daemon refuses to start if this is empty.
+      # Generate: export DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+      DBCTL_SERVER_API_KEY: ${DBCTL_SERVER_API_KEY:?DBCTL_SERVER_API_KEY is required — see README}
+
+      # ── PostgreSQL config store ───────────────────────────────────────────────
       DBCTL_DB_USER: dbctld
-      DBCTL_DB_PASSWORD: ${DBCTL_DB_PASSWORD:-devpassword}
-      # Credential backend: "store" (dev) or "vault_db_engine" (production)
-      # For store backend, set the encryption key:
+      DBCTL_DB_PASSWORD: ${DBCTL_DB_PASSWORD:?DBCTL_DB_PASSWORD is required}
+
+      # ── Credential backend ────────────────────────────────────────────────────
+      # "store" (default, dev) — AES-256-GCM encrypted in PostgreSQL.
+      # Generate: export DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
       DBCTL_ENCRYPTION_KEY: ${DBCTL_ENCRYPTION_KEY:-}
-      # For vault_db_engine backend, set vault token or AppRole:
+      # "vault_db_engine" (production) — dynamic Vault credentials.
       VAULT_TOKEN: ${VAULT_TOKEN:-}
       VAULT_ROLE_ID: ${VAULT_ROLE_ID:-}
       VAULT_SECRET_ID: ${VAULT_SECRET_ID:-}
-      # Logging
+
+      # ── Logging ───────────────────────────────────────────────────────────────
       LOG_LEVEL: ${LOG_LEVEL:-info}
       LOG_FORMAT: ${LOG_FORMAT:-json}
     volumes:

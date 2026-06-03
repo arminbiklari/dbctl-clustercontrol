@@ -17,7 +17,7 @@ vi.mock('@/stores/auth', () => ({
     user: {
       username: 'testuser',
       role: 'admin',
-      clusters: ['cluster1', 'cluster2'],
+      clusters: ['*'], // wildcard ACL — sees every cluster (matches bootstrap admin)
     },
   }),
 }));

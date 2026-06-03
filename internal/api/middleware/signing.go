@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -9,6 +10,14 @@ import (
 	"net/http"
 	"time"
 )
+
+// maxSignedBody caps the request body read during signature verification to
+// guard against memory-exhaustion DoS (CWE-770).
+const maxSignedBody = 10 << 20 // 10 MiB
+
+// signatureWindow is the maximum age of a signed request. A short window limits
+// the replay surface (CWE-294).
+const signatureWindow = 30 * time.Second
 
 // RequestSignerMiddleware validates HMAC-SHA256 request signatures
 // Expects headers: X-API-Key, X-Signature, X-Timestamp
@@ -44,22 +53,29 @@ func RequestSignerMiddleware(secret string) func(http.Handler) http.Handler {
 				return
 			}
 
-			if time.Since(ts) > 5*time.Minute {
-				http.Error(w, "request timestamp too old", http.StatusUnauthorized)
+			// Reject both future-dated and stale timestamps; the absolute value
+			// keeps the replay window symmetric around server time.
+			if age := time.Since(ts); age > signatureWindow || age < -signatureWindow {
+				http.Error(w, "request timestamp outside allowed window", http.StatusUnauthorized)
 				return
 			}
 
-			// Read and verify body signature
-			body, err := io.ReadAll(r.Body)
+			// Read and verify body signature, bounding the read to avoid OOM.
+			body, err := io.ReadAll(io.LimitReader(r.Body, maxSignedBody))
 			if err != nil {
 				http.Error(w, "failed to read request body", http.StatusBadRequest)
 				return
 			}
 
-			// Calculate expected signature
+			// Calculate expected signature. The canonical path includes the raw
+			// query string so query parameters cannot be tampered with in transit.
+			path := r.URL.Path
+			if r.URL.RawQuery != "" {
+				path += "?" + r.URL.RawQuery
+			}
 			message := fmt.Sprintf("%s\n%s\n%s\n%s",
 				r.Method,
-				r.URL.Path,
+				path,
 				string(body),
 				timestamp,
 			)
@@ -72,8 +88,8 @@ func RequestSignerMiddleware(secret string) func(http.Handler) http.Handler {
 				return
 			}
 
-			// Restore body for handler
-			r.Body = io.NopCloser(io.NopCloser(io.Reader(io.MultiReader())))
+			// Restore body so downstream handlers can read it.
+			r.Body = io.NopCloser(bytes.NewReader(body))
 
 			next.ServeHTTP(w, r)
 		})

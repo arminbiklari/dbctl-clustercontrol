@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api/handlers"
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/auth"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/crypto"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
@@ -29,15 +31,30 @@ type ServerConfig struct {
 	ReadTimeout  time.Duration
 	WriteTimeout time.Duration
 	IdleTimeout  time.Duration
+
+	// TLSCertFile/TLSKeyFile enable in-process HTTPS (TLS 1.3). When empty the
+	// server listens over plain HTTP, which is the expected mode when TLS is
+	// terminated by a fronting proxy (nginx).
+	TLSCertFile string
+	TLSKeyFile  string
+
+	// AllowedOrigins is the CORS allow-list. Empty means same-origin only.
+	AllowedOrigins []string
+
+	// RateLimitRPS / RateLimitBurst bound requests per client IP.
+	RateLimitRPS   float64
+	RateLimitBurst int
 }
 
 // DefaultServerConfig returns sensible defaults.
 func DefaultServerConfig() ServerConfig {
 	return ServerConfig{
-		ListenAddr:   "0.0.0.0:8081",
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 60 * time.Second,
-		IdleTimeout:  120 * time.Second,
+		ListenAddr:     "0.0.0.0:8081",
+		ReadTimeout:    15 * time.Second,
+		WriteTimeout:   60 * time.Second,
+		IdleTimeout:    120 * time.Second,
+		RateLimitRPS:   20,
+		RateLimitBurst: 40,
 	}
 }
 
@@ -55,6 +72,8 @@ type Dependencies struct {
 	// Cipher encrypts/decrypts app-level secrets (e.g. PMM password). May be nil
 	// when no encryption key is configured.
 	Cipher *crypto.Cipher
+	// Auth provides local user authentication (login, JWT, refresh, user CRUD).
+	Auth *auth.Service
 	// Tasks controls the scheduled-task definitions (list/edit/run-now). Nil when
 	// the collection scheduler is disabled.
 	Tasks handlers.TaskController
@@ -75,15 +94,63 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
+	r.Use(apimiddleware.SecurityHeaders)
+	if rps := cfg.RateLimitRPS; rps > 0 {
+		r.Use(apimiddleware.RateLimit(rps, cfg.RateLimitBurst))
+	}
+	if len(cfg.AllowedOrigins) > 0 {
+		r.Use(apimiddleware.CORS(cfg.AllowedOrigins))
+	}
 	r.Use(middleware.Timeout(55 * time.Second))
 	r.Use(loggingMiddleware(deps.Log))
 
-	if cfg.APIKey != "" {
-		r.Use(apimiddleware.APIKeyAuth(cfg.APIKey))
+	// Authentication is mandatory and fails closed: every /api request must
+	// carry either a Bearer access token (interactive user) or the static
+	// X-API-Key (machine client). The daemon refuses to start without an API
+	// key (see cmd/dbctld/app).
+	var verifier apimiddleware.TokenVerifier
+	if deps.Auth != nil {
+		verifier = tokenVerifier{deps.Auth}
 	}
+	r.Use(apimiddleware.Authenticator(cfg.APIKey, verifier))
+
+	// Role tiers for authorization. The principal's role comes from the verified
+	// JWT (or admin for the machine API key). These gate writes by privilege.
+	adminOnly := apimiddleware.RBACMiddleware(apimiddleware.RoleAdmin)
+	dbaUp := apimiddleware.RBACMiddleware(apimiddleware.RoleDBA, apimiddleware.RoleAdmin)
+	opUp := apimiddleware.RBACMiddleware(apimiddleware.RoleOperator, apimiddleware.RoleDBA, apimiddleware.RoleAdmin)
+
+	// clusterAccess enforces each user's per-cluster ACL on every /{cluster}/…
+	// route: a user may only act on clusters in their Clusters list (or "*").
+	clusterAccess := apimiddleware.ClusterAccessMiddleware(deps.Log)
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/health", healthHandler)
+
+		// ── Authentication ────────────────────────────────────────────────
+		// login/refresh/logout are public (see middleware isPublicPath); me and
+		// password change require a valid access token.
+		if deps.Auth != nil {
+			authH := handlers.NewAuthHandler(deps.Auth, deps.Log)
+			r.Route("/auth", func(r chi.Router) {
+				r.Post("/login", authH.Login)
+				r.Post("/refresh", authH.Refresh)
+				r.Post("/logout", authH.Logout)
+				r.Get("/me", authH.Me)
+				r.Put("/me/password", authH.ChangePassword)
+			})
+
+			// ── Local user administration (admin only) ────────────────────
+			accountH := handlers.NewAccountHandler(deps.Auth, deps.Log)
+			r.Route("/admin/users", func(r chi.Router) {
+				r.Use(adminOnly)
+				r.Get("/", accountH.List)
+				r.Post("/", accountH.Create)
+				r.Put("/{id}", accountH.Update)
+				r.Delete("/{id}", accountH.Delete)
+				r.Post("/{id}/reset-password", accountH.ResetPassword)
+			})
+		}
 
 		// ── Read handlers ──────────────────────────────────────────────────
 		clusterH := handlers.NewClusterHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
@@ -103,12 +170,13 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 
 		r.Route("/clusters", func(r chi.Router) {
 			r.Get("/", clusterH.List)
-			r.Post("/", adminClusterH.CreateCluster)
+			r.With(adminOnly).Post("/", adminClusterH.CreateCluster)
 
 			r.Route("/{cluster}", func(r chi.Router) {
+				r.Use(clusterAccess)
 				r.Get("/", clusterH.Get)
-				r.Put("/", adminClusterH.UpdateCluster)
-				r.Delete("/", adminClusterH.DeleteCluster)
+				r.With(adminOnly).Put("/", adminClusterH.UpdateCluster)
+				r.With(adminOnly).Delete("/", adminClusterH.DeleteCluster)
 
 				r.Get("/status", clusterH.Status)
 				r.Get("/metrics", metricsH.GetMetrics)
@@ -117,25 +185,25 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 
 				r.Route("/nodes", func(r chi.Router) {
 					r.Get("/", clusterH.ListNodes)
-					r.Post("/", adminClusterH.AddNode)
+					r.With(adminOnly).Post("/", adminClusterH.AddNode)
 					r.Get("/{hostname}", nodeH.GetNodeDetail)
-					r.Put("/{hostname}", adminClusterH.UpdateNode)
-					r.Delete("/{hostname}", adminClusterH.DeleteNode)
-					r.Post("/{hostname}/action", nodeH.NodeAction)
+					r.With(adminOnly).Put("/{hostname}", adminClusterH.UpdateNode)
+					r.With(adminOnly).Delete("/{hostname}", adminClusterH.DeleteNode)
+					r.With(opUp).Post("/{hostname}/action", nodeH.NodeAction)
 					r.Get("/{hostname}/variables", nodeH.GetVariables)
-					r.Post("/{hostname}/variables", nodeH.SetVariable)
+					r.With(opUp).Post("/{hostname}/variables", nodeH.SetVariable)
 					r.Get("/{hostname}/variables/history", nodeH.GetVariableHistory)
-					r.Post("/{hostname}/query", queryH.ExecuteQuery)
+					r.With(dbaUp).Post("/{hostname}/query", queryH.ExecuteQuery)
 					r.Get("/{hostname}/processlist", processlistH.GetProcessList)
-					r.Post("/{hostname}/processlist/{id}/kill", processlistH.KillProcess)
+					r.With(opUp).Post("/{hostname}/processlist/{id}/kill", processlistH.KillProcess)
 					r.Get("/{hostname}/schemas", schemaH.ListSchemas)
 					r.Get("/{hostname}/innodb-status", metricsH.GetInnoDBStatus)
 					r.Get("/{hostname}/slow-queries", slowQueryH.GetSlowQueries)
-					r.Post("/{hostname}/slow-queries/snapshot", slowQueryH.TakeSnapshot)
+					r.With(opUp).Post("/{hostname}/slow-queries/snapshot", slowQueryH.TakeSnapshot)
 					r.Get("/{hostname}/advisor", advisorH.GetAdvice)
 					r.Route("/{hostname}/schemas/{db}/tables", func(r chi.Router) {
 						r.Get("/", schemaH.ListTables)
-						r.Post("/snapshot", schemaH.SnapshotTables)
+						r.With(opUp).Post("/snapshot", schemaH.SnapshotTables)
 						r.Get("/history", schemaH.GetTableHistory)
 						r.Get("/{table}/indexes", schemaH.GetIndexes)
 						r.Get("/{table}/ddl", schemaH.GetTableDDL)
@@ -145,35 +213,38 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 				r.Get("/slow-queries/history", slowQueryH.GetHistory)
 
 				r.Route("/credentials", func(r chi.Router) {
-					r.Put("/", adminClusterH.SetCredentials)
-					r.Get("/test", adminClusterH.TestCredentials)
+					r.With(adminOnly).Put("/", adminClusterH.SetCredentials)
+					r.With(adminOnly).Get("/test", adminClusterH.TestCredentials)
 				})
 			})
 		})
 
 		replH := handlers.NewReplicationHandler(deps.Repo, deps.Factory, deps.Creds, deps.Jobs, deps.Log)
 		r.Route("/clusters/{cluster}/replication", func(r chi.Router) {
+			r.Use(clusterAccess)
 			r.Get("/", replH.Status)
 			r.Get("/candidates", replH.Candidates)
-			r.Post("/change-master", replH.ChangeMaster)
+			r.With(opUp).Post("/change-master", replH.ChangeMaster)
 			r.Post("/change-master/dry-run", replH.ChangeMasterDryRun)
 		})
 
 		r.Route("/clusters/{cluster}/nodes/{hostname}/replication", func(r chi.Router) {
-			r.Post("/delay", replH.SetReplicationDelay)
-			r.Post("/stop", replH.StopReplica)
-			r.Post("/start", replH.StartReplica)
+			r.Use(clusterAccess)
+			r.With(opUp).Post("/delay", replH.SetReplicationDelay)
+			r.With(opUp).Post("/stop", replH.StopReplica)
+			r.With(opUp).Post("/start", replH.StartReplica)
 		})
 
 		userH := handlers.NewUserHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		r.Route("/clusters/{cluster}/users", func(r chi.Router) {
+			r.Use(clusterAccess)
 			r.Get("/", userH.List)
-			r.Post("/", userH.Create)
+			r.With(opUp).Post("/", userH.Create)
 			r.Get("/{username}/grants", userH.Grants)
-			r.Delete("/{username}", userH.Drop)
-			r.Post("/{username}/grants", userH.Grant)
-			r.Delete("/{username}/grants", userH.Revoke)
-			r.Put("/{username}/password", userH.ChangePassword)
+			r.With(opUp).Delete("/{username}", userH.Drop)
+			r.With(opUp).Post("/{username}/grants", userH.Grant)
+			r.With(opUp).Delete("/{username}/grants", userH.Revoke)
+			r.With(opUp).Put("/{username}/password", userH.ChangePassword)
 		})
 
 		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo, deps.Tasks)
@@ -211,12 +282,12 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		// ── Application settings (PMM integration) ────────────────────────
 		r.Route("/admin/settings/pmm", func(r chi.Router) {
 			r.Get("/", settingsH.GetPMMSettings)
-			r.Put("/", settingsH.UpdatePMMSettings)
-			r.Post("/test", settingsH.TestPMMConnection)
+			r.With(adminOnly).Put("/", settingsH.UpdatePMMSettings)
+			r.With(adminOnly).Post("/test", settingsH.TestPMMConnection)
 		})
 		r.Route("/admin/settings/advisor", func(r chi.Router) {
 			r.Get("/", settingsH.GetAdvisorSettings)
-			r.Put("/", settingsH.UpdateAdvisorSettings)
+			r.With(adminOnly).Put("/", settingsH.UpdateAdvisorSettings)
 		})
 	})
 
@@ -230,17 +301,29 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		WriteTimeout: cfg.WriteTimeout,
 		IdleTimeout:  cfg.IdleTimeout,
 	}
+	if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
+		httpSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+	}
 
 	return &Server{cfg: cfg, http: httpSrv, log: deps.Log, deps: deps}
 }
 
-// Start begins serving. Blocks until ctx is cancelled.
+// Start begins serving. Blocks until ctx is cancelled. When TLS cert/key are
+// configured it serves HTTPS (TLS 1.3 minimum); otherwise plain HTTP for
+// deployments where TLS is terminated upstream.
 func (s *Server) Start(ctx context.Context) error {
-	s.log.Info().Str("addr", s.cfg.ListenAddr).Msg("dbctld listening")
+	tlsEnabled := s.cfg.TLSCertFile != "" && s.cfg.TLSKeyFile != ""
+	s.log.Info().Str("addr", s.cfg.ListenAddr).Bool("tls", tlsEnabled).Msg("dbctld listening")
 
 	errCh := make(chan error, 1)
 	go func() {
-		if err := s.http.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		var err error
+		if tlsEnabled {
+			err = s.http.ListenAndServeTLS(s.cfg.TLSCertFile, s.cfg.TLSKeyFile)
+		} else {
+			err = s.http.ListenAndServe()
+		}
+		if err != nil && err != http.ErrServerClosed {
 			errCh <- err
 		}
 	}()
@@ -254,6 +337,19 @@ func (s *Server) Start(ctx context.Context) error {
 	case err := <-errCh:
 		return err
 	}
+}
+
+// tokenVerifier adapts *auth.Service to the middleware's TokenVerifier
+// interface, flattening verified claims into the primitive tuple the middleware
+// consumes. This keeps the middleware free of an auth-package dependency.
+type tokenVerifier struct{ svc *auth.Service }
+
+func (v tokenVerifier) VerifyAccessToken(token string) (role string, clusters []string, subject string, err error) {
+	c, err := v.svc.VerifyAccessToken(token)
+	if err != nil {
+		return "", nil, "", err
+	}
+	return string(c.Role), c.Clusters, c.Subject, nil
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
