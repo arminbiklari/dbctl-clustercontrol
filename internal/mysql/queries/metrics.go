@@ -9,6 +9,7 @@ WHERE Variable_name IN (
     'Uptime',
     'Threads_connected',
     'Threads_running',
+    'Queries',
     'Questions',
     'Slow_queries',
     'Com_select',

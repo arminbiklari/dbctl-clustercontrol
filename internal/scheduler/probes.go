@@ -22,11 +22,21 @@ type clusterPollProbe struct {
 	repo     store.ClusterRepo
 	interval time.Duration
 	log      *logger.Logger
+
+	// delta tracking for accurate per-interval QPS (keyed by node hostname)
+	prevQueries map[string]int64
+	prevAt      map[string]time.Time
 }
 
 // NewClusterPollProbe collects per-node status + global-status counters on interval.
 func NewClusterPollProbe(repo store.ClusterRepo, interval time.Duration, log *logger.Logger) NodeCollector {
-	return &clusterPollProbe{repo: repo, interval: interval, log: log}
+	return &clusterPollProbe{
+		repo:        repo,
+		interval:    interval,
+		log:         log,
+		prevQueries: make(map[string]int64),
+		prevAt:      make(map[string]time.Time),
+	}
 }
 
 func (p *clusterPollProbe) Key() string                  { return "cluster_poll" }
@@ -90,11 +100,18 @@ func (p *clusterPollProbe) RunNode(ctx context.Context, run *Run, clusterName st
 		ms.ThreadsRunning = mget(stats, "Threads_running")
 		ms.Questions = mget(stats, "Questions")
 		ms.SlowQueries = mget(stats, "Slow_queries")
-		if up, ok := stats["Uptime"]; ok && up > 0 {
-			if q, ok := stats["Questions"]; ok {
-				qps := float64(q) / float64(up)
-				ms.QPS = &qps
+		// Use Queries (includes replicated SQL thread) for QPS, computed as
+		// delta between consecutive polls so it reflects current throughput.
+		if cur, ok := stats["Queries"]; ok {
+			if prev, hasPrev := p.prevQueries[node.Hostname]; hasPrev {
+				elapsed := at.Sub(p.prevAt[node.Hostname]).Seconds()
+				if elapsed > 0 && cur >= prev {
+					qps := float64(cur-prev) / elapsed
+					ms.QPS = &qps
+				}
 			}
+			p.prevQueries[node.Hostname] = cur
+			p.prevAt[node.Hostname] = at
 		}
 		gotMetrics = true
 	} else {
