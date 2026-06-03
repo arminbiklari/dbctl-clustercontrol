@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { binlogAPI } from '@/api/endpoints';
-import { RefreshCw, Info } from 'lucide-react';
+import Refresh from '@mui/icons-material/Refresh';
+import InfoIcon from '@mui/icons-material/Info';
 
 interface Props { cluster: string; }
 
@@ -35,7 +36,7 @@ export default function BinlogViewer({ cluster }: Props) {
       axiosErr?.response?.status === 503;
     return (
       <div className="flex items-start gap-3 p-4 rounded-lg bg-db-surface border border-db-danger text-sm">
-        <Info className="w-5 h-5 text-db-danger mt-0.5 shrink-0" />
+        <InfoIcon className="w-5 h-5 text-db-danger mt-0.5 shrink-0" />
         <div>
           <strong className="text-db-danger">{isCredential ? 'Credential Error' : 'Binlog Unavailable'}</strong>
           <p className="text-db-muted mt-1">{isCredential
@@ -58,7 +59,7 @@ export default function BinlogViewer({ cluster }: Props) {
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-xs font-semibold uppercase text-db-muted">Master Binlog</h3>
           <button onClick={handleRefresh} className="p-1.5 hover:bg-db-border rounded">
-            <RefreshCw className="w-4 h-4 text-db-accent" />
+            <Refresh className="w-4 h-4 text-db-accent" />
           </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -152,7 +153,7 @@ export default function BinlogViewer({ cluster }: Props) {
           </div>
         ) : (
           <div className="px-4 py-6 flex items-start gap-3 text-sm text-db-muted">
-            <Info className="w-4 h-4 mt-0.5 shrink-0 text-db-accent" />
+            <InfoIcon className="w-4 h-4 mt-0.5 shrink-0 text-db-accent" />
             <span>
               No events available. This can happen when binary logging is disabled,
               the current log is empty, or the replication user lacks{' '}

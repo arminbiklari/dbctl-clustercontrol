@@ -14,9 +14,13 @@ import IconButton from '@mui/material/IconButton';
 import Tooltip from '@mui/material/Tooltip';
 import LinearProgress from '@mui/material/LinearProgress';
 import Switch from '@mui/material/Switch';
-import {
-  Refresh, PlayArrow, Edit, Cancel, Sync, HourglassEmpty, Block,
-} from '@mui/icons-material';
+import Refresh from '@mui/icons-material/Refresh';
+import PlayArrow from '@mui/icons-material/PlayArrow';
+import Edit from '@mui/icons-material/Edit';
+import Cancel from '@mui/icons-material/Cancel';
+import Sync from '@mui/icons-material/Sync';
+import HourglassEmpty from '@mui/icons-material/HourglassEmpty';
+import Block from '@mui/icons-material/Block';
 
 // scheduleLabel renders interval_seconds the way Nexus shows it.
 function scheduleLabel(sec: number): string {

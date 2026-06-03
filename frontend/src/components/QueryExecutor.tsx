@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { queryAPI, nodesAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
-import { Play, AlertTriangle, Download } from 'lucide-react';
+import PlayArrow from '@mui/icons-material/PlayArrow';
+import Warning from '@mui/icons-material/Warning';
+import Download from '@mui/icons-material/Download';
 import RefreshButton from './RefreshButton';
 
 interface Props { cluster: string; }
@@ -64,7 +66,7 @@ export default function QueryExecutor({ cluster }: Props) {
   if (!canExecute) {
     return (
       <div className="bg-db-surface border border-db-danger rounded-lg p-6 text-center">
-        <AlertTriangle className="w-12 h-12 text-db-danger mx-auto mb-3" />
+        <Warning className="w-12 h-12 text-db-danger mx-auto mb-3" />
         <h3 className="text-lg font-semibold text-db-text mb-2">Access Denied</h3>
         <p className="text-db-muted">Only DBA and Admin roles can execute queries.</p>
       </div>
@@ -165,7 +167,7 @@ export default function QueryExecutor({ cluster }: Props) {
           disabled={executeQuery.isPending || !selectedNode}
           className="flex items-center gap-2 px-5 py-2 rounded bg-db-accent text-white hover:opacity-90 disabled:opacity-50 font-medium"
         >
-          <Play className="w-4 h-4" />
+          <PlayArrow className="w-4 h-4" />
           {executeQuery.isPending ? 'Executing…' : 'Execute'}
         </button>
       </div>

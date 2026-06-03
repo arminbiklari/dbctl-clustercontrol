@@ -1,28 +1,29 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider, CssBaseline } from '@mui/material';
 import { dbctlTheme } from './theme';
 import Layout from './components/Layout';
 import Login from './components/Login';
 import ClusterSelector from './components/ClusterSelector';
-import StatusDashboard from './components/StatusDashboard';
-import NodeManagement from './components/NodeManagement';
-import BinlogViewer from './components/BinlogViewer';
-import QueryExecutor from './components/QueryExecutor';
-import ReplicationPanel from './components/ReplicationPanel';
-import TasksPanel from './components/TasksPanel';
-import { VariablesEditor } from './components/VariablesEditor';
-import { ProcessList } from './components/ProcessList';
-import { SchemaExplorer } from './components/SchemaExplorer';
-import { SlowQueryAnalyzer } from './components/SlowQueryAnalyzer';
-import { PerformanceAdvisor } from './components/PerformanceAdvisor';
-import { UserManagement } from './components/UserManagement';
-import { AuditLog } from './components/AuditLog';
-import SettingsPage from './pages/SettingsPage';
 import Logo from './components/Logo';
 import { useAuthStore } from './stores/auth';
 import { useClusterStore } from './stores/cluster';
 import './styles/globals.css';
+
+const StatusDashboard  = lazy(() => import('./components/StatusDashboard'));
+const NodeManagement   = lazy(() => import('./components/NodeManagement'));
+const BinlogViewer     = lazy(() => import('./components/BinlogViewer'));
+const QueryExecutor    = lazy(() => import('./components/QueryExecutor'));
+const ReplicationPanel = lazy(() => import('./components/ReplicationPanel'));
+const TasksPanel       = lazy(() => import('./components/TasksPanel'));
+const VariablesEditor  = lazy(() => import('./components/VariablesEditor').then(m => ({ default: m.VariablesEditor })));
+const ProcessList      = lazy(() => import('./components/ProcessList').then(m => ({ default: m.ProcessList })));
+const SchemaExplorer   = lazy(() => import('./components/SchemaExplorer').then(m => ({ default: m.SchemaExplorer })));
+const SlowQueryAnalyzer= lazy(() => import('./components/SlowQueryAnalyzer').then(m => ({ default: m.SlowQueryAnalyzer })));
+const PerformanceAdvisor= lazy(() => import('./components/PerformanceAdvisor').then(m => ({ default: m.PerformanceAdvisor })));
+const UserManagement   = lazy(() => import('./components/UserManagement').then(m => ({ default: m.UserManagement })));
+const AuditLog         = lazy(() => import('./components/AuditLog').then(m => ({ default: m.AuditLog })));
+const SettingsPage     = lazy(() => import('./pages/SettingsPage'));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -242,42 +243,44 @@ function App() {
 
             {/* Content area */}
             <div className="flex-1 overflow-y-auto p-6 bg-db-bg">
-              {currentView === 'settings' ? (
-                <SettingsPage />
-              ) : !selectedCluster ? (
-                <div className="flex items-center justify-center h-full text-center">
-                  <div>
-                    <p className="text-3xl mb-4">⚡</p>
-                    <p className="text-db-muted">Select a cluster from the sidebar to begin</p>
-                    <p className="text-xs text-db-muted mt-2">
-                      No clusters? Go to{' '}
-                      <button
-                        onClick={() => setCurrentView('settings')}
-                        className="text-db-accent underline"
-                      >
-                        Settings → Clusters
-                      </button>{' '}
-                      to add one.
-                    </p>
+              <Suspense fallback={<div className="flex items-center justify-center h-full"><div className="text-db-muted text-sm">Loading…</div></div>}>
+                {currentView === 'settings' ? (
+                  <SettingsPage />
+                ) : !selectedCluster ? (
+                  <div className="flex items-center justify-center h-full text-center">
+                    <div>
+                      <p className="text-3xl mb-4">⚡</p>
+                      <p className="text-db-muted">Select a cluster from the sidebar to begin</p>
+                      <p className="text-xs text-db-muted mt-2">
+                        No clusters? Go to{' '}
+                        <button
+                          onClick={() => setCurrentView('settings')}
+                          className="text-db-accent underline"
+                        >
+                          Settings → Clusters
+                        </button>{' '}
+                        to add one.
+                      </p>
+                    </div>
                   </div>
-                </div>
-              ) : (
-                <>
-                  {currentView === 'dashboard' && <StatusDashboard cluster={selectedCluster} />}
-                  {currentView === 'nodes' && <NodeManagement cluster={selectedCluster} />}
-                  {currentView === 'binlog' && <BinlogViewer cluster={selectedCluster} />}
-                  {currentView === 'query' && <QueryExecutor cluster={selectedCluster} />}
-                  {currentView === 'replication' && <ReplicationPanel cluster={selectedCluster} />}
-                  {currentView === 'jobs' && <TasksPanel cluster={selectedCluster} />}
-                  {currentView === 'variables' && <VariablesEditor cluster={selectedCluster} />}
-                  {currentView === 'processlist' && <ProcessList cluster={selectedCluster} />}
-                  {currentView === 'schema' && <SchemaExplorer cluster={selectedCluster} />}
-                  {currentView === 'slowqueries' && <SlowQueryAnalyzer cluster={selectedCluster} />}
-                  {currentView === 'advisor' && <PerformanceAdvisor cluster={selectedCluster} />}
-                  {currentView === 'users' && <UserManagement cluster={selectedCluster} />}
-                  {currentView === 'audit' && <AuditLog />}
-                </>
-              )}
+                ) : (
+                  <>
+                    {currentView === 'dashboard' && <StatusDashboard cluster={selectedCluster} />}
+                    {currentView === 'nodes' && <NodeManagement cluster={selectedCluster} />}
+                    {currentView === 'binlog' && <BinlogViewer cluster={selectedCluster} />}
+                    {currentView === 'query' && <QueryExecutor cluster={selectedCluster} />}
+                    {currentView === 'replication' && <ReplicationPanel cluster={selectedCluster} />}
+                    {currentView === 'jobs' && <TasksPanel cluster={selectedCluster} />}
+                    {currentView === 'variables' && <VariablesEditor cluster={selectedCluster} />}
+                    {currentView === 'processlist' && <ProcessList cluster={selectedCluster} />}
+                    {currentView === 'schema' && <SchemaExplorer cluster={selectedCluster} />}
+                    {currentView === 'slowqueries' && <SlowQueryAnalyzer cluster={selectedCluster} />}
+                    {currentView === 'advisor' && <PerformanceAdvisor cluster={selectedCluster} />}
+                    {currentView === 'users' && <UserManagement cluster={selectedCluster} />}
+                    {currentView === 'audit' && <AuditLog />}
+                  </>
+                )}
+              </Suspense>
             </div>
           </div>
         }

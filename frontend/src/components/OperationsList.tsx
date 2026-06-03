@@ -9,10 +9,13 @@ import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
 import Collapse from '@mui/material/Collapse';
 import LinearProgress from '@mui/material/LinearProgress';
-import {
-  ExpandMore, ExpandLess, CheckCircle, Cancel,
-  HourglassEmpty, Sync, RadioButtonUnchecked,
-} from '@mui/icons-material';
+import ExpandMore from '@mui/icons-material/ExpandMore';
+import ExpandLess from '@mui/icons-material/ExpandLess';
+import CheckCircle from '@mui/icons-material/CheckCircle';
+import Cancel from '@mui/icons-material/Cancel';
+import HourglassEmpty from '@mui/icons-material/HourglassEmpty';
+import Sync from '@mui/icons-material/Sync';
+import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 
 function statusChip(status: Job['status']) {
   switch (status) {

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { clustersAPI } from '@/api/endpoints';
 import { useClusterStore } from '@/stores/cluster';
 import { useAuthStore } from '@/stores/auth';
-import { Search } from 'lucide-react';
+import Search from '@mui/icons-material/Search';
 
 interface ClusterSelectorProps {
   onClusterSelect?: () => void;

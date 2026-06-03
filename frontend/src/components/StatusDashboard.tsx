@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, lazy, Suspense } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { clustersAPI } from '@/api/endpoints';
 import { useReplicationHistory } from '@/hooks/useReplicationHistory';
@@ -16,13 +16,16 @@ import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
 import { LineChart } from '@mui/x-charts/LineChart';
 
-import {
-  AccessTime, FlashOn, PeopleAlt, Speed,
-  FiberManualRecord, Refresh,
-  ArrowDropUp, Troubleshoot,
-} from '@mui/icons-material';
+import AccessTime from '@mui/icons-material/AccessTime';
+import FlashOn from '@mui/icons-material/FlashOn';
+import PeopleAlt from '@mui/icons-material/PeopleAlt';
+import Speed from '@mui/icons-material/Speed';
+import FiberManualRecord from '@mui/icons-material/FiberManualRecord';
+import Refresh from '@mui/icons-material/Refresh';
+import ArrowDropUp from '@mui/icons-material/ArrowDropUp';
+import Troubleshoot from '@mui/icons-material/Troubleshoot';
 
-import NodeMetricsDialog from './Dashboard/NodeMetricsDialog';
+const NodeMetricsDialog = lazy(() => import('./Dashboard/NodeMetricsDialog'));
 import type { InstanceStatus } from '@/types';
 
 interface Props { cluster: string; }
@@ -530,13 +533,17 @@ export default function StatusDashboard({ cluster }: Props) {
         </CardContent>
       </Card>
 
-      {/* ── Per-node drill-down dialog ───────────────────────────────────── */}
-      <NodeMetricsDialog
-        open={drillDown !== null}
-        onClose={() => setDrillDown(null)}
-        metric={drillDown ?? 'lag'}
-        metrics={metrics}
-      />
+      {/* ── Per-node drill-down dialog (lazy — only loaded on first click) ── */}
+      {drillDown !== null && (
+        <Suspense fallback={null}>
+          <NodeMetricsDialog
+            open={drillDown !== null}
+            onClose={() => setDrillDown(null)}
+            metric={drillDown ?? 'lag'}
+            metrics={metrics}
+          />
+        </Suspense>
+      )}
     </Box>
   );
 }

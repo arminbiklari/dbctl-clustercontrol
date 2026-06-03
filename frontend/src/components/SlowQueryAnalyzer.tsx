@@ -2,7 +2,8 @@ import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import RefreshButton from './RefreshButton';
 import { slowQueryAPI, clustersAPI } from '@/api/endpoints';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import ExpandMore from '@mui/icons-material/ExpandMore';
+import ExpandLess from '@mui/icons-material/ExpandLess';
 
 interface SlowQueryAnalyzerProps {
   cluster: string;
@@ -223,9 +224,9 @@ export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster })
                   </div>
                 </div>
                 {expandedKey === rowKey ? (
-                  <ChevronUp className="w-4 h-4 text-gray-400 ml-2" />
+                  <ExpandLess className="w-4 h-4 text-gray-400 ml-2" />
                 ) : (
-                  <ChevronDown className="w-4 h-4 text-gray-400 ml-2" />
+                  <ExpandMore className="w-4 h-4 text-gray-400 ml-2" />
                 )}
               </button>
 

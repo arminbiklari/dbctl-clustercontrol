@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { replicationAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
-import { AlertTriangle, Zap } from 'lucide-react';
+import Warning from '@mui/icons-material/Warning';
+import FlashOn from '@mui/icons-material/FlashOn';
 import OperationsList from './OperationsList';
 import RefreshButton from './RefreshButton';
 import Card from '@mui/material/Card';
@@ -68,7 +69,7 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
     <div className="space-y-6">
       {!canExecute && (
         <div className="bg-db-danger bg-opacity-20 border border-db-danger rounded-lg p-4 flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-db-danger flex-shrink-0 mt-0.5" />
+          <Warning className="w-5 h-5 text-db-danger flex-shrink-0 mt-0.5" />
           <div>
             <p className="font-semibold text-db-danger">Permission Denied</p>
             <p className="text-sm text-db-muted mt-1">
@@ -81,7 +82,7 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
       {/* Change Master Form */}
       <div className="bg-db-surface border border-db-border rounded-lg p-6">
         <h2 className="text-db-text font-semibold mb-6 flex items-center gap-2">
-          <Zap className="w-5 h-5 text-db-warning" />
+          <FlashOn className="w-5 h-5 text-db-warning" />
           Change Master / Failover
         </h2>
 

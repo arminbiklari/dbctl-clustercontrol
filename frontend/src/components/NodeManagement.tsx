@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { clustersAPI } from '@/api/endpoints';
-import { Search, MoreVertical } from 'lucide-react';
+import Search from '@mui/icons-material/Search';
+import MoreVert from '@mui/icons-material/MoreVert';
 import RefreshButton from './RefreshButton';
 
 interface NodeManagementProps {
@@ -172,7 +173,7 @@ function NodeManagement({ cluster }: NodeManagementProps) {
                     className="p-1 hover:bg-db-border rounded transition-colors"
                     title="More actions"
                   >
-                    <MoreVertical className="w-4 h-4 text-db-muted" />
+                    <MoreVert className="w-4 h-4 text-db-muted" />
                   </button>
                 </td>
               </tr>

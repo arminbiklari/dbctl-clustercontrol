@@ -11,13 +11,13 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    sourcemap: true,
+    sourcemap: false,
     rollupOptions: {
       output: {
         manualChunks: {
           'react-vendor':  ['react', 'react-dom', 'react-router-dom'],
           'query-vendor':  ['@tanstack/react-query'],
-          'mui-vendor':    ['@mui/material', '@mui/icons-material'],
+          'mui-core':      ['@mui/material', '@mui/system'],
           'mui-charts':    ['@mui/x-charts'],
           'chart-vendor':  ['recharts'],
         },
