@@ -46,7 +46,7 @@ function duration(job: Job): string {
 // JobRow renders one async operation (change-master, kill, node action, …) with
 // expandable per-step detail. Exported for reuse alongside the Tasks table.
 export function JobRow({ job }: { job: Job }) {
-  const [open, setOpen] = useState(job.status === 'running' || job.status === 'failed');
+  const [open, setOpen] = useState(false);
   const isDryRun = job.type.toLowerCase().includes('dry') ||
     (job.steps ?? []).some(s => s.detail?.toLowerCase().includes('dry run'));
 
@@ -123,20 +123,24 @@ export function JobRow({ job }: { job: Job }) {
 
 interface Props {
   cluster?: string;
+  /** When set, only jobs whose type is in this list are shown. */
+  jobTypes?: string[];
   /** When true, render only the rows (no header) — used inside TasksPanel. */
   embedded?: boolean;
 }
 
 // OperationsList shows the async one-shot operations (jobs), auto-polling while any
 // may still be running.
-export default function OperationsList({ cluster, embedded }: Props) {
+export default function OperationsList({ cluster, jobTypes, embedded }: Props) {
   const { data: jobs = [], isLoading } = useQuery({
     queryKey: ['jobs'],
     queryFn: () => jobsAPI.list(),
     refetchInterval: 3000,
   });
 
-  const filtered = cluster ? jobs.filter(j => j.cluster === cluster) : jobs;
+  const filtered = jobs
+    .filter(j => !cluster || j.cluster === cluster)
+    .filter(j => !jobTypes || jobTypes.includes(j.type));
 
   const body = isLoading ? (
     <LinearProgress />

@@ -2,6 +2,7 @@ package audit
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -155,15 +156,24 @@ func (l *Logger) List(cluster, actionType string, limit, offset int) []Entry {
 	return filtered[offset:end]
 }
 
-// String implements Stringer interface
+// String implements Stringer interface. User-influenced fields (cluster/node
+// names originate from request paths) are sanitized so embedded newlines cannot
+// forge additional log lines (CWE-117).
 func (e Entry) String() string {
 	return fmt.Sprintf(
 		"[%s] %s:%s@%s - %s (result: %s)",
 		e.Timestamp.Format(time.RFC3339),
-		e.User,
-		e.Action,
-		e.Cluster,
-		e.Node,
-		e.Result,
+		sanitizeLogField(e.User),
+		sanitizeLogField(e.Action),
+		sanitizeLogField(e.Cluster),
+		sanitizeLogField(e.Node),
+		sanitizeLogField(e.Result),
 	)
+}
+
+// sanitizeLogField neutralizes CR/LF and other control characters that could be
+// used for log-injection / log-forging.
+func sanitizeLogField(s string) string {
+	repl := strings.NewReplacer("\n", "\\n", "\r", "\\r", "\t", "\\t")
+	return repl.Replace(s)
 }

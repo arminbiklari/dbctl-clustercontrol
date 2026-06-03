@@ -1,6 +1,53 @@
 package users
 
-import "fmt"
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// privilegeRe matches a single MySQL privilege token. Privilege names are
+// keywords (letters and spaces only, e.g. "SELECT", "CREATE TEMPORARY TABLES")
+// and cannot be quoted, so they must be allowlisted rather than escaped to
+// prevent injection through the GRANT/REVOKE privilege list (CWE-89).
+var privilegeRe = regexp.MustCompile(`^[A-Za-z ]+$`)
+
+// ValidatePrivilege returns an error if p is not a syntactically valid MySQL
+// privilege keyword.
+func ValidatePrivilege(p string) error {
+	if strings.TrimSpace(p) == "" || !privilegeRe.MatchString(p) {
+		return fmt.Errorf("invalid privilege %q: must contain only letters and spaces", p)
+	}
+	return nil
+}
+
+// ValidatePrivileges validates every privilege in the list.
+func ValidatePrivileges(privs []string) error {
+	for _, p := range privs {
+		if err := ValidatePrivilege(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var (
+	usernameRe = regexp.MustCompile(`^[A-Za-z0-9_.$@-]+$`)
+	hostRe     = regexp.MustCompile(`^[A-Za-z0-9_.:%-/]+$`)
+)
+
+// ValidateUserHost validates a MySQL account username and host. Identifiers are
+// escaped before use, but rejecting malformed input up front is defense in
+// depth and avoids surprising GRANT/DROP targets (CWE-20).
+func ValidateUserHost(username, host string) error {
+	if username == "" || len(username) > 32 || !usernameRe.MatchString(username) {
+		return fmt.Errorf("invalid username %q", username)
+	}
+	if host == "" || len(host) > 255 || !hostRe.MatchString(host) {
+		return fmt.Errorf("invalid host %q", host)
+	}
+	return nil
+}
 
 const (
 	// QueryShowGrants returns all GRANT statements for a user.
@@ -18,7 +65,8 @@ const (
 	// QuerySelectCurrentUser returns the current connected user.
 	QuerySelectCurrentUser = `SELECT CURRENT_USER()`
 
-	// QueryDropUser removes a MySQL user account.
+	// QueryDropUserFmt removes a MySQL user account. Callers MUST pass
+	// escapeSQL-escaped username/host (see BuildDropUser).
 	QueryDropUserFmt = `DROP USER IF EXISTS '%s'@'%s'`
 
 	// QueryFlushPrivileges reloads the grant tables.
@@ -32,6 +80,11 @@ func BuildCreateUser(username, host string, password []byte) string {
 		`CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s'`,
 		escapeSQL(username), escapeSQL(host), escapeSQL(string(password)),
 	)
+}
+
+// BuildDropUser returns a DROP USER statement with escaped identifiers.
+func BuildDropUser(username, host string) string {
+	return fmt.Sprintf(QueryDropUserFmt, escapeSQL(username), escapeSQL(host))
 }
 
 // BuildGrant returns a GRANT statement for the given privileges on a db.table.
@@ -76,24 +129,39 @@ func BuildAlterUserPassword(username, host string, password []byte) string {
 	)
 }
 
-// escapeSQL escapes single quotes in SQL string values.
+// escapeSQL escapes a value destined for a single-quoted MySQL string literal.
+// It handles backslash (MySQL's default escape character), single quotes, and
+// NUL/newline control bytes — escaping only single quotes leaves a backslash
+// injection path open (CWE-89). Inputs should still be validated by the caller.
 func escapeSQL(s string) string {
-	result := make([]byte, 0, len(s))
+	result := make([]byte, 0, len(s)+8)
 	for i := 0; i < len(s); i++ {
-		if s[i] == '\'' {
+		switch s[i] {
+		case '\'':
 			result = append(result, '\'', '\'')
-		} else {
+		case '\\':
+			result = append(result, '\\', '\\')
+		case 0:
+			result = append(result, '\\', '0')
+		case '\n':
+			result = append(result, '\\', 'n')
+		case '\r':
+			result = append(result, '\\', 'r')
+		case 0x1a:
+			result = append(result, '\\', 'Z')
+		default:
 			result = append(result, s[i])
 		}
 	}
 	return string(result)
 }
 
-// escapeDBObj escapes a database or table identifier.
-// Passes through * and wraps others in backticks.
+// escapeDBObj escapes a database or table identifier. Backtick-quoted
+// identifiers must have embedded backticks doubled, otherwise a value like
+// "a`; DROP" would break out of the quoting (CWE-89). "*" passes through.
 func escapeDBObj(s string) string {
 	if s == "*" {
 		return "*"
 	}
-	return fmt.Sprintf("`%s`", s)
+	return "`" + strings.ReplaceAll(s, "`", "``") + "`"
 }

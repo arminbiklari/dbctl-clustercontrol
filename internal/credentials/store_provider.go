@@ -34,10 +34,14 @@ func newStoreProvider(cfg Config, repo store.ClusterRepo) (*storeProvider, error
 			envVar, envVar,
 		)
 	}
+	// Require a valid base64-encoded key. Accepting the raw string as a fallback
+	// would let short/weak values masquerade as a 32-byte AES-256 key (CWE-321).
 	key, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
-		// Try raw bytes if not valid base64
-		key = []byte(raw)
+		return nil, fmt.Errorf(
+			"store credential backend: %q must be base64-encoded (generate with: openssl rand -base64 32): %w",
+			envVar, err,
+		)
 	}
 	if len(key) != 32 {
 		return nil, fmt.Errorf(
@@ -69,27 +73,27 @@ func (p *storeProvider) GetManagementPassword(ctx context.Context, c *store.Clus
 	if err != nil {
 		return "", nil, fmt.Errorf("store backend: get encrypted management password: %w", err)
 	}
-	mgmtUser := c.ManagementUser
-	if mgmtUser == "" {
-		mgmtUser = c.ReplicationUser
+	// When no distinct management user is configured, management operations run
+	// as the replication account and legitimately reuse its credential.
+	if c.ManagementUser == "" || c.ManagementUser == c.ReplicationUser {
+		return p.GetReplicationPassword(ctx, c)
 	}
+
+	// A distinct management user MUST have its own password. Silently reusing the
+	// replication password for a different account violates least privilege
+	// (CWE-272) and can grant the replication user management-level access.
 	if len(mgmtEnc) == 0 {
-		// No management password stored — fall back to replication password.
-		replEnc, _, _ := p.repo.GetEncryptedPasswords(ctx, c.ID)
-		if len(replEnc) == 0 {
-			return mgmtUser, []byte{}, nil
-		}
-		pwd, err := decrypt(p.key, replEnc)
-		if err != nil {
-			return "", nil, fmt.Errorf("store backend: decrypt fallback password: %w", err)
-		}
-		return mgmtUser, pwd, nil
+		return "", nil, fmt.Errorf(
+			"store backend: management password not configured for cluster %q "+
+				"(distinct management user %q requires its own password)",
+			c.Name, c.ManagementUser,
+		)
 	}
 	pwd, err := decrypt(p.key, mgmtEnc)
 	if err != nil {
 		return "", nil, fmt.Errorf("store backend: decrypt management password: %w", err)
 	}
-	return mgmtUser, pwd, nil
+	return c.ManagementUser, pwd, nil
 }
 
 func (p *storeProvider) SetReplicationPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {

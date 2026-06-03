@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -131,7 +132,11 @@ func buildDSN(host string, port int, user string, password []byte, opts ClientOp
 	if opts.TLSEnabled {
 		params += "&tls=true"
 	}
-	return fmt.Sprintf("%s:%s@tcp(%s:%d)/?%s", user, string(password), host, port, params)
+	// URL-encode the username and password so special characters (@ : / ? etc.)
+	// cannot break DSN parsing or be used to inject extra connection parameters
+	// (CWE-116). The go-sql-driver expects percent-encoded credentials.
+	return fmt.Sprintf("%s:%s@tcp(%s:%d)/?%s",
+		url.QueryEscape(user), url.QueryEscape(string(password)), host, port, params)
 }
 
 func sanitizeQuery(q string) string {

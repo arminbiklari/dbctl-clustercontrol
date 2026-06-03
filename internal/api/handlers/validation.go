@@ -20,8 +20,8 @@ var (
 	// usernameRe allows letters, digits, and the common safe punctuation used
 	// in MySQL account names. Quotes/backslashes/whitespace are rejected.
 	usernameRe = regexp.MustCompile(`^[A-Za-z0-9_.$@-]+$`)
-	// mysqlHostRe allows hostnames, IPs, and MySQL wildcards (% and _).
-	mysqlHostRe = regexp.MustCompile(`^[A-Za-z0-9_.:%-]+$`)
+	// mysqlHostRe allows hostnames, IPs, CIDR notation, and MySQL wildcards (% and _).
+	mysqlHostRe = regexp.MustCompile(`^[A-Za-z0-9_.:%-/]+$`)
 )
 
 // validateUsername checks a MySQL account username.

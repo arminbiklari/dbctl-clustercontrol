@@ -229,7 +229,11 @@ func (h *NodeHandler) NodeAction(w http.ResponseWriter, r *http.Request) {
 			h.jobsMgr.AddStep(job.ID, jobs.Step{
 				Number: 1, Name: "Draining connections", Target: hostname, Status: "running",
 			})
-			// Query SHOW FULL PROCESSLIST and kill user connections
+
+			// Protect our own connection so we don't kill the session running the drain.
+			var selfID int64
+			_ = client.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&selfID)
+
 			rows, err := client.QueryContext(ctx, queries.ShowFullProcessList)
 			if err != nil {
 				h.jobsMgr.AddStep(job.ID, jobs.Step{
@@ -238,9 +242,19 @@ func (h *NodeHandler) NodeAction(w http.ResponseWriter, r *http.Request) {
 				h.jobsMgr.Fail(job.ID, err)
 				return
 			}
-			defer rows.Close()
 
-			killCount := 0
+			// Collect IDs first — executing KILL while rows is still open on the
+			// same connection causes silent failures because the cursor holds the
+			// connection busy.
+			//
+			// Protection logic:
+			//   • selfID — never kill our own management session
+			//   • system user / Daemon — MySQL internal threads
+			//   • replication user + Binlog Dump — actual replica connections from slaves
+			//     (distinguished from other Binlog Dump users such as proxysql-mysqlbinlog-user
+			//      which are NOT replicas and may safely be killed)
+			replUser := c.ReplicationUser
+			var toKill []int64
 			for rows.Next() {
 				var id int64
 				var user, host, db, command, state, info string
@@ -251,21 +265,41 @@ func (h *NodeHandler) NodeAction(w http.ResponseWriter, r *http.Request) {
 				if err := rows.Scan(&id, &user, &host, &db, &command, &timeSec, &state, &info, &timeMs, &rowsSent, &rowsExamined); err != nil {
 					continue
 				}
+				_ = host; _ = db; _ = state; _ = info; _ = timeSec; _ = timeMs; _ = rowsSent; _ = rowsExamined
 
-				// Skip system threads and replication threads
-				if user == "root" || user == "replication" || user == "system user" {
+				if id == selfID {
+					continue
+				}
+				if user == "system user" || command == "Daemon" {
+					continue
+				}
+				// Only skip Binlog Dump when it belongs to the configured replication user,
+				// not for auxiliary users like proxysql-mysqlbinlog-user.
+				if replUser != "" && user == replUser &&
+					(command == "Binlog Dump" || command == "Binlog Dump GTID") {
 					continue
 				}
 
-				// Kill this connection
-				killSQL := fmt.Sprintf("KILL CONNECTION %d", id)
-				_, _ = client.ExecContext(ctx, killSQL)
-				killCount++
+				toKill = append(toKill, id)
+			}
+			rows.Close() // close before issuing any KILL
+
+			killCount, killErrs := 0, 0
+			for _, connID := range toKill {
+				if _, err := client.ExecContext(ctx, queries.BuildKillConnection(connID)); err != nil {
+					killErrs++
+				} else {
+					killCount++
+				}
 			}
 
+			detail := fmt.Sprintf("Killed %d of %d connections", killCount, len(toKill))
+			if killErrs > 0 {
+				detail += fmt.Sprintf(", %d failed (already gone or no privilege)", killErrs)
+			}
 			h.jobsMgr.AddStep(job.ID, jobs.Step{
 				Number: 1, Name: fmt.Sprintf("Killed %d connections", killCount), Target: hostname, Status: "ok",
-				Detail: fmt.Sprintf("Terminated %d user connections", killCount),
+				Detail: detail,
 			})
 
 		default:

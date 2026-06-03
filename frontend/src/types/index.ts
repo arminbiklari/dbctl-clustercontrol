@@ -138,7 +138,7 @@ export interface NodeDetail {
   grants?: string[];
 }
 
-export type NodeAction = 'maintenance' | 'promote' | 'drain';
+export type NodeAction = 'maintenance' | 'unmaintenance' | 'promote' | 'drain';
 
 // User accounts
 export interface UserAccount {

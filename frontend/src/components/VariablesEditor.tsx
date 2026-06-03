@@ -5,6 +5,7 @@ import RefreshButton from './RefreshButton';
 
 interface VariablesEditorProps {
   cluster: string;
+  initialHostname?: string;
 }
 
 const variableCategories: Record<string, string[]> = {
@@ -23,8 +24,8 @@ const getCategoryForVariable = (varName: string): string => {
   return 'Other';
 };
 
-export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster }) => {
-  const [hostname, setHostname] = useState<string>('');
+export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster, initialHostname }) => {
+  const [hostname, setHostname] = useState<string>(initialHostname ?? '');
   const [category, setCategory] = useState<string>('All');
   const [search, setSearch] = useState('');
   const [editingVar, setEditingVar] = useState<string | null>(null);

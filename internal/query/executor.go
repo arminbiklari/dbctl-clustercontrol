@@ -51,8 +51,9 @@ func (e *Executor) Validate(query string) (bool, string) {
 		}
 	}
 
-	// Check for comment-based bypasses
-	if strings.Contains(query, "/*") || strings.Contains(query, "--") {
+	// Check for comment-based bypasses. MySQL supports "--", "/* */" and "#"
+	// line comments, all of which can be used to smuggle past prefix checks.
+	if strings.Contains(query, "/*") || strings.Contains(query, "--") || strings.Contains(query, "#") {
 		return false, "queries with comments are not allowed"
 	}
 
@@ -86,20 +87,20 @@ func (e *Executor) Validate(query string) (bool, string) {
 	return true, ""
 }
 
-// Execute runs a query on the given connection
+// Execute runs a query on the given connection. Validation is always enforced
+// server-side: there is intentionally no caller-supplied flag to bypass the
+// safety checks (CWE-284 — that would let any client run DROP/DELETE/etc.).
 func (e *Executor) Execute(
 	ctx context.Context,
 	client *mysqlclient.NodeClient,
 	query string,
-	isWhitelist bool,
 ) ([]map[string]interface{}, []string, error) {
 	if query == "" {
 		return nil, nil, fmt.Errorf("query cannot be empty")
 	}
 
-	// Validate query
-	valid, msg := e.Validate(query)
-	if !valid && !isWhitelist {
+	// Validate query — mandatory for every execution path.
+	if valid, msg := e.Validate(query); !valid {
 		return nil, nil, fmt.Errorf("query validation failed: %s", msg)
 	}
 

@@ -112,11 +112,15 @@ func (e *maskedError) Error() string  { return e.safe }
 func (e *maskedError) Unwrap() error  { return e.original }
 
 // maskString replaces password-like substrings in s with ***.
-// Patterns: password=..., MASTER_PASSWORD='...', :password@
+// Patterns cover DSNs, SET ... password=, (SOURCE|MASTER)_PASSWORD=, and
+// IDENTIFIED BY (CREATE/ALTER USER) so credentials never reach log output.
 func maskString(s string) string {
 	s = maskPattern(s, "password=", " ")
 	s = maskPattern(s, "PASSWORD='", "'")
 	s = maskPattern(s, "PASSWORD=\"", "\"")
+	// CREATE USER / ALTER USER ... IDENTIFIED BY 'secret'
+	s = maskPattern(s, "IDENTIFIED BY '", "'")
+	s = maskPattern(s, "IDENTIFIED BY \"", "\"")
 	// DSN: user:password@host — mask the password portion
 	s = maskDSN(s)
 	return s

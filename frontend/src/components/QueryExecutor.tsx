@@ -7,11 +7,11 @@ import Warning from '@mui/icons-material/Warning';
 import Download from '@mui/icons-material/Download';
 import RefreshButton from './RefreshButton';
 
-interface Props { cluster: string; }
+interface Props { cluster: string; initialHostname?: string; }
 
-export default function QueryExecutor({ cluster }: Props) {
+export default function QueryExecutor({ cluster, initialHostname }: Props) {
   const [query, setQuery] = useState('SHOW PROCESSLIST;');
-  const [selectedNode, setSelectedNode] = useState('');
+  const [selectedNode, setSelectedNode] = useState(initialHostname ?? '');
   const [isWhitelistMode, setIsWhitelistMode] = useState(false);
   const [timeoutSec, setTimeoutSec] = useState(30);
   const { user } = useAuthStore();

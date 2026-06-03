@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -59,13 +60,32 @@ func (c *DBConfig) DSN() (string, error) {
 	}
 	sslMode := c.SSLMode
 	if sslMode == "" {
-		sslMode = "disable"
+		// "prefer" negotiates TLS when the server supports it and falls back to
+		// plaintext otherwise — strictly better than "disable" without breaking
+		// a non-TLS bundled Postgres. Set ssl_mode: require (or verify-full) in
+		// production to mandate encryption (CWE-319).
+		sslMode = "prefer"
 	}
 
+	// The password is URL/DSN-escaped via single-quoting so special characters
+	// cannot break the key=value DSN or inject extra parameters (CWE-116).
 	return fmt.Sprintf(
 		"host=%s port=%d dbname=%s user=%s password=%s sslmode=%s",
-		host, port, dbName, user, pwd, sslMode,
+		host, port, dbName, escapeDSNValue(user), escapeDSNValue(pwd), sslMode,
 	), nil
+}
+
+// escapeDSNValue quotes a libpq key/value DSN value when it contains characters
+// that would otherwise terminate the value or the DSN.
+func escapeDSNValue(v string) string {
+	if v == "" {
+		return "''"
+	}
+	if !strings.ContainsAny(v, " '\\") {
+		return v
+	}
+	r := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+	return "'" + r.Replace(v) + "'"
 }
 
 // NewPool creates a pgxpool connection pool.

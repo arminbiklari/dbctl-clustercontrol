@@ -1,6 +1,6 @@
-import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { clustersAPI } from '@/api/endpoints';
+import { useState, useRef, useEffect } from 'react';
+import { useQuery, useMutation } from '@tanstack/react-query';
+import { clustersAPI, nodesAPI } from '@/api/endpoints';
 import Search from '@mui/icons-material/Search';
 import MoreVert from '@mui/icons-material/MoreVert';
 import RefreshButton from './RefreshButton';
@@ -9,9 +9,14 @@ interface NodeManagementProps {
   cluster: string;
 }
 
+type MenuAction = 'processlist' | 'query' | 'variables' | 'maintenance' | 'unmaintenance' | 'drain';
+
 function NodeManagement({ cluster }: NodeManagementProps) {
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'master' | 'replica'>('all');
+  const [openMenuHostname, setOpenMenuHostname] = useState<string | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   const { data: status, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['cluster-status', cluster],
@@ -21,6 +26,36 @@ function NodeManagement({ cluster }: NodeManagementProps) {
     },
     retry: false,
   });
+
+  const actionMutation = useMutation({
+    mutationFn: ({ hostname, action }: { hostname: string; action: 'maintenance' | 'unmaintenance' | 'drain' }) =>
+      nodesAPI.action(cluster, hostname, action),
+    onSuccess: () => refetch(),
+  });
+
+  // Close menu when clicking outside
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setOpenMenuHostname(null);
+        setMenuPos(null);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, []);
+
+  const handleMenuAction = (hostname: string, action: MenuAction) => {
+    setOpenMenuHostname(null);
+    setMenuPos(null);
+    if (action === 'processlist' || action === 'query' || action === 'variables') {
+      window.dispatchEvent(
+        new CustomEvent('dbctl:navigate', { detail: { view: action === 'processlist' ? 'processlist' : action === 'query' ? 'query' : 'variables', hostname } })
+      );
+    } else {
+      actionMutation.mutate({ hostname, action });
+    }
+  };
 
   if (isLoading) {
     return <div className="text-center py-8 text-db-muted">Loading nodes...</div>;
@@ -93,30 +128,14 @@ function NodeManagement({ cluster }: NodeManagementProps) {
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-db-border bg-db-bg">
-              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">
-                Hostname
-              </th>
-              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">
-                Address
-              </th>
-              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">
-                Role
-              </th>
-              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">
-                Status
-              </th>
-              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">
-                IO Thread
-              </th>
-              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">
-                SQL Thread
-              </th>
-              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">
-                Lag
-              </th>
-              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">
-                Actions
-              </th>
+              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">Hostname</th>
+              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">Address</th>
+              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">Role</th>
+              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">Status</th>
+              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">IO Thread</th>
+              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">SQL Thread</th>
+              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">Lag</th>
+              <th className="text-left py-3 px-4 text-db-muted font-semibold text-xs uppercase">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -169,12 +188,78 @@ function NodeManagement({ cluster }: NodeManagementProps) {
                     : '—'}
                 </td>
                 <td className="py-3 px-4">
-                  <button
-                    className="p-1 hover:bg-db-border rounded transition-colors"
-                    title="More actions"
-                  >
-                    <MoreVert className="w-4 h-4 text-db-muted" />
-                  </button>
+                  <div ref={openMenuHostname === node.hostname ? menuRef : null}>
+                    <button
+                      onClick={(e) => {
+                        if (openMenuHostname === node.hostname) {
+                          setOpenMenuHostname(null);
+                          setMenuPos(null);
+                        } else {
+                          const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                          setMenuPos({ top: rect.bottom + 4, right: window.innerWidth - rect.right });
+                          setOpenMenuHostname(node.hostname);
+                        }
+                      }}
+                      className="p-1 hover:bg-db-border rounded transition-colors"
+                      title="More actions"
+                    >
+                      <MoreVert className="w-4 h-4 text-db-muted" />
+                    </button>
+
+                    {openMenuHostname === node.hostname && menuPos && (
+                      <div
+                        style={{ position: 'fixed', top: menuPos.top, right: menuPos.right, zIndex: 9999 }}
+                        className="w-52 bg-gray-800 border border-gray-600 rounded-lg shadow-xl py-1">
+                        <div className="px-3 py-1.5 text-xs font-semibold text-gray-400 uppercase tracking-wide border-b border-gray-700 mb-1">
+                          Navigate to node
+                        </div>
+                        <button
+                          onClick={() => handleMenuAction(node.hostname, 'processlist')}
+                          className="w-full text-left px-3 py-2 text-sm text-gray-200 hover:bg-gray-700"
+                        >
+                          Processlist
+                        </button>
+                        <button
+                          onClick={() => handleMenuAction(node.hostname, 'query')}
+                          className="w-full text-left px-3 py-2 text-sm text-gray-200 hover:bg-gray-700"
+                        >
+                          Execute Query
+                        </button>
+                        <button
+                          onClick={() => handleMenuAction(node.hostname, 'variables')}
+                          className="w-full text-left px-3 py-2 text-sm text-gray-200 hover:bg-gray-700"
+                        >
+                          Variables
+                        </button>
+
+                        <div className="border-t border-gray-700 my-1" />
+                        <div className="px-3 py-1.5 text-xs font-semibold text-gray-400 uppercase tracking-wide">
+                          Node operations
+                        </div>
+                        <button
+                          onClick={() => handleMenuAction(node.hostname, 'maintenance')}
+                          disabled={actionMutation.isPending}
+                          className="w-full text-left px-3 py-2 text-sm text-yellow-300 hover:bg-gray-700 disabled:opacity-50"
+                        >
+                          Maintenance Mode
+                        </button>
+                        <button
+                          onClick={() => handleMenuAction(node.hostname, 'unmaintenance')}
+                          disabled={actionMutation.isPending}
+                          className="w-full text-left px-3 py-2 text-sm text-green-300 hover:bg-gray-700 disabled:opacity-50"
+                        >
+                          Remove Maintenance
+                        </button>
+                        <button
+                          onClick={() => handleMenuAction(node.hostname, 'drain')}
+                          disabled={actionMutation.isPending}
+                          className="w-full text-left px-3 py-2 text-sm text-red-300 hover:bg-gray-700 disabled:opacity-50"
+                        >
+                          Drain Connections
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}

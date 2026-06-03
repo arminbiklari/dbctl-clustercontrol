@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -38,7 +39,7 @@ func NewUserHandler(
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusBadGateway, err.Error())
+		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
 		return
 	}
 	defer client.Close()
@@ -58,7 +59,7 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) Grants(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusBadGateway, err.Error())
+		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
 		return
 	}
 	defer client.Close()
@@ -91,18 +92,26 @@ type createUserRequest struct {
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusBadGateway, err.Error())
+		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
 		return
 	}
 	defer client.Close()
 
 	var req createUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if req.Username == "" || req.Host == "" || req.Password == "" {
+	if req.Password == "" {
 		respondError(w, http.StatusBadRequest, "username, host, and password are required")
+		return
+	}
+	if err := validateUsername(req.Username); err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateMySQLHost(req.Host); err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -126,7 +135,7 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) Drop(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusBadGateway, err.Error())
+		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
 		return
 	}
 	defer client.Close()
@@ -157,7 +166,7 @@ type grantRequest struct {
 func (h *UserHandler) Grant(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusBadGateway, err.Error())
+		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
 		return
 	}
 	defer client.Close()
@@ -186,7 +195,7 @@ func (h *UserHandler) Grant(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondError(w, http.StatusBadGateway, err.Error())
+		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
 		return
 	}
 	defer client.Close()

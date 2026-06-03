@@ -594,20 +594,19 @@ func (r *pgClusterRepo) UpdateJob(ctx context.Context, jobID, status, errorMsg s
 	if finishedAt != nil {
 		fin = pgtype.Timestamptz{Time: *finishedAt, Valid: true}
 	}
-	var result pgtype.Text
-	if len(resultJSON) > 0 {
-		result = pgtype.Text{String: string(resultJSON), Valid: true}
-	}
 	var errTxt pgtype.Text
 	if errorMsg != "" {
 		errTxt = pgtype.Text{String: errorMsg, Valid: true}
 	}
+	// Pass resultJSON directly: nil → NULL in PG (valid for nullable jsonb).
+	// The previous []byte(result.String) produced an empty non-nil slice when
+	// result was absent, which PostgreSQL rejected as invalid JSON syntax.
 	return r.q.UpdateJob(ctx, storedb.UpdateJobParams{
 		ID:         jobID,
 		Status:     status,
 		ErrorMsg:   errTxt,
 		FinishedAt: fin,
-		Result:     []byte(result.String),
+		Result:     resultJSON,
 		UpdatedAt:  pgtype.Timestamptz{Time: updatedAt, Valid: true},
 	})
 }

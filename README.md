@@ -128,12 +128,24 @@ License
 git clone https://github.com/your-org/dbctl.git
 cd dbctl
 
+# Generate required secrets (do this once; store them safely)
+export DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+export DBCTL_DB_PASSWORD="$(openssl rand -base64 24)"
+export DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+
 # Start services
 docker-compose up -d
 
 # Access UI
 open http://localhost
 ```
+
+> **API key is required.** The daemon will refuse to start if `DBCTL_SERVER_API_KEY` is empty.
+> Add it to a `.env` file (never commit it):
+> ```bash
+> cp .env.example .env
+> # Fill in DBCTL_SERVER_API_KEY, DBCTL_DB_PASSWORD, DBCTL_ENCRYPTION_KEY
+> ```
 
 ### Option 2: Local Development
 
@@ -143,13 +155,20 @@ open http://localhost
 # Install Go dependencies
 go mod download
 
-# Set credentials
-export DBCTL_REPLICATION_PASSWORD="your-repl-password"
-export DBCTL_MANAGEMENT_PASSWORD="your-mgmt-password"
+# Generate secrets
+export DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+export DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+export DBCTL_DB_USER=dbctld
+export DBCTL_DB_PASSWORD=devpassword
 
 # Start daemon
 ./dbctld --config config.yaml
 # Server listens on http://localhost:8081
+```
+
+Or simply use the restart script (generates a dev key automatically if not set):
+```bash
+bash restart-backend.sh
 ```
 
 #### Frontend Setup
@@ -231,10 +250,15 @@ clusters:
 ### 3. Set Environment Variables
 
 ```bash
-export DBCTL_REPLICATION_PASSWORD="secure-password-here"
-export DBCTL_MANAGEMENT_PASSWORD="admin-password-here"
-export HMAC_SECRET="your-hmac-secret-for-request-signing"
-export ENCRYPTION_KEY="32-byte-encryption-key-base64"
+# Required — daemon refuses to start without these:
+export DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+export DBCTL_DB_USER=dbctld
+export DBCTL_DB_PASSWORD="$(openssl rand -base64 24)"
+export DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+
+# Optional — for vault_db_engine credential backend:
+# export VAULT_ROLE_ID=...
+# export VAULT_SECRET_ID=...
 ```
 
 ### 4. Start Application
@@ -263,39 +287,53 @@ http://localhost:8081/api  # API endpoints
 
 ### Environment Variables
 
+| Variable                | Required | Description                                                        |
+|-------------------------|----------|--------------------------------------------------------------------|
+| `DBCTL_SERVER_API_KEY`  | **Yes**  | Bearer token for API auth. Generate: `openssl rand -base64 32`    |
+| `DBCTL_DB_USER`         | **Yes**  | PostgreSQL username                                                |
+| `DBCTL_DB_PASSWORD`     | **Yes**  | PostgreSQL password                                                |
+| `DBCTL_ENCRYPTION_KEY`  | **Yes*** | AES-256-GCM key (base64, must decode to 32 bytes). *Required for store backend |
+| `VAULT_ROLE_ID`         | No       | Vault AppRole ID (vault_db_engine backend)                        |
+| `VAULT_SECRET_ID`       | No       | Vault AppRole secret (vault_db_engine backend)                    |
+| `VAULT_TOKEN`           | No       | Vault static token fallback                                        |
+| `LOG_LEVEL`             | No       | `debug` \| `info` \| `warn` \| `error` (default: `info`)         |
+| `LOG_FORMAT`            | No       | `json` \| `console` (default: `json`)                             |
 
-| Variable                     | Default   | Description                               |
-| ---------------------------- | --------- | ----------------------------------------- |
-| `DBCTL_REPLICATION_PASSWORD` | Required  | MySQL replication user password           |
-| `DBCTL_MANAGEMENT_PASSWORD`  | -         | MySQL management user password (optional) |
-| `HMAC_SECRET`                | -         | Secret for HMAC request signing           |
-| `ENCRYPTION_KEY`             | -         | 32-byte key for AES-256-GCM (base64)      |
-| `DB_HOST`                    | localhost | Database host                             |
-| `DB_PORT`                    | 3306      | Database port                             |
-| `API_PORT`                   | 8081      | API server port                           |
-| `LOG_LEVEL`                  | info      | Logging level: debug, info, warn, error   |
-
+> **Removed in this release:** `HMAC_SECRET` (client-side HMAC signing was removed — the secret was browser-accessible via XSS). API authentication uses `DBCTL_SERVER_API_KEY` over TLS.
 
 ### config.yaml Reference
 
 ```yaml
 server:
   listen: "0.0.0.0:8081"
-  api_key: "your-api-key"
-  read_timeout: 15s
-  write_timeout: 60s
-  idle_timeout: 120s
+  # Set via DBCTL_SERVER_API_KEY env var — never hardcode here.
+  api_key: ""
+
+  # Optional in-process TLS (TLS 1.3). Leave empty when nginx terminates TLS.
+  # tls_cert_file: /etc/dbctl/tls/server.crt
+  # tls_key_file:  /etc/dbctl/tls/server.key
+
+  # CORS allow-list for browser clients. Empty = same-origin only.
+  # allowed_origins:
+  #   - https://dbctl.example.com
+
+  # Per-IP rate limiting (requests/s and burst size).
+  rate_limit_rps: 20
+  rate_limit_burst: 40
 
 mysql:
-  replication_user: "replication"
-  management_user: "dba_admin"
   port: 3306
   connect_timeout: 5
-  query_timeout: 30
-  tls_enabled: false
+  query_timeout: 30     # max 60s for client-supplied timeout
+  tls_enabled: false    # set true per-cluster if MySQL supports it
 
-inventory:
-  path: "./config/inventory.yaml"
+database:              # Internal PostgreSQL config store
+  host: localhost
+  port: 5432
+  name: dbctld
+  user_env_var: DBCTL_DB_USER
+  pwd_env_var: DBCTL_DB_PASSWORD
+  ssl_mode: prefer      # prefer | require | verify-full
 
 log:
   level: "info"
@@ -389,17 +427,13 @@ Response:
 
 #### Execute Remote Query
 
+Requires DBA or admin role. Only `SELECT`, `SHOW`, `EXPLAIN`, `DESCRIBE` are permitted.
+
 ```bash
 curl -X POST http://localhost:8081/api/v1/clusters/production/nodes/db-primary/query \
-  -H "X-API-Key: your-api-key" \
-  -H "X-Signature: HMAC-SHA256-signature" \
-  -H "X-Timestamp: 2024-05-29T10:00:00Z" \
+  -H "X-API-Key: $DBCTL_SERVER_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{
-    "query": "SHOW PROCESSLIST",
-    "timeout": 30,
-    "is_whitelist": true
-  }'
+  -d '{"query": "SHOW PROCESSLIST", "timeout": 30}'
 ```
 
 #### Get Metrics
@@ -432,11 +466,13 @@ Response:
 
 ### Authentication
 
-All API requests require:
+All `/api/v1/*` requests require the `X-API-Key` header (or `Authorization: Bearer <key>`):
 
-- `X-API-Key`: API key from config
-- `X-Signature`: HMAC-SHA256 of request (for POST/PUT/DELETE)
-- `X-Timestamp`: Request timestamp (ISO 8601)
+```bash
+curl -H "X-API-Key: $DBCTL_SERVER_API_KEY" http://localhost:8081/api/v1/clusters
+```
+
+> **Note:** Client-side HMAC signing (`X-Signature`/`X-Timestamp`) has been removed. The browser UI no longer stores signing secrets. Request integrity is provided by TLS.
 
 ### Cluster Endpoints
 
@@ -552,9 +588,11 @@ Response: { events: BinlogEvent[], total_count: number }
 
 #### Execute Query
 
+Requires `dba` or `admin` role. Only `SELECT`/`SHOW`/`EXPLAIN`/`DESCRIBE` are permitted — validation is always enforced server-side.
+
 ```
 POST /api/v1/clusters/{cluster}/nodes/{hostname}/query
-Body: { query, timeout, is_whitelist }
+Body: { query, timeout? }     # timeout max 60s; is_whitelist removed
 Response: { rows, columns, execution_time_ms, audit_id }
 ```
 
@@ -635,50 +673,71 @@ Response: AuditEntry[]
 
 ### Authentication
 
-dbctl uses **API Key + HMAC-SHA256** signing:
+All API endpoints require the bearer token set via `DBCTL_SERVER_API_KEY`. The daemon **refuses to start** if this value is empty.
 
-1. Client sends request with `X-API-Key` header
-2. Client calculates HMAC-SHA256 of: `METHOD\nPATH\nBODY\nTIMESTAMP`
-3. Server validates signature in constant time
-4. Timestamp validated within 5-minute window (prevents replay)
+```bash
+# Generate a strong key (do once, store securely):
+export DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+```
 
-### Authorization
+The comparison is constant-time (`crypto/subtle`) to resist timing attacks.
 
-Four roles with increasing permissions:
+> Client-side HMAC signing was removed. Storing the HMAC secret in the browser made it readable by any XSS. Use TLS (nginx or `server.tls_cert_file`) for transport security.
 
-- **viewer**: Read-only access
-- **operator**: Read + cluster operations (change-master, user creation)
-- **dba**: All operations + query execution
-- **admin**: Full access including configuration
+### Authorization (RBAC)
 
-Each user restricted to specific clusters.
+Four roles with increasing permissions, enforced server-side on every mutating route:
+
+| Role       | What they can do                                              |
+|------------|---------------------------------------------------------------|
+| `viewer`   | Read-only (GET requests)                                      |
+| `operator` | Failover, replication control, user management, set variables |
+| `dba`      | All of the above + remote query execution                     |
+| `admin`    | Full access including cluster CRUD and credentials management |
+
+The current shared-key deployment grants admin. Per-key roles are a planned extension.
+
+### Rate Limiting
+
+Per-client-IP token bucket (default: 20 req/s, burst 40). Configurable:
+
+```yaml
+server:
+  rate_limit_rps: 20
+  rate_limit_burst: 40
+```
+
+Returns `429 Too Many Requests` with a `Retry-After: 1` header.
 
 ### Query Safety
 
-Two modes:
+All query execution paths are validated server-side — there is no client bypass flag:
 
-1. **Whitelist** (default): Admin-configured safe queries
-2. **Freeform**: Allows SELECT/SHOW/EXPLAIN/DESCRIBE only, blocks DROP/TRUNCATE/DELETE/ALTER
+- Only `SELECT`, `SHOW`, `EXPLAIN`, `DESCRIBE` are permitted
+- `--`, `/*`, `#` comments rejected
+- Multi-statement (`;`) rejected
+- Auto-`LIMIT 1000` added to `SELECT`
+- Timeout capped at 60 seconds (regardless of client request)
+- All queries logged in audit trail
 
-All queries:
+### SQL Injection Prevention
 
-- Timeout enforced (30s default)
-- Auto-LIMIT 1000 added
-- Comment injection prevented
-- Logged in audit trail
+- MySQL identifiers (username, host, db, table) are backtick-quoted with full escaping
+- Privilege keywords are validated against an allow-list (letters and spaces only)
+- DSN passwords are URL-encoded before building connection strings
 
 ### Credential Handling
 
-- **Never logged**: Query results excluded from logs
-- **Zeroed after use**: Password arrays cleared in memory
-- **No caching**: Fresh credentials for each operation
-- **Multiple sources**: K8s Secrets, Vault, or environment variables
+- **Never logged**: Internal errors are logged server-side; clients receive generic messages
+- **Zeroed after use**: `[]byte` password slices are explicitly zeroed on every code path
+- **Base64-required**: Encryption key must be valid base64 (raw-bytes fallback removed)
+- **Separate credentials**: Management user must have its own password (replication fallback removed)
 
 ### Data Protection
 
-- **Encryption**: AES-256-GCM for sensitive data
-- **TLS**: HTTPS for all external communications
-- **Audit**: 90-day retention of all operations
+- **Encryption**: AES-256-GCM with random nonce for each write
+- **Transport**: HTTPS via nginx or in-process TLS 1.3 (`server.tls_cert_file`)
+- **Audit**: All operations logged (in-memory ring buffer; PostgreSQL persistence coming)
 
 See [SECURITY.md](.claude/SECURITY.md) for detailed security documentation.
 
@@ -689,13 +748,22 @@ See [SECURITY.md](.claude/SECURITY.md) for detailed security documentation.
 ### Using Docker Compose (Complete Stack)
 
 ```bash
+# 1. Generate secrets
+export DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+export DBCTL_DB_PASSWORD="$(openssl rand -base64 24)"
+export DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+
+# 2. Start stack
 docker-compose up -d
 ```
 
+> `DBCTL_SERVER_API_KEY` and `DBCTL_DB_PASSWORD` are **required** — the compose file uses `:?` syntax and will fail immediately with a clear message if they are missing.
+
 Includes:
 
-- **nginx** (port 80/443): Reverse proxy
-- **dbctld** (port 8081): API server (internal only)
+- **nginx** (port 80/443): Reverse proxy + TLS termination
+- **dbctld** (port 8081): API server (internal only, not exposed to host)
+- **postgres** (internal only): Config store, not exposed on host port
 - **frontend** (compiled into dbctld): React UI
 - **MySQL** (port 3306): Optional test database
 
@@ -733,14 +801,15 @@ ENTRYPOINT ["dbctld", "--config", "/etc/dbctl/config.yaml"]
 
 ### Environment Variables (Docker)
 
-```yaml
-# docker-compose.env
-DBCTL_REPLICATION_PASSWORD=replication_password
-DBCTL_MANAGEMENT_PASSWORD=management_password
-HMAC_SECRET=your-hmac-secret-here
-ENCRYPTION_KEY=your-base64-encoded-32-byte-key
-API_PORT=8081
+```bash
+# Required — pass to docker run or set in .env for docker-compose:
+DBCTL_SERVER_API_KEY=<openssl rand -base64 32>
+DBCTL_DB_PASSWORD=<openssl rand -base64 24>
+DBCTL_ENCRYPTION_KEY=<openssl rand -base64 32>
+
+# Optional:
 LOG_LEVEL=info
+LOG_FORMAT=json
 ```
 
 ### Nginx Configuration
@@ -849,12 +918,15 @@ nmap -p 3306 mysql-host
 ### API Returns 401 Unauthorized
 
 ```bash
-# Verify API key
-echo "DBCTL_API_KEY=correct-key-here"
+# Check DBCTL_SERVER_API_KEY is set and non-empty:
+echo "${DBCTL_SERVER_API_KEY:0:10}..."
 
-# Check HMAC signature (if signing enabled)
-# Ensure X-Timestamp is within 5 minutes
-date -u +%Y-%m-%dT%H:%M:%SZ
+# Test with explicit key:
+curl -v -H "X-API-Key: $DBCTL_SERVER_API_KEY" http://localhost:8081/api/v1/health
+
+# If the daemon won't start (key empty):
+export DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+bash restart-backend.sh
 ```
 
 ### Query Execution Blocked

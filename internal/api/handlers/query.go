@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -46,10 +47,16 @@ func NewQueryHandler(
 }
 
 type queryExecuteRequest struct {
-	Query       string `json:"query"`
-	Timeout     int    `json:"timeout,omitempty"`
-	IsWhitelist bool   `json:"is_whitelist,omitempty"`
+	Query   string `json:"query"`
+	Timeout int    `json:"timeout,omitempty"`
 }
+
+// maxQueryRequestBody bounds the JSON request body for query execution.
+const maxQueryRequestBody = 1 << 20 // 1 MiB
+
+// maxQueryTimeoutSeconds caps the client-supplied query timeout. A long timeout
+// holds a MySQL connection open and can be abused to exhaust the pool (CWE-770).
+const maxQueryTimeoutSeconds = 60
 
 type queryResult struct {
 	Rows            []map[string]interface{} `json:"rows"`
@@ -65,8 +72,8 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 	hostname := chi.URLParam(r, "hostname")
 
 	var req queryExecuteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxQueryRequestBody)).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
@@ -82,7 +89,8 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 
 	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
 	if err != nil {
-		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+		h.log.Error().Err(err).Str("cluster", clusterName).Msg("management credential lookup failed")
+		respondError(w, http.StatusServiceUnavailable, "credentials unavailable for cluster")
 		return
 	}
 	defer credentials.ZeroBytes(mgmtPwd)
@@ -93,11 +101,11 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	timeout := 30 * time.Second
-	if req.Timeout > 0 && req.Timeout <= 300 {
+	if req.Timeout > 0 && req.Timeout <= maxQueryTimeoutSeconds {
 		timeout = time.Duration(req.Timeout) * time.Second
 	}
 
-	auditID := h.auditLog.LogQuery(clusterName, hostname, req.Query, req.IsWhitelist)
+	auditID := h.auditLog.LogQuery(clusterName, hostname, req.Query, false)
 
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
@@ -117,13 +125,15 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.auditLog.LogQueryResult(auditID, "error", err.Error())
 		// 502 Bad Gateway: dbctld could not reach the MySQL node it is proxying to.
-		respondError(w, http.StatusBadGateway, "cannot connect to node "+clusterNode.Hostname+": "+err.Error())
+		// The internal hostname/error is logged, not returned to the client.
+		h.log.Error().Err(err).Str("cluster", clusterName).Str("hostname", clusterNode.Hostname).Msg("node connection failed")
+		respondError(w, http.StatusBadGateway, "unable to connect to cluster node")
 		return
 	}
 	defer client.Close()
 
 	start := time.Now()
-	rows, cols, err := h.executor.Execute(ctx, client, req.Query, req.IsWhitelist)
+	rows, cols, err := h.executor.Execute(ctx, client, req.Query)
 	elapsed := time.Since(start).Milliseconds()
 
 	if err != nil {
@@ -146,7 +156,7 @@ func (h *QueryHandler) ValidateQuery(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Query string `json:"query"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxQueryRequestBody)).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "invalid request")
 		return
 	}

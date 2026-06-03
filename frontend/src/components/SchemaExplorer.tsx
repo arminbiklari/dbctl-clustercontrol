@@ -16,6 +16,7 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
   const [selectedTable, setSelectedTable] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabType>('stats');
   const [searchTables, setSearchTables] = useState('');
+  const [searchDbs, setSearchDbs] = useState('');
   const [snapshotting, setSnapshotting] = useState(false);
   const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null);
   const queryClient = useQueryClient();
@@ -162,6 +163,15 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
           <div className="bg-gray-900 border-b border-gray-700 p-3 font-semibold text-gray-100 flex-shrink-0">
             Databases
           </div>
+          <div className="p-2 border-b border-gray-700 flex-shrink-0">
+            <input
+              type="text"
+              placeholder="Search databases..."
+              value={searchDbs}
+              onChange={(e) => setSearchDbs(e.target.value)}
+              className="w-full px-3 py-1.5 bg-gray-700 border border-gray-600 rounded text-sm text-gray-100 placeholder-gray-500 focus:outline-none focus:border-blue-500"
+            />
+          </div>
           <div className="flex-1 overflow-y-auto p-2">
             {schemasLoading && (
               <div className="text-gray-400 text-sm p-2">Loading databases...</div>
@@ -174,7 +184,7 @@ export const SchemaExplorer: React.FC<SchemaExplorerProps> = ({ cluster }) => {
             {!schemasLoading && !schemasError && schemas?.length === 0 && (
               <div className="text-gray-500 text-sm p-2">No databases found</div>
             )}
-            {schemas?.map(s => (
+            {schemas?.filter(s => s.name.toLowerCase().includes(searchDbs.toLowerCase())).map(s => (
               <button
                 key={s.name}
                 onClick={() => {

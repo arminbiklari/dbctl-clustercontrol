@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import RefreshButton from './RefreshButton';
-import { slowQueryAPI, clustersAPI } from '@/api/endpoints';
+import { slowQueryAPI, clustersAPI, queryAPI } from '@/api/endpoints';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 
@@ -16,6 +16,8 @@ export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster })
   const [sortBy, setSortBy] = useState<SortBy>('total');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [analyzeKey, setAnalyzeKey] = useState<string | null>(null);
+  const [analyzeResults, setAnalyzeResults] = useState<Record<string, any>>({});
 
   const { data: clusterStatus } = useQuery({
     queryKey: ['cluster-status', cluster],
@@ -42,6 +44,19 @@ export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster })
   const takeSnapshotMutation = useMutation({
     mutationFn: () => slowQueryAPI.takeSnapshot(cluster, selectedHostname),
     onSuccess: () => refetchDigests(),
+  });
+
+  const analyzeMutation = useMutation({
+    mutationFn: ({ key, querySample }: { key: string; querySample: string }) =>
+      queryAPI.execute(cluster, selectedHostname, {
+        query: `EXPLAIN ${querySample}`,
+        timeout: 30,
+        is_whitelist: false,
+      }).then(result => ({ key, result })),
+    onSuccess: ({ key, result }) => {
+      setAnalyzeResults(prev => ({ ...prev, [key]: result }));
+      setAnalyzeKey(key);
+    },
   });
 
   const sortedDigests = useMemo(() => {
@@ -254,13 +269,57 @@ export const SlowQueryAnalyzer: React.FC<SlowQueryAnalyzerProps> = ({ cluster })
                     </div>
                   </div>
                   <div className="flex gap-2">
-                    <button className="px-2 py-1 text-xs bg-blue-900/30 text-blue-300 border border-blue-600 rounded hover:bg-blue-900/50">
-                      📊 Analyze
+                    <button
+                      onClick={() => {
+                        if (d.query_sample) {
+                          analyzeMutation.mutate({ key: rowKey, querySample: d.query_sample });
+                        }
+                      }}
+                      disabled={analyzeMutation.isPending && analyzeMutation.variables?.key === rowKey}
+                      className="px-2 py-1 text-xs bg-blue-900/30 text-blue-300 border border-blue-600 rounded hover:bg-blue-900/50 disabled:opacity-50"
+                    >
+                      {analyzeMutation.isPending && analyzeMutation.variables?.key === rowKey ? '...' : '📊 Analyze (EXPLAIN)'}
                     </button>
-                    <button className="px-2 py-1 text-xs bg-purple-900/30 text-purple-300 border border-purple-600 rounded hover:bg-purple-900/50">
-                      ⚡ Profile
-                    </button>
+                    <span
+                      title="MySQL profiling is deprecated; use EXPLAIN ANALYZE or performance_schema for profiling"
+                      className="px-2 py-1 text-xs bg-gray-900/30 text-gray-500 border border-gray-700 rounded cursor-not-allowed"
+                    >
+                      ⚡ Profile (unavailable)
+                    </span>
                   </div>
+
+                  {/* EXPLAIN results */}
+                  {analyzeKey === rowKey && analyzeResults[rowKey] && (
+                    <div className="mt-2">
+                      <div className="text-xs font-semibold text-gray-300 mb-1">EXPLAIN result</div>
+                      {analyzeResults[rowKey].error ? (
+                        <div className="text-xs text-red-400 bg-red-900/20 p-2 rounded">{analyzeResults[rowKey].error}</div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs border-collapse">
+                            <thead>
+                              <tr className="bg-gray-900">
+                                {analyzeResults[rowKey].columns?.map((col: string) => (
+                                  <th key={col} className="px-2 py-1 text-left text-gray-400 border border-gray-700 whitespace-nowrap">{col}</th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {analyzeResults[rowKey].rows?.map((row: any[], ri: number) => (
+                                <tr key={ri} className="hover:bg-gray-700/30">
+                                  {row.map((cell, ci) => (
+                                    <td key={ci} className="px-2 py-1 text-gray-300 border border-gray-700 whitespace-nowrap max-w-xs truncate" title={String(cell ?? '')}>
+                                      {cell ?? 'NULL'}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

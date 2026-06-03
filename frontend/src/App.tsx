@@ -40,6 +40,7 @@ type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jo
 
 function App() {
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
+  const [nodeHostname, setNodeHostname] = useState<string | null>(null);
   const { isAuthenticated, user, mustChangePassword, initializing, initialize, logout } = useAuthStore();
   const { selectedCluster } = useClusterStore();
 
@@ -51,8 +52,15 @@ function App() {
 
   useEffect(() => {
     const handler = (e: Event) => {
-      const view = (e as CustomEvent<ViewType>).detail;
-      setCurrentView(view);
+      const detail = (e as CustomEvent).detail;
+      // Accept both legacy string format and new { view, hostname } object
+      if (typeof detail === 'string') {
+        setCurrentView(detail as ViewType);
+        setNodeHostname(null);
+      } else {
+        setCurrentView(detail.view as ViewType);
+        setNodeHostname(detail.hostname ?? null);
+      }
     };
     window.addEventListener('dbctl:navigate', handler);
     return () => window.removeEventListener('dbctl:navigate', handler);
@@ -167,16 +175,6 @@ function App() {
                   Binlog
                 </button>
                 <button
-                  onClick={() => setCurrentView('query')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'query'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Query
-                </button>
-                <button
                   onClick={() => setCurrentView('replication')}
                   className={`px-3 py-1 rounded text-sm ${
                     currentView === 'replication'
@@ -195,26 +193,6 @@ function App() {
                   }`}
                 >
                   Tasks
-                </button>
-                <button
-                  onClick={() => setCurrentView('variables')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'variables'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Variables
-                </button>
-                <button
-                  onClick={() => setCurrentView('processlist')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'processlist'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Process
                 </button>
                 <button
                   onClick={() => setCurrentView('schema')}
@@ -298,11 +276,11 @@ function App() {
                     {currentView === 'dashboard' && <StatusDashboard cluster={selectedCluster} />}
                     {currentView === 'nodes' && <NodeManagement cluster={selectedCluster} />}
                     {currentView === 'binlog' && <BinlogViewer cluster={selectedCluster} />}
-                    {currentView === 'query' && <QueryExecutor cluster={selectedCluster} />}
+                    {currentView === 'query' && <QueryExecutor cluster={selectedCluster} initialHostname={nodeHostname ?? undefined} />}
                     {currentView === 'replication' && <ReplicationPanel cluster={selectedCluster} />}
                     {currentView === 'jobs' && <TasksPanel cluster={selectedCluster} />}
-                    {currentView === 'variables' && <VariablesEditor cluster={selectedCluster} />}
-                    {currentView === 'processlist' && <ProcessList cluster={selectedCluster} />}
+                    {currentView === 'variables' && <VariablesEditor cluster={selectedCluster} initialHostname={nodeHostname ?? undefined} />}
+                    {currentView === 'processlist' && <ProcessList cluster={selectedCluster} initialHostname={nodeHostname ?? undefined} />}
                     {currentView === 'schema' && <SchemaExplorer cluster={selectedCluster} />}
                     {currentView === 'slowqueries' && <SlowQueryAnalyzer cluster={selectedCluster} />}
                     {currentView === 'advisor' && <PerformanceAdvisor cluster={selectedCluster} />}

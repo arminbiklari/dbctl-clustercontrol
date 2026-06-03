@@ -5,10 +5,11 @@ import { processlistAPI, clustersAPI } from '@/api/endpoints';
 
 interface ProcessListProps {
   cluster: string;
+  initialHostname?: string;
 }
 
-export const ProcessList: React.FC<ProcessListProps> = ({ cluster }) => {
-  const [hostname, setHostname] = useState<string>('');
+export const ProcessList: React.FC<ProcessListProps> = ({ cluster, initialHostname }) => {
+  const [hostname, setHostname] = useState<string>(initialHostname ?? '');
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [userFilter, setUserFilter] = useState('');
   const [dbFilter, setDbFilter] = useState('');

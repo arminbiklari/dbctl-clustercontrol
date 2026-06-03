@@ -99,6 +99,10 @@ func (m *Manager) ShowGrants(ctx context.Context, username, host string) ([]Gran
 func (m *Manager) CreateUser(ctx context.Context, req CreateUserRequest) error {
 	defer zeroSlice(req.Password)
 
+	if err := ValidateUserHost(req.Username, req.Host); err != nil {
+		return err
+	}
+
 	// CREATE USER
 	createSQL := BuildCreateUser(req.Username, req.Host, req.Password)
 	if _, err := m.client.ExecContext(ctx, createSQL); err != nil {
@@ -107,6 +111,9 @@ func (m *Manager) CreateUser(ctx context.Context, req CreateUserRequest) error {
 
 	// Apply grants
 	for _, priv := range req.Privileges {
+		if err := ValidatePrivileges(priv.Privileges); err != nil {
+			return err
+		}
 		grantSQL := BuildGrant(priv.Privileges, priv.DB, priv.Table, req.Username, req.Host)
 		if _, err := m.client.ExecContext(ctx, grantSQL); err != nil {
 			return fmt.Errorf("grant on %s.%s: %w", priv.DB, priv.Table, err)
@@ -121,7 +128,10 @@ func (m *Manager) CreateUser(ctx context.Context, req CreateUserRequest) error {
 
 // DropUser removes a MySQL user account.
 func (m *Manager) DropUser(ctx context.Context, username, host string) error {
-	sql := fmt.Sprintf(QueryDropUserFmt, username, host)
+	if err := ValidateUserHost(username, host); err != nil {
+		return err
+	}
+	sql := BuildDropUser(username, host)
 	if _, err := m.client.ExecContext(ctx, sql); err != nil {
 		return fmt.Errorf("drop user %s@%s: %w", username, host, err)
 	}
@@ -131,7 +141,13 @@ func (m *Manager) DropUser(ctx context.Context, username, host string) error {
 
 // GrantPrivileges applies additional grants to an existing user.
 func (m *Manager) GrantPrivileges(ctx context.Context, username, host string, privs []PrivilegeSpec) error {
+	if err := ValidateUserHost(username, host); err != nil {
+		return err
+	}
 	for _, p := range privs {
+		if err := ValidatePrivileges(p.Privileges); err != nil {
+			return err
+		}
 		grantSQL := BuildGrant(p.Privileges, p.DB, p.Table, username, host)
 		if _, err := m.client.ExecContext(ctx, grantSQL); err != nil {
 			return fmt.Errorf("grant %v on %s.%s to %s@%s: %w",
@@ -144,7 +160,13 @@ func (m *Manager) GrantPrivileges(ctx context.Context, username, host string, pr
 
 // RevokePrivileges removes grants from a user.
 func (m *Manager) RevokePrivileges(ctx context.Context, username, host string, privs []PrivilegeSpec) error {
+	if err := ValidateUserHost(username, host); err != nil {
+		return err
+	}
 	for _, p := range privs {
+		if err := ValidatePrivileges(p.Privileges); err != nil {
+			return err
+		}
 		revokeSQL := BuildRevoke(p.Privileges, p.DB, p.Table, username, host)
 		if _, err := m.client.ExecContext(ctx, revokeSQL); err != nil {
 			return fmt.Errorf("revoke %v on %s.%s from %s@%s: %w",
@@ -158,6 +180,9 @@ func (m *Manager) RevokePrivileges(ctx context.Context, username, host string, p
 // ChangePassword updates the password for an existing user.
 func (m *Manager) ChangePassword(ctx context.Context, username, host string, newPassword []byte) error {
 	defer zeroSlice(newPassword)
+	if err := ValidateUserHost(username, host); err != nil {
+		return err
+	}
 	sql := BuildAlterUserPassword(username, host, newPassword)
 	_, err := m.client.ExecContext(ctx, sql)
 	return err

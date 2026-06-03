@@ -226,7 +226,10 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
       {/* Inline operations (live, auto-polling every 3s) */}
       <Card>
         <CardContent sx={{ p: '0 !important' }}>
-          <OperationsList cluster={cluster} />
+          <OperationsList
+            cluster={cluster}
+            jobTypes={['change_master', 'set_replication_delay', 'stop_replica', 'start_replica']}
+          />
         </CardContent>
       </Card>
     </div>

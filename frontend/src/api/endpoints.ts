@@ -46,7 +46,7 @@ function normalizeInstanceStatus(ni: any): InstanceStatus {
   return {
     hostname: s?.Hostname ?? node?.Hostname ?? '',
     host: s?.Host ?? node?.Host ?? '',
-    port: node?.Port ?? 0,
+    port: node?.port ?? node?.Port ?? 0,
     reachable: s?.Reachable ?? false,
     role,
     is_master: isMaster,

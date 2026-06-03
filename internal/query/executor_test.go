@@ -67,6 +67,7 @@ func TestValidateComments(t *testing.T) {
 		"SELECT * FROM users /* hidden: DROP TABLE users */",
 		"SELECT 1; -- DROP TABLE users",
 		"SELECT * FROM /* comment */ users",
+		"SELECT * FROM users # hidden mysql comment",
 	}
 
 	for _, q := range queries {
