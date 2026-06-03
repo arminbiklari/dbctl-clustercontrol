@@ -35,7 +35,8 @@ type CollectorConfig struct {
 	// first seed; these only set the initial value).
 	InnoDBInterval    string `mapstructure:"innodb_interval"`     // innodb_health, default: 30s
 	LagInterval       string `mapstructure:"lag_interval"`        // replication_lag, default: 15s
-	LongQueryInterval string `mapstructure:"long_query_interval"` // long_running_queries, default: 1m
+	LongQueryInterval   string `mapstructure:"long_query_interval"`   // long_running_queries, default: 1m
+	LockMonitorInterval string `mapstructure:"lock_monitor_interval"` // lock_monitor, default: 30s
 	CleanupInterval   string `mapstructure:"cleanup_interval"`    // cleanup tasks, default: 24h
 	ReportInterval    string `mapstructure:"report_interval"`     // monthly_report, default: 720h
 

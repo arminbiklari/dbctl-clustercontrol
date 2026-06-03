@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -28,6 +29,12 @@ type TaskRepo interface {
 	InsertInnoDBSample(ctx context.Context, s *InnoDBSample) error
 	LatestInnoDBSamples(ctx context.Context, clusterName string) ([]*InnoDBSample, error)
 	DeleteInnoDBSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
+	// Lock snapshots.
+	InsertLockSnapshot(ctx context.Context, s *LockSnapshot) error
+	LatestLockSnapshots(ctx context.Context, clusterName string) ([]*LockSnapshot, error)
+	RecentLockSnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*LockSnapshot, error)
+	DeleteLockSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 
 	// Long-running query snapshots.
 	InsertLongRunningQuerySnapshots(ctx context.Context, snaps []*LongRunningQuerySnapshot) error
@@ -164,6 +171,80 @@ func (r *pgClusterRepo) LatestInnoDBSamples(ctx context.Context, clusterName str
 
 func (r *pgClusterRepo) DeleteInnoDBSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	return r.execDeleteBefore(ctx, "innodb_samples", "captured_at", cutoff)
+}
+
+// ── Lock snapshots ───────────────────────────────────────────────────────────────
+
+func (r *pgClusterRepo) InsertLockSnapshot(ctx context.Context, s *LockSnapshot) error {
+	waits := s.LockWaits
+	if waits == nil {
+		waits = []LockWait{}
+	}
+	waitsJSON, err := json.Marshal(waits)
+	if err != nil {
+		return fmt.Errorf("marshal lock waits: %w", err)
+	}
+	_, err = r.pool.Exec(ctx, `
+		INSERT INTO lock_snapshots
+			(cluster_name, node_hostname, captured_at, deadlocks_delta,
+			 active_trx, blocked_trx, max_wait_age_sec, lock_waits)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		s.ClusterName, s.NodeHostname, s.CapturedAt, s.DeadlocksDelta,
+		s.ActiveTrx, s.BlockedTrx, s.MaxWaitAgeSec, waitsJSON)
+	if err != nil {
+		return fmt.Errorf("insert lock snapshot: %w", err)
+	}
+	return nil
+}
+
+func (r *pgClusterRepo) LatestLockSnapshots(ctx context.Context, clusterName string) ([]*LockSnapshot, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT DISTINCT ON (node_hostname)
+		       cluster_name, node_hostname, captured_at, deadlocks_delta,
+		       active_trx, blocked_trx, max_wait_age_sec, lock_waits
+		FROM lock_snapshots
+		WHERE cluster_name = $1
+		ORDER BY node_hostname, captured_at DESC`, clusterName)
+	if err != nil {
+		return nil, fmt.Errorf("latest lock snapshots: %w", err)
+	}
+	defer rows.Close()
+	return scanLockSnapshots(rows)
+}
+
+func (r *pgClusterRepo) RecentLockSnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*LockSnapshot, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT cluster_name, node_hostname, captured_at, deadlocks_delta,
+		       active_trx, blocked_trx, max_wait_age_sec, lock_waits
+		FROM lock_snapshots
+		WHERE cluster_name = $1 AND node_hostname = $2 AND captured_at >= $3
+		ORDER BY captured_at ASC`, clusterName, nodeHostname, since)
+	if err != nil {
+		return nil, fmt.Errorf("recent lock snapshots: %w", err)
+	}
+	defer rows.Close()
+	return scanLockSnapshots(rows)
+}
+
+func (r *pgClusterRepo) DeleteLockSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return r.execDeleteBefore(ctx, "lock_snapshots", "captured_at", cutoff)
+}
+
+func scanLockSnapshots(rows pgx.Rows) ([]*LockSnapshot, error) {
+	var out []*LockSnapshot
+	for rows.Next() {
+		s := &LockSnapshot{}
+		var waitsJSON []byte
+		if err := rows.Scan(&s.ClusterName, &s.NodeHostname, &s.CapturedAt, &s.DeadlocksDelta,
+			&s.ActiveTrx, &s.BlockedTrx, &s.MaxWaitAgeSec, &waitsJSON); err != nil {
+			return nil, err
+		}
+		if len(waitsJSON) > 0 {
+			_ = json.Unmarshal(waitsJSON, &s.LockWaits)
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 // ── Long-running query snapshots ──────────────────────────────────────────────────

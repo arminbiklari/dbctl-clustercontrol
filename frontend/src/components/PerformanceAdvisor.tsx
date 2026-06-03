@@ -32,6 +32,7 @@ const categoryLabels: Record<string, string> = {
 const SECTIONS: { name: string; categories: string[] }[] = [
   { name: 'Security', categories: ['security_account'] },
   { name: 'InnoDB / Resource', categories: ['innodb_log', 'pmm_resource'] },
+  { name: 'Locks', categories: ['lock_deadlock', 'lock_wait', 'lock_trx'] },
   { name: 'Indexes', categories: ['unused_index', 'write_only_index', 'redundant_index', 'missing_index'] },
   { name: 'Schema', categories: ['missing_primary_key', 'fragmentation'] },
   { name: 'Workload', categories: ['workload'] },
@@ -43,7 +44,7 @@ const categoryToSection: Record<string, string> = {};
 for (const s of SECTIONS) for (const c of s.categories) categoryToSection[c] = s.name;
 
 // Categories whose suggested_action is runnable SQL worth a copy button.
-const sqlCategories = new Set(['redundant_index', 'unused_index', 'write_only_index', 'fragmentation']);
+const sqlCategories = new Set(['redundant_index', 'unused_index', 'write_only_index', 'fragmentation', 'lock_wait', 'lock_deadlock']);
 
 // Categories whose object is "schema.table" or "schema" — used to derive the
 // database filter. Global findings (security, workload, resource, innodb) have no DB.
@@ -218,6 +219,10 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
     [recs, dbFilter, sevFilter]
   );
 
+  // Sections that are always shown even with zero findings (so users can
+  // confirm the feature is active and see a healthy state).
+  const alwaysShowSections = new Set(['Locks']);
+
   // Group filtered recs into sections, preserving SECTIONS order.
   const grouped = useMemo(() => {
     const map: Record<string, Recommendation[]> = {};
@@ -225,10 +230,12 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
       const section = categoryToSection[r.category] ?? 'Other';
       (map[section] ||= []).push(r);
     }
-    const ordered = SECTIONS.map((s) => s.name).filter((n) => map[n]?.length);
+    const ordered = SECTIONS.map((s) => s.name).filter(
+      (n) => map[n]?.length || (data && alwaysShowSections.has(n))
+    );
     if (map['Other']?.length) ordered.push('Other');
     return { map, ordered };
-  }, [filtered]);
+  }, [filtered, data]);
 
   const toggleSection = (name: string) =>
     setCollapsed((prev) => {
@@ -338,7 +345,7 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
 
         <div className="space-y-4">
           {grouped.ordered.map((section) => {
-            const items = grouped.map[section];
+            const items = grouped.map[section] ?? [];
             const isCollapsed = collapsed.has(section);
             return (
               <div key={section}>
@@ -352,9 +359,15 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
                 </button>
                 {!isCollapsed && (
                   <div className="space-y-2">
-                    {items.map((rec, i) => (
-                      <RecCard key={`${section}-${i}`} rec={rec} />
-                    ))}
+                    {items.length === 0 && alwaysShowSections.has(section) ? (
+                      <div className="text-xs text-db-success bg-green-900/20 border border-green-800/40 rounded px-3 py-2">
+                        ✓ No lock issues detected on this node
+                      </div>
+                    ) : (
+                      items.map((rec, i) => (
+                        <RecCard key={`${section}-${i}`} rec={rec} />
+                      ))
+                    )}
                   </div>
                 )}
               </div>

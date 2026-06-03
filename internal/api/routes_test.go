@@ -169,6 +169,16 @@ func (stubRepo) DeleteJobsBefore(ctx context.Context, cutoff time.Time) (int64, 
 func (stubRepo) CountFailedScheduledRuns(ctx context.Context, probeKey string, since time.Time) (int, error) {
 	return 0, nil
 }
+func (stubRepo) InsertLockSnapshot(ctx context.Context, s *store.LockSnapshot) error { return nil }
+func (stubRepo) LatestLockSnapshots(ctx context.Context, clusterName string) ([]*store.LockSnapshot, error) {
+	return nil, nil
+}
+func (stubRepo) RecentLockSnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*store.LockSnapshot, error) {
+	return nil, nil
+}
+func (stubRepo) DeleteLockSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
 
 // stubCreds always returns ErrNotFound — ensures credential errors don't panic.
 type stubCreds struct{}

@@ -557,3 +557,124 @@ func nullFloat(nf sql.NullFloat64) *float64 {
 	}
 	return nil
 }
+
+// lockSnapshotInserter is the minimal repo surface the lock_monitor probe needs.
+// Using a narrow interface keeps the probe testable without the full ClusterRepo.
+type lockSnapshotInserter interface {
+	InsertLockSnapshot(ctx context.Context, s *store.LockSnapshot) error
+}
+
+// ── lock_monitor: InnoDB lock wait graph + deadlock delta ────────────────────────
+//
+// Queries performance_schema.data_lock_waits on MySQL 8.0+ and falls back to
+// information_schema.INNODB_LOCK_WAITS on MySQL 5.7 / MariaDB 10.x. Uses the
+// management credential because performance_schema requires PROCESS privilege.
+type lockMonitorProbe struct {
+	repo          lockSnapshotInserter
+	interval      time.Duration
+	log           *logger.Logger
+	prevDeadlocks map[string]int64 // hostname → last Innodb_deadlocks value
+}
+
+// NewLockMonitorProbe collects lock wait state and deadlock deltas on interval.
+// repo must implement lockSnapshotInserter (store.ClusterRepo satisfies this).
+func NewLockMonitorProbe(repo lockSnapshotInserter, interval time.Duration, log *logger.Logger) NodeCollector {
+	return &lockMonitorProbe{
+		repo:          repo,
+		interval:      interval,
+		log:           log,
+		prevDeadlocks: make(map[string]int64),
+	}
+}
+
+func (p *lockMonitorProbe) Key() string         { return "lock_monitor" }
+func (p *lockMonitorProbe) DisplayName() string { return "Lock monitor" }
+func (p *lockMonitorProbe) Description() string {
+	return "Captures InnoDB lock wait chains and deadlock rate per node"
+}
+func (p *lockMonitorProbe) Type() string                    { return TypeMonitoring }
+func (p *lockMonitorProbe) DefaultInterval() time.Duration  { return p.interval }
+func (p *lockMonitorProbe) Cred() CredKind                  { return CredManagement }
+
+func (p *lockMonitorProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
+	if connErr != nil {
+		return nil
+	}
+	at := time.Now()
+	snap := &store.LockSnapshot{
+		ClusterName:  clusterName,
+		NodeHostname: node.Hostname,
+		CapturedAt:   at,
+	}
+
+	// Deadlock delta (uses the same ShowInnoDBMetrics path as innodb_health).
+	if stats, err := fetchGlobalStatus(ctx, client, queries.ShowInnoDBMetrics); err == nil {
+		if cur, ok := stats["Innodb_deadlocks"]; ok {
+			if prev, hasPrev := p.prevDeadlocks[node.Hostname]; hasPrev && cur >= prev {
+				delta := cur - prev
+				snap.DeadlocksDelta = &delta
+			}
+			p.prevDeadlocks[node.Hostname] = cur
+		}
+	}
+
+	// Active transaction count.
+	var activeTrx int
+	if err := client.QueryRowContext(ctx, queries.SelectActiveTrxCount).Scan(&activeTrx); err == nil {
+		snap.ActiveTrx = &activeTrx
+	}
+
+	// Lock wait graph — try MySQL 8.0+/MariaDB 10.6+ first, then 5.7 fallback,
+	// then the universal INNODB_TRX fallback for MariaDB 10.5+ which removed
+	// INNODB_LOCK_WAITS and INNODB_LOCKS.
+	waits, err := p.fetchLockWaits(ctx, client, queries.SelectDataLockWaits8)
+	if err != nil {
+		waits, err = p.fetchLockWaits(ctx, client, queries.SelectInnoDBLockWaits57)
+	}
+	if err != nil {
+		waits, err = p.fetchLockWaits(ctx, client, queries.SelectInnoDBTrxWaits)
+		if err != nil {
+			p.log.Debug().Err(err).Str("node", node.Hostname).Msg("lock_monitor: all lock wait queries failed")
+		}
+	}
+
+	snap.LockWaits = waits
+
+	// Derive blocked_trx and max_wait_age from the wait list.
+	waiters := make(map[int64]struct{})
+	maxAge := 0
+	for _, w := range waits {
+		waiters[w.WaiterPID] = struct{}{}
+		if w.WaitAgeSec > maxAge {
+			maxAge = w.WaitAgeSec
+		}
+	}
+	blocked := len(waiters)
+	snap.BlockedTrx = &blocked
+	snap.MaxWaitAgeSec = &maxAge
+
+	if err := p.repo.InsertLockSnapshot(ctx, snap); err != nil {
+		return fmt.Errorf("insert lock snapshot: %w", err)
+	}
+	run.AddRows(1)
+	return nil
+}
+
+func (p *lockMonitorProbe) fetchLockWaits(ctx context.Context, client *mysqlclient.NodeClient, q string) ([]store.LockWait, error) {
+	rows, err := client.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []store.LockWait
+	for rows.Next() {
+		var w store.LockWait
+		if err := rows.Scan(&w.WaiterPID, &w.BlockerPID, &w.Schema, &w.Table,
+			&w.LockType, &w.LockMode, &w.WaiterQuery, &w.BlockerQuery, &w.WaitAgeSec); err != nil {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}

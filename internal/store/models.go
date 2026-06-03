@@ -256,6 +256,32 @@ type InnoDBSample struct {
 	Deadlocks             *int64    `json:"deadlocks"`
 }
 
+// LockWait describes a single blocker→waiter relationship captured by the lock_monitor probe.
+type LockWait struct {
+	BlockerPID   int64  `json:"blocker_pid"`
+	WaiterPID    int64  `json:"waiter_pid"`
+	Schema       string `json:"schema"`
+	Table        string `json:"table"`
+	LockType     string `json:"lock_type"`
+	LockMode     string `json:"lock_mode"`
+	BlockerQuery string `json:"blocker_query"`
+	WaiterQuery  string `json:"waiter_query"`
+	WaitAgeSec   int    `json:"wait_age_sec"`
+}
+
+// LockSnapshot is a point-in-time capture of lock wait state from a MySQL node,
+// produced by the lock_monitor probe every 30s.
+type LockSnapshot struct {
+	ClusterName    string     `json:"cluster_name"`
+	NodeHostname   string     `json:"node_hostname"`
+	CapturedAt     time.Time  `json:"captured_at"`
+	DeadlocksDelta *int64     `json:"deadlocks_delta"`
+	ActiveTrx      *int       `json:"active_trx"`
+	BlockedTrx     *int       `json:"blocked_trx"`
+	MaxWaitAgeSec  *int       `json:"max_wait_age_sec"`
+	LockWaits      []LockWait `json:"lock_waits"`
+}
+
 // LongRunningQuerySnapshot is one processlist entry that exceeded the duration
 // threshold at capture time, recorded by the long_running_queries probe.
 type LongRunningQuerySnapshot struct {
