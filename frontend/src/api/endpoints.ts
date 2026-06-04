@@ -167,30 +167,52 @@ export const replicationAPI = {
 };
 
 // Users API
+export interface PrivilegeSpec {
+  db: string;
+  table: string;
+  privileges: string[];
+}
+
 export const usersAPI = {
   list: (cluster: string) =>
     apiClient.get<UserAccount[]>(`/clusters/${cluster}/users`),
-  create: (cluster: string, username: string, host: string, password: string) =>
-    apiClient.post(`/clusters/${cluster}/users`, { username, host, password }),
+  create: (cluster: string, username: string, host: string, password: string, maxUserConnections = 0) =>
+    apiClient.post(`/clusters/${cluster}/users`, { username, host, password, max_user_connections: maxUserConnections }),
   drop: (cluster: string, username: string, host: string) =>
-    apiClient.delete(`/clusters/${cluster}/users/${username}?host=${host}`),
+    apiClient.delete(`/clusters/${cluster}/users/${encodeURIComponent(username)}?host=${encodeURIComponent(host)}`),
   grants: (cluster: string, username: string, host: string) =>
     apiClient.get<Array<{ grant_sql: string }>>(
-      `/clusters/${cluster}/users/${username}/grants?host=${host}`
+      `/clusters/${cluster}/users/${encodeURIComponent(username)}/grants?host=${encodeURIComponent(host)}`
     ),
-  grant: (cluster: string, username: string, host: string, privileges: string, database: string) =>
+  grant: (cluster: string, username: string, host: string, privSpecs: PrivilegeSpec[]) =>
     apiClient.post(
-      `/clusters/${cluster}/users/${username}/grants`,
-      { host, privileges, database }
+      `/clusters/${cluster}/users/${encodeURIComponent(username)}/grants`,
+      { host, privileges: privSpecs }
     ),
-  revoke: (cluster: string, username: string, host: string, database: string) =>
+  revoke: (cluster: string, username: string, host: string, privSpecs: PrivilegeSpec[]) =>
     apiClient.delete(
-      `/clusters/${cluster}/users/${username}/grants?host=${host}&database=${database}`
+      `/clusters/${cluster}/users/${encodeURIComponent(username)}/grants`,
+      { data: { host, privileges: privSpecs } }
     ),
   changePassword: (cluster: string, username: string, host: string, newPassword: string) =>
     apiClient.put(
-      `/clusters/${cluster}/users/${username}/password`,
+      `/clusters/${cluster}/users/${encodeURIComponent(username)}/password`,
       { host, new_password: newPassword }
+    ),
+  lock: (cluster: string, username: string, host: string, lock: boolean) =>
+    apiClient.put(
+      `/clusters/${cluster}/users/${encodeURIComponent(username)}/lock`,
+      { host, lock }
+    ),
+  setLimits: (cluster: string, username: string, host: string, maxUserConnections: number) =>
+    apiClient.put(
+      `/clusters/${cluster}/users/${encodeURIComponent(username)}/limits`,
+      { host, max_user_connections: maxUserConnections }
+    ),
+  rename: (cluster: string, username: string, host: string, newUsername: string, newHost: string) =>
+    apiClient.put(
+      `/clusters/${cluster}/users/${encodeURIComponent(username)}`,
+      { host, new_username: newUsername, new_host: newHost }
     ),
 };
 

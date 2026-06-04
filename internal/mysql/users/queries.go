@@ -53,8 +53,8 @@ const (
 	// QueryShowGrants returns all GRANT statements for a user.
 	QueryShowGrantsFmt = `SHOW GRANTS FOR '%s'@'%s'`
 
-	// QueryShowUsers lists all MySQL accounts.
-	QueryShowUsers = `SELECT User, Host, account_locked, password_expired
+	// QueryShowUsers lists all MySQL accounts with resource limits.
+	QueryShowUsers = `SELECT User, Host, account_locked, password_expired, max_user_connections
 		FROM mysql.user
 		ORDER BY User, Host`
 
@@ -76,10 +76,41 @@ const (
 // BuildCreateUser returns a CREATE USER statement.
 // password is the plaintext password — treat the result as sensitive.
 func BuildCreateUser(username, host string, password []byte) string {
-	return fmt.Sprintf(
+	return BuildCreateUserFull(username, host, password, 0)
+}
+
+// BuildCreateUserFull returns a CREATE USER statement with optional MAX_USER_CONNECTIONS.
+// maxConn=0 omits the WITH clause (unlimited).
+func BuildCreateUserFull(username, host string, password []byte, maxConn int) string {
+	base := fmt.Sprintf(
 		`CREATE USER IF NOT EXISTS '%s'@'%s' IDENTIFIED BY '%s'`,
 		escapeSQL(username), escapeSQL(host), escapeSQL(string(password)),
 	)
+	if maxConn > 0 {
+		return fmt.Sprintf("%s WITH MAX_USER_CONNECTIONS %d", base, maxConn)
+	}
+	return base
+}
+
+// BuildLockUnlockUser returns ALTER USER ... ACCOUNT LOCK/UNLOCK.
+func BuildLockUnlockUser(username, host string, lock bool) string {
+	action := "UNLOCK"
+	if lock {
+		action = "LOCK"
+	}
+	return fmt.Sprintf(`ALTER USER '%s'@'%s' ACCOUNT %s`, escapeSQL(username), escapeSQL(host), action)
+}
+
+// BuildSetMaxConnections returns ALTER USER ... WITH MAX_USER_CONNECTIONS N.
+func BuildSetMaxConnections(username, host string, maxConn int) string {
+	return fmt.Sprintf(`ALTER USER '%s'@'%s' WITH MAX_USER_CONNECTIONS %d`,
+		escapeSQL(username), escapeSQL(host), maxConn)
+}
+
+// BuildRenameUser returns RENAME USER 'old'@'oldHost' TO 'new'@'newHost'.
+func BuildRenameUser(oldUser, oldHost, newUser, newHost string) string {
+	return fmt.Sprintf(`RENAME USER '%s'@'%s' TO '%s'@'%s'`,
+		escapeSQL(oldUser), escapeSQL(oldHost), escapeSQL(newUser), escapeSQL(newHost))
 }
 
 // BuildDropUser returns a DROP USER statement with escaped identifiers.

@@ -241,10 +241,13 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Get("/", userH.List)
 			r.With(opUp).Post("/", userH.Create)
 			r.Get("/{username}/grants", userH.Grants)
+			r.With(opUp).Put("/{username}", userH.RenameUser)
 			r.With(opUp).Delete("/{username}", userH.Drop)
 			r.With(opUp).Post("/{username}/grants", userH.Grant)
 			r.With(opUp).Delete("/{username}/grants", userH.Revoke)
 			r.With(opUp).Put("/{username}/password", userH.ChangePassword)
+			r.With(opUp).Put("/{username}/lock", userH.LockUser)
+			r.With(opUp).Put("/{username}/limits", userH.SetResourceLimits)
 		})
 
 		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo, deps.Tasks)

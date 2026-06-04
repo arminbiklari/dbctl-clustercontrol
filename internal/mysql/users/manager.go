@@ -10,10 +10,11 @@ import (
 
 // Account represents a MySQL user account.
 type Account struct {
-	Username        string `json:"username"`
-	Host            string `json:"host"`
-	AccountLocked   bool   `json:"account_locked"`
-	PasswordExpired bool   `json:"password_expired"`
+	Username           string `json:"username"`
+	Host               string `json:"host"`
+	AccountLocked      bool   `json:"account_locked"`
+	PasswordExpired    bool   `json:"password_expired"`
+	MaxUserConnections int    `json:"max_user_connections"`
 }
 
 // Grant represents a single GRANT statement for an account.
@@ -25,10 +26,11 @@ type Grant struct {
 
 // CreateUserRequest holds input for user creation.
 type CreateUserRequest struct {
-	Username   string   `json:"username"`
-	Host       string   `json:"host"`
-	Password   []byte   `json:"-"` // never serialised
-	Privileges []PrivilegeSpec `json:"privileges"`
+	Username           string          `json:"username"`
+	Host               string          `json:"host"`
+	Password           []byte          `json:"-"` // never serialised
+	Privileges         []PrivilegeSpec `json:"privileges"`
+	MaxUserConnections int             `json:"max_user_connections"`
 }
 
 // PrivilegeSpec defines a set of privileges on a db.table.
@@ -60,7 +62,7 @@ func (m *Manager) ListAccounts(ctx context.Context) ([]Account, error) {
 	for rows.Next() {
 		var a Account
 		var locked, expired string
-		if err := rows.Scan(&a.Username, &a.Host, &locked, &expired); err != nil {
+		if err := rows.Scan(&a.Username, &a.Host, &locked, &expired, &a.MaxUserConnections); err != nil {
 			return nil, fmt.Errorf("scanning account row: %w", err)
 		}
 		a.AccountLocked = locked == "Y"
@@ -104,7 +106,7 @@ func (m *Manager) CreateUser(ctx context.Context, req CreateUserRequest) error {
 	}
 
 	// CREATE USER
-	createSQL := BuildCreateUser(req.Username, req.Host, req.Password)
+	createSQL := BuildCreateUserFull(req.Username, req.Host, req.Password, req.MaxUserConnections)
 	if _, err := m.client.ExecContext(ctx, createSQL); err != nil {
 		return fmt.Errorf("create user %s@%s: %w", req.Username, req.Host, err)
 	}
@@ -185,6 +187,43 @@ func (m *Manager) ChangePassword(ctx context.Context, username, host string, new
 	}
 	sql := BuildAlterUserPassword(username, host, newPassword)
 	_, err := m.client.ExecContext(ctx, sql)
+	return err
+}
+
+// LockUser locks or unlocks a MySQL user account.
+func (m *Manager) LockUser(ctx context.Context, username, host string, lock bool) error {
+	if err := ValidateUserHost(username, host); err != nil {
+		return err
+	}
+	_, err := m.client.ExecContext(ctx, BuildLockUnlockUser(username, host, lock))
+	return err
+}
+
+// SetResourceLimits updates the MAX_USER_CONNECTIONS limit for a user.
+func (m *Manager) SetResourceLimits(ctx context.Context, username, host string, maxConn int) error {
+	if err := ValidateUserHost(username, host); err != nil {
+		return err
+	}
+	if maxConn < 0 {
+		return fmt.Errorf("max_user_connections must be >= 0")
+	}
+	_, err := m.client.ExecContext(ctx, BuildSetMaxConnections(username, host, maxConn))
+	return err
+}
+
+// RenameUser renames a MySQL user (can change username, host, or both).
+// All existing grants are preserved by MySQL.
+func (m *Manager) RenameUser(ctx context.Context, oldUser, oldHost, newUser, newHost string) error {
+	if err := ValidateUserHost(oldUser, oldHost); err != nil {
+		return fmt.Errorf("old account: %w", err)
+	}
+	if err := ValidateUserHost(newUser, newHost); err != nil {
+		return fmt.Errorf("new account: %w", err)
+	}
+	if _, err := m.client.ExecContext(ctx, BuildRenameUser(oldUser, oldHost, newUser, newHost)); err != nil {
+		return fmt.Errorf("rename user %s@%s to %s@%s: %w", oldUser, oldHost, newUser, newHost, err)
+	}
+	_, err := m.client.ExecContext(ctx, QueryFlushPrivileges)
 	return err
 }
 

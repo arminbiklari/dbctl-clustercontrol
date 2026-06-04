@@ -146,6 +146,7 @@ export interface UserAccount {
   host: string;
   account_locked: boolean;
   password_expired: boolean;
+  max_user_connections: number;
 }
 
 // Replication

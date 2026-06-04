@@ -83,10 +83,11 @@ func (h *UserHandler) Grants(w http.ResponseWriter, r *http.Request) {
 }
 
 type createUserRequest struct {
-	Username   string               `json:"username"`
-	Host       string               `json:"host"`
-	Password   string               `json:"password"`
-	Privileges []users.PrivilegeSpec `json:"privileges"`
+	Username           string               `json:"username"`
+	Host               string               `json:"host"`
+	Password           string               `json:"password"`
+	Privileges         []users.PrivilegeSpec `json:"privileges"`
+	MaxUserConnections int                  `json:"max_user_connections"`
 }
 
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -119,10 +120,11 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := users.NewManager(client).CreateUser(ctx, users.CreateUserRequest{
-		Username:   req.Username,
-		Host:       req.Host,
-		Password:   []byte(req.Password),
-		Privileges: req.Privileges,
+		Username:           req.Username,
+		Host:               req.Host,
+		Password:           []byte(req.Password),
+		Privileges:         req.Privileges,
+		MaxUserConnections: req.MaxUserConnections,
 	}); err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Msg("create user failed")
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -264,6 +266,128 @@ func (h *UserHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondOK(w, map[string]string{"message": "password changed successfully"})
+}
+
+// LockUser locks or unlocks a MySQL user account.
+func (h *UserHandler) LockUser(w http.ResponseWriter, r *http.Request) {
+	client, clusterName, err := h.mgmtClient(r)
+	if err != nil {
+		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		return
+	}
+	defer client.Close()
+
+	username := chi.URLParam(r, "username")
+	type lockReq struct {
+		Host string `json:"host"`
+		Lock bool   `json:"lock"`
+	}
+	var req lockReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	if req.Host == "" {
+		req.Host = "%"
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	if err := users.NewManager(client).LockUser(ctx, username, req.Host, req.Lock); err != nil {
+		h.log.Error().Err(err).Str("cluster", clusterName).Msg("lock user failed")
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	action := "unlocked"
+	if req.Lock {
+		action = "locked"
+	}
+	h.log.Info().Str("cluster", clusterName).Str("user", username+"@"+req.Host).Str("action", action).Msg("user lock changed")
+	respondOK(w, map[string]string{"message": "user " + action})
+}
+
+// SetResourceLimits updates per-user resource limits (currently max_user_connections).
+func (h *UserHandler) SetResourceLimits(w http.ResponseWriter, r *http.Request) {
+	client, clusterName, err := h.mgmtClient(r)
+	if err != nil {
+		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		return
+	}
+	defer client.Close()
+
+	username := chi.URLParam(r, "username")
+	type limitsReq struct {
+		Host               string `json:"host"`
+		MaxUserConnections int    `json:"max_user_connections"`
+	}
+	var req limitsReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	if req.Host == "" {
+		req.Host = "%"
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	if err := users.NewManager(client).SetResourceLimits(ctx, username, req.Host, req.MaxUserConnections); err != nil {
+		h.log.Error().Err(err).Str("cluster", clusterName).Msg("set resource limits failed")
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	respondOK(w, map[string]string{"message": "resource limits updated"})
+}
+
+// RenameUser renames a MySQL user (username, host, or both). Existing grants are preserved.
+func (h *UserHandler) RenameUser(w http.ResponseWriter, r *http.Request) {
+	client, clusterName, err := h.mgmtClient(r)
+	if err != nil {
+		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		return
+	}
+	defer client.Close()
+
+	oldUsername := chi.URLParam(r, "username")
+	type renameReq struct {
+		Host        string `json:"host"`
+		NewUsername string `json:"new_username"`
+		NewHost     string `json:"new_host"`
+	}
+	var req renameReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
+		return
+	}
+	if req.Host == "" {
+		req.Host = "%"
+	}
+	if req.NewHost == "" {
+		req.NewHost = req.Host
+	}
+	if req.NewUsername == "" {
+		req.NewUsername = oldUsername
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	if err := users.NewManager(client).RenameUser(ctx, oldUsername, req.Host, req.NewUsername, req.NewHost); err != nil {
+		h.log.Error().Err(err).Str("cluster", clusterName).Msg("rename user failed")
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	h.log.Info().Str("cluster", clusterName).
+		Str("from", oldUsername+"@"+req.Host).
+		Str("to", req.NewUsername+"@"+req.NewHost).
+		Msg("user renamed")
+	respondOK(w, map[string]string{
+		"message":      "user renamed",
+		"new_username": req.NewUsername,
+		"new_host":     req.NewHost,
+	})
 }
 
 // mgmtClient opens a connection to the cluster writer node using management credentials.

@@ -1,369 +1,564 @@
 import React, { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
-import RefreshButton from './RefreshButton';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { usersAPI } from '@/api/endpoints';
+import type { UserAccount } from '@/types';
 
-interface UserManagementProps {
-  cluster: string;
-}
+import Box from '@mui/material/Box';
+import Typography from '@mui/material/Typography';
+import Table from '@mui/material/Table';
+import TableBody from '@mui/material/TableBody';
+import TableCell from '@mui/material/TableCell';
+import TableHead from '@mui/material/TableHead';
+import TableRow from '@mui/material/TableRow';
+import Chip from '@mui/material/Chip';
+import IconButton from '@mui/material/IconButton';
+import Button from '@mui/material/Button';
+import Drawer from '@mui/material/Drawer';
+import Dialog from '@mui/material/Dialog';
+import DialogTitle from '@mui/material/DialogTitle';
+import DialogContent from '@mui/material/DialogContent';
+import DialogActions from '@mui/material/DialogActions';
+import TextField from '@mui/material/TextField';
+import Tabs from '@mui/material/Tabs';
+import Tab from '@mui/material/Tab';
+import Tooltip from '@mui/material/Tooltip';
+import Divider from '@mui/material/Divider';
+import LinearProgress from '@mui/material/LinearProgress';
+import Alert from '@mui/material/Alert';
+import Stack from '@mui/material/Stack';
+
+import PersonAddIcon from '@mui/icons-material/PersonAdd';
+import LockIcon from '@mui/icons-material/Lock';
+import LockOpenIcon from '@mui/icons-material/LockOpen';
+import EditIcon from '@mui/icons-material/Edit';
+import DeleteIcon from '@mui/icons-material/Delete';
+import RefreshIcon from '@mui/icons-material/Refresh';
+import AddIcon from '@mui/icons-material/Add';
+import BlockIcon from '@mui/icons-material/Block';
+
+// ─── Constants ───────────────────────────────────────────────────────────────
 
 const COMMON_PRIVILEGES = [
   'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP',
   'INDEX', 'ALTER', 'REFERENCES', 'EXECUTE', 'LOCK TABLES',
   'CREATE VIEW', 'SHOW VIEW', 'CREATE ROUTINE', 'ALTER ROUTINE',
-  'EVENT', 'TRIGGER',
+  'EVENT', 'TRIGGER', 'ALL PRIVILEGES',
 ];
 
-export const UserManagement: React.FC<UserManagementProps> = ({ cluster }) => {
-  const [expandedUser, setExpandedUser] = useState<string | null>(null);
-  const [showCreateForm, setShowCreateForm] = useState(false);
-  const [newUser, setNewUser] = useState({ username: '', host: '%', password: '' });
-  const [showPasswordChange, setShowPasswordChange] = useState<string | null>(null);
-  const [newPassword, setNewPassword] = useState('');
-  const [showGrantForm, setShowGrantForm] = useState<string | null>(null);
-  const [grantForm, setGrantForm] = useState({ database: '*', privileges: 'SELECT' });
+// ─── Small helpers ────────────────────────────────────────────────────────────
 
-  const { data: users, refetch: refetchUsers } = useQuery({
+function statusChips(u: UserAccount) {
+  if (u.account_locked) return <Chip label="Locked" size="small" color="error" variant="outlined" />;
+  if (u.password_expired) return <Chip label="Pwd Expired" size="small" color="warning" variant="outlined" />;
+  return <Chip label="Active" size="small" color="success" variant="outlined" />;
+}
+
+function maxConnDisplay(n: number) {
+  return n === 0 ? '∞' : String(n);
+}
+
+// ─── Privilege toggle strip ───────────────────────────────────────────────────
+
+interface PrivToggleProps {
+  selected: string[];
+  onChange: (p: string[]) => void;
+}
+function PrivilegeToggle({ selected, onChange }: PrivToggleProps) {
+  return (
+    <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 1 }}>
+      {COMMON_PRIVILEGES.map(p => {
+        const active = selected.includes(p);
+        return (
+          <Chip
+            key={p}
+            label={p}
+            size="small"
+            variant={active ? 'filled' : 'outlined'}
+            color={active ? 'primary' : 'default'}
+            onClick={() => onChange(active ? selected.filter(x => x !== p) : [...selected, p])}
+            sx={{ cursor: 'pointer', fontSize: '0.65rem' }}
+          />
+        );
+      })}
+    </Box>
+  );
+}
+
+// ─── Create User Dialog ───────────────────────────────────────────────────────
+
+interface CreateDialogProps {
+  open: boolean;
+  cluster: string;
+  onClose: () => void;
+}
+function CreateUserDialog({ open, cluster, onClose }: CreateDialogProps) {
+  const qc = useQueryClient();
+  const [form, setForm] = useState({ username: '', host: '%', password: '', maxConn: 0 });
+  const [err, setErr] = useState('');
+
+  const mut = useMutation({
+    mutationFn: () => usersAPI.create(cluster, form.username, form.host, form.password, form.maxConn),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['users', cluster] });
+      setForm({ username: '', host: '%', password: '', maxConn: 0 });
+      setErr('');
+      onClose();
+    },
+    onError: (e: any) => setErr(e?.response?.data?.error ?? e.message),
+  });
+
+  return (
+    <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth
+      slotProps={{ paper: { sx: { bgcolor: '#0f1117', border: '1px solid #1e2130' } } }}>
+      <DialogTitle sx={{ pb: 1 }}>New MySQL User</DialogTitle>
+      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '8px !important' }}>
+        <TextField label="Username" size="small" fullWidth value={form.username}
+          onChange={e => setForm(f => ({ ...f, username: e.target.value }))} />
+        <TextField label="Host" size="small" fullWidth value={form.host}
+          onChange={e => setForm(f => ({ ...f, host: e.target.value }))}
+          helperText="% = any host" />
+        <TextField label="Password" type="password" size="small" fullWidth value={form.password}
+          onChange={e => setForm(f => ({ ...f, password: e.target.value }))} />
+        <TextField label="Max Connections (0 = unlimited)" type="number" size="small" fullWidth
+          value={form.maxConn} slotProps={{ htmlInput: { min: 0 } }}
+          onChange={e => setForm(f => ({ ...f, maxConn: Math.max(0, parseInt(e.target.value) || 0) }))} />
+        {err && <Alert severity="error" sx={{ py: 0 }}>{err}</Alert>}
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={onClose} color="inherit" size="small">Cancel</Button>
+        <Button onClick={() => mut.mutate()} variant="contained" size="small"
+          disabled={mut.isPending || !form.username || !form.password}>
+          {mut.isPending ? 'Creating…' : 'Create'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+// ─── Rename User Dialog ───────────────────────────────────────────────────────
+
+interface RenameDialogProps {
+  open: boolean;
+  cluster: string;
+  user: UserAccount | null;
+  onClose: () => void;
+}
+function RenameUserDialog({ open, cluster, user, onClose }: RenameDialogProps) {
+  const qc = useQueryClient();
+  const [form, setForm] = useState({ newUsername: '', newHost: '' });
+  const [err, setErr] = useState('');
+
+  // Sync form when user changes
+  if (user && (!form.newUsername || !form.newHost)) {
+    setForm({ newUsername: user.username, newHost: user.host });
+  }
+
+  const mut = useMutation({
+    mutationFn: () => usersAPI.rename(cluster, user!.username, user!.host, form.newUsername, form.newHost),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['users', cluster] });
+      setErr('');
+      onClose();
+    },
+    onError: (e: any) => setErr(e?.response?.data?.error ?? e.message),
+  });
+
+  const handleClose = () => { setForm({ newUsername: '', newHost: '' }); setErr(''); onClose(); };
+
+  return (
+    <Dialog open={open} onClose={handleClose} maxWidth="xs" fullWidth
+      slotProps={{ paper: { sx: { bgcolor: '#0f1117', border: '1px solid #1e2130' } } }}>
+      <DialogTitle sx={{ pb: 1 }}>Rename / Edit User</DialogTitle>
+      <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: '8px !important' }}>
+        <Typography variant="caption" color="text.secondary">
+          Renaming preserves all existing grants (MySQL RENAME USER).
+        </Typography>
+        <TextField label="New Username" size="small" fullWidth value={form.newUsername}
+          onChange={e => setForm(f => ({ ...f, newUsername: e.target.value }))} />
+        <TextField label="New Host" size="small" fullWidth value={form.newHost}
+          onChange={e => setForm(f => ({ ...f, newHost: e.target.value }))} />
+        {err && <Alert severity="error" sx={{ py: 0 }}>{err}</Alert>}
+      </DialogContent>
+      <DialogActions sx={{ px: 3, pb: 2 }}>
+        <Button onClick={handleClose} color="inherit" size="small">Cancel</Button>
+        <Button onClick={() => mut.mutate()} variant="contained" size="small"
+          disabled={mut.isPending || !form.newUsername || !form.newHost}>
+          {mut.isPending ? 'Renaming…' : 'Rename'}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+// ─── Grant / Revoke form (inline in Drawer) ───────────────────────────────────
+
+interface GrantFormProps {
+  cluster: string;
+  user: UserAccount;
+  onDone: () => void;
+}
+function GrantForm({ cluster, user, onDone }: GrantFormProps) {
+  const [db, setDb] = useState('*');
+  const [table, setTable] = useState('*');
+  const [privs, setPrivs] = useState<string[]>(['SELECT']);
+  const [err, setErr] = useState('');
+
+  const mut = useMutation({
+    mutationFn: () => usersAPI.grant(cluster, user.username, user.host, [{ db, table, privileges: privs }]),
+    onSuccess: () => { setErr(''); onDone(); },
+    onError: (e: any) => setErr(e?.response?.data?.error ?? e.message),
+  });
+
+  return (
+    <Box sx={{ border: '1px solid #1e2130', borderRadius: 1, p: 1.5, bgcolor: '#0c0e14' }}>
+      <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: 'block' }}>
+        Add Grant
+      </Typography>
+      <Box sx={{ display: 'flex', gap: 1, mb: 1 }}>
+        <TextField label="Database" size="small" value={db} onChange={e => setDb(e.target.value)}
+          sx={{ flex: 1 }} slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: '0.8rem' } } }} />
+        <TextField label="Table" size="small" value={table} onChange={e => setTable(e.target.value)}
+          sx={{ flex: 1 }} slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: '0.8rem' } } }} />
+      </Box>
+      <PrivilegeToggle selected={privs} onChange={setPrivs} />
+      {err && <Alert severity="error" sx={{ py: 0, mt: 1, fontSize: '0.75rem' }}>{err}</Alert>}
+      <Box sx={{ display: 'flex', gap: 1, mt: 1.5 }}>
+        <Button size="small" variant="contained" onClick={() => mut.mutate()} disabled={mut.isPending || privs.length === 0}>
+          {mut.isPending ? 'Granting…' : 'Grant'}
+        </Button>
+        <Button size="small" color="inherit" onClick={onDone}>Cancel</Button>
+      </Box>
+    </Box>
+  );
+}
+
+interface RevokeFormProps {
+  cluster: string;
+  user: UserAccount;
+  onDone: () => void;
+}
+function RevokeForm({ cluster, user, onDone }: RevokeFormProps) {
+  const [db, setDb] = useState('*');
+  const [table, setTable] = useState('*');
+  const [privs, setPrivs] = useState<string[]>([]);
+  const [err, setErr] = useState('');
+
+  const mut = useMutation({
+    mutationFn: () => usersAPI.revoke(cluster, user.username, user.host, [{ db, table, privileges: privs }]),
+    onSuccess: () => { setErr(''); onDone(); },
+    onError: (e: any) => setErr(e?.response?.data?.error ?? e.message),
+  });
+
+  return (
+    <Box sx={{ border: '1px solid rgba(239,68,68,0.3)', borderRadius: 1, p: 1.5, bgcolor: 'rgba(239,68,68,0.05)' }}>
+      <Typography variant="caption" sx={{ color: '#ef4444', mb: 1, display: 'block' }}>
+        Revoke Access
+      </Typography>
+      <Box sx={{ display: 'flex', gap: 1, mb: 1 }}>
+        <TextField label="Database" size="small" value={db} onChange={e => setDb(e.target.value)}
+          sx={{ flex: 1 }} slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: '0.8rem' } } }} />
+        <TextField label="Table" size="small" value={table} onChange={e => setTable(e.target.value)}
+          sx={{ flex: 1 }} slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: '0.8rem' } } }} />
+      </Box>
+      <PrivilegeToggle selected={privs} onChange={setPrivs} />
+      {err && <Alert severity="error" sx={{ py: 0, mt: 1, fontSize: '0.75rem' }}>{err}</Alert>}
+      <Box sx={{ display: 'flex', gap: 1, mt: 1.5 }}>
+        <Button size="small" variant="contained" color="error" onClick={() => mut.mutate()}
+          disabled={mut.isPending || privs.length === 0}>
+          {mut.isPending ? 'Revoking…' : 'Revoke'}
+        </Button>
+        <Button size="small" color="inherit" onClick={onDone}>Cancel</Button>
+      </Box>
+    </Box>
+  );
+}
+
+// ─── User Detail Drawer ───────────────────────────────────────────────────────
+
+interface UserDrawerProps {
+  cluster: string;
+  user: UserAccount | null;
+  onClose: () => void;
+}
+function UserDetailDrawer({ cluster, user, onClose }: UserDrawerProps) {
+  const qc = useQueryClient();
+  const [tab, setTab] = useState(0);
+  const [showGrantForm, setShowGrantForm] = useState(false);
+  const [showRevokeForm, setShowRevokeForm] = useState(false);
+  const [maxConn, setMaxConn] = useState(0);
+  const [newPwd, setNewPwd] = useState('');
+  const [settingsErr, setSettingsErr] = useState('');
+  const [pwdErr, setPwdErr] = useState('');
+
+  const { data: grants, isLoading: grantsLoading, refetch: refetchGrants } = useQuery({
+    queryKey: ['grants', cluster, user?.username, user?.host],
+    queryFn: () => usersAPI.grants(cluster, user!.username, user!.host),
+    enabled: !!user,
+  });
+
+  const limitsMut = useMutation({
+    mutationFn: () => usersAPI.setLimits(cluster, user!.username, user!.host, maxConn),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['users', cluster] });
+      setSettingsErr('');
+    },
+    onError: (e: any) => setSettingsErr(e?.response?.data?.error ?? e.message),
+  });
+
+  const pwdMut = useMutation({
+    mutationFn: () => usersAPI.changePassword(cluster, user!.username, user!.host, newPwd),
+    onSuccess: () => { setNewPwd(''); setPwdErr(''); },
+    onError: (e: any) => setPwdErr(e?.response?.data?.error ?? e.message),
+  });
+
+  // Sync maxConn when user changes
+  if (user && maxConn !== user.max_user_connections) {
+    setMaxConn(user.max_user_connections);
+  }
+
+  const handleGrantDone = () => { setShowGrantForm(false); refetchGrants(); };
+  const handleRevokeDone = () => { setShowRevokeForm(false); refetchGrants(); };
+
+  return (
+    <Drawer anchor="right" open={!!user} onClose={onClose}
+      slotProps={{ paper: { sx: { width: 520, bgcolor: '#0a0c11', borderLeft: '1px solid #1e2130' } } }}>
+      {user && (
+        <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+          {/* Header */}
+          <Box sx={{ px: 3, py: 2, borderBottom: '1px solid #1e2130' }}>
+            <Typography variant="subtitle1" sx={{ fontFamily: 'monospace', fontWeight: 700 }}>
+              {user.username}@{user.host}
+            </Typography>
+            <Box sx={{ display: 'flex', gap: 1, mt: 0.5 }}>
+              {statusChips(user)}
+              {user.max_user_connections > 0 && (
+                <Chip label={`Max conn: ${user.max_user_connections}`} size="small" variant="outlined" />
+              )}
+            </Box>
+          </Box>
+
+          {/* Tabs */}
+          <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: '1px solid #1e2130', minHeight: 40 }}>
+            <Tab label="Grants" sx={{ minHeight: 40, fontSize: '0.8rem' }} />
+            <Tab label="Settings" sx={{ minHeight: 40, fontSize: '0.8rem' }} />
+          </Tabs>
+
+          <Box sx={{ flex: 1, overflowY: 'auto', p: 2 }}>
+            {/* ── Grants tab ── */}
+            {tab === 0 && (
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                <Box sx={{ display: 'flex', gap: 1 }}>
+                  {!showGrantForm && (
+                    <Button size="small" startIcon={<AddIcon />} variant="outlined"
+                      onClick={() => { setShowGrantForm(true); setShowRevokeForm(false); }}>
+                      Add Grant
+                    </Button>
+                  )}
+                  {!showRevokeForm && (
+                    <Button size="small" startIcon={<BlockIcon />} variant="outlined" color="error"
+                      onClick={() => { setShowRevokeForm(true); setShowGrantForm(false); }}>
+                      Revoke Access
+                    </Button>
+                  )}
+                </Box>
+
+                {showGrantForm && <GrantForm cluster={cluster} user={user} onDone={handleGrantDone} />}
+                {showRevokeForm && <RevokeForm cluster={cluster} user={user} onDone={handleRevokeDone} />}
+
+                <Divider />
+
+                {grantsLoading ? <LinearProgress /> : null}
+                {(grants ?? []).length === 0 && !grantsLoading ? (
+                  <Typography variant="caption" color="text.secondary">No grants assigned.</Typography>
+                ) : (
+                  (grants ?? []).map((g, i) => (
+                    <Box key={i} sx={{ bgcolor: '#0c0e14', borderRadius: 1, p: 1.5, border: '1px solid #1e2130' }}>
+                      <Typography component="pre" sx={{
+                        fontFamily: 'monospace', fontSize: '0.72rem', color: '#a3b1cc',
+                        whiteSpace: 'pre-wrap', wordBreak: 'break-all', m: 0,
+                      }}>
+                        {g.grant_sql}
+                      </Typography>
+                    </Box>
+                  ))
+                )}
+              </Box>
+            )}
+
+            {/* ── Settings tab ── */}
+            {tab === 1 && (
+              <Stack spacing={3}>
+                {/* Max connections */}
+                <Box>
+                  <Typography variant="subtitle2" sx={{ mb: 1 }}>Max Connections</Typography>
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
+                    0 = unlimited (uses global max_connections limit)
+                  </Typography>
+                  <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                    <TextField type="number" size="small" value={maxConn}
+                      slotProps={{ htmlInput: { min: 0, style: { width: 80 } } }}
+                      onChange={e => setMaxConn(Math.max(0, parseInt(e.target.value) || 0))} />
+                    <Button size="small" variant="contained"
+                      onClick={() => limitsMut.mutate()} disabled={limitsMut.isPending}>
+                      {limitsMut.isPending ? 'Saving…' : 'Save'}
+                    </Button>
+                  </Box>
+                  {settingsErr && <Alert severity="error" sx={{ mt: 1, py: 0, fontSize: '0.75rem' }}>{settingsErr}</Alert>}
+                  {limitsMut.isSuccess && <Alert severity="success" sx={{ mt: 1, py: 0, fontSize: '0.75rem' }}>Saved.</Alert>}
+                </Box>
+
+                <Divider />
+
+                {/* Change password */}
+                <Box>
+                  <Typography variant="subtitle2" sx={{ mb: 1 }}>Change Password</Typography>
+                  <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                    <TextField type="password" size="small" placeholder="New password" value={newPwd}
+                      sx={{ flex: 1 }}
+                      onChange={e => setNewPwd(e.target.value)} />
+                    <Button size="small" variant="contained"
+                      onClick={() => pwdMut.mutate()} disabled={pwdMut.isPending || !newPwd}>
+                      {pwdMut.isPending ? 'Saving…' : 'Save'}
+                    </Button>
+                  </Box>
+                  {pwdErr && <Alert severity="error" sx={{ mt: 1, py: 0, fontSize: '0.75rem' }}>{pwdErr}</Alert>}
+                  {pwdMut.isSuccess && <Alert severity="success" sx={{ mt: 1, py: 0, fontSize: '0.75rem' }}>Password changed.</Alert>}
+                </Box>
+              </Stack>
+            )}
+          </Box>
+        </Box>
+      )}
+    </Drawer>
+  );
+}
+
+// ─── Main component ───────────────────────────────────────────────────────────
+
+interface Props {
+  cluster: string;
+}
+
+export const UserManagement: React.FC<Props> = ({ cluster }) => {
+  const qc = useQueryClient();
+  const [drawerUser, setDrawerUser] = useState<UserAccount | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [renameUser, setRenameUser] = useState<UserAccount | null>(null);
+
+  const { data: users = [], isLoading, refetch } = useQuery({
     queryKey: ['users', cluster],
     queryFn: () => usersAPI.list(cluster),
     enabled: !!cluster,
   });
 
-  const { data: grants, refetch: refetchGrants } = useQuery({
-    queryKey: ['userGrants', cluster, expandedUser],
-    queryFn: () => {
-      if (!expandedUser) return null;
-      const atIdx = expandedUser.lastIndexOf('@');
-      const username = expandedUser.slice(0, atIdx);
-      const host = expandedUser.slice(atIdx + 1);
-      return usersAPI.grants(cluster, username, host);
-    },
-    enabled: !!cluster && !!expandedUser,
-  });
-
-  const createMutation = useMutation({
-    mutationFn: () =>
-      usersAPI.create(cluster, newUser.username, newUser.host, newUser.password),
+  const dropMut = useMutation({
+    mutationFn: (u: UserAccount) => usersAPI.drop(cluster, u.username, u.host),
     onSuccess: () => {
-      refetchUsers();
-      setShowCreateForm(false);
-      setNewUser({ username: '', host: '%', password: '' });
+      qc.invalidateQueries({ queryKey: ['users', cluster] });
+      if (drawerUser) setDrawerUser(null);
     },
   });
 
-  const dropMutation = useMutation({
-    mutationFn: (data: { username: string; host: string }) =>
-      usersAPI.drop(cluster, data.username, data.host),
-    onSuccess: () => {
-      refetchUsers();
-      setExpandedUser(null);
-    },
+  const lockMut = useMutation({
+    mutationFn: ({ u, lock }: { u: UserAccount; lock: boolean }) =>
+      usersAPI.lock(cluster, u.username, u.host, lock),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['users', cluster] }),
   });
 
-  const changePasswordMutation = useMutation({
-    mutationFn: (data: { username: string; host: string; password: string }) =>
-      usersAPI.changePassword(cluster, data.username, data.host, data.password),
-    onSuccess: () => {
-      setShowPasswordChange(null);
-      setNewPassword('');
-    },
-  });
+  const handleDrop = (u: UserAccount, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm(`Drop user ${u.username}@${u.host}? This cannot be undone.`)) return;
+    dropMut.mutate(u);
+  };
 
-  const grantMutation = useMutation({
-    mutationFn: (data: { username: string; host: string; database: string; privileges: string }) =>
-      usersAPI.grant(cluster, data.username, data.host, data.privileges, data.database),
-    onSuccess: () => {
-      setShowGrantForm(null);
-      setGrantForm({ database: '*', privileges: 'SELECT' });
-      refetchGrants();
-    },
-  });
+  const handleLockToggle = (u: UserAccount, e: React.MouseEvent) => {
+    e.stopPropagation();
+    lockMut.mutate({ u, lock: !u.account_locked });
+  };
 
+  const handleRenameClick = (u: UserAccount, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setRenameUser(u);
+  };
 
   return (
-    <div className="space-y-4 p-4">
+    <Box sx={{ p: 2 }}>
       {/* Header */}
-      <div className="flex items-center justify-between">
-        <h2 className="text-xl font-bold text-gray-100">User Management</h2>
-        <div className="flex gap-2">
-          <button
-            onClick={() => setShowCreateForm(!showCreateForm)}
-            className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-sm"
-          >
-            + New User
-          </button>
-          <RefreshButton onRefresh={() => refetchUsers()} />
-        </div>
-      </div>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+        <Typography variant="h6" sx={{ flex: 1 }}>MySQL Users</Typography>
+        <Tooltip title="Refresh">
+          <IconButton size="small" onClick={() => refetch()}><RefreshIcon fontSize="small" /></IconButton>
+        </Tooltip>
+        <Button size="small" variant="contained" startIcon={<PersonAddIcon />}
+          onClick={() => setCreateOpen(true)}>
+          New User
+        </Button>
+      </Box>
 
-      {/* Create Form */}
-      {showCreateForm && (
-        <div className="bg-gray-800 border border-gray-700 p-4 rounded">
-          <h3 className="font-semibold text-gray-100 mb-3">Create New User</h3>
-          <div className="space-y-3">
-            <input
-              type="text"
-              placeholder="Username"
-              value={newUser.username}
-              onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
-              className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded text-gray-100"
-            />
-            <input
-              type="text"
-              placeholder="Host (default: %)"
-              value={newUser.host}
-              onChange={(e) => setNewUser({ ...newUser, host: e.target.value })}
-              className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded text-gray-100"
-            />
-            <input
-              type="password"
-              placeholder="Password"
-              value={newUser.password}
-              onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-              className="w-full px-3 py-2 bg-gray-700 border border-gray-600 rounded text-gray-100"
-            />
-            <div className="flex gap-2">
-              <button
-                onClick={() => createMutation.mutate()}
-                className="flex-1 px-3 py-2 bg-green-600 hover:bg-green-700 text-white rounded"
-              >
-                Create
-              </button>
-              <button
-                onClick={() => setShowCreateForm(false)}
-                className="flex-1 px-3 py-2 bg-gray-600 hover:bg-gray-700 text-white rounded"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {isLoading && <LinearProgress sx={{ mb: 1 }} />}
 
-      {/* Users Table */}
-      <div className="bg-gray-800 rounded border border-gray-700">
-        <table className="w-full text-sm">
-          <thead className="bg-gray-900 border-b border-gray-700">
-            <tr>
-              <th className="px-4 py-2 text-left font-semibold text-gray-200">Username</th>
-              <th className="px-4 py-2 text-left font-semibold text-gray-200">Host</th>
-              <th className="px-4 py-2 text-left font-semibold text-gray-200">Status</th>
-              <th className="px-4 py-2 text-center font-semibold text-gray-200">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {users?.map(u => {
-              const userKey = `${u.username}@${u.host}`;
-              const isExpanded = expandedUser === userKey;
+      {/* Table */}
+      <Box sx={{ border: '1px solid #1e2130', borderRadius: 1, overflow: 'hidden' }}>
+        <Table size="small">
+          <TableHead>
+            <TableRow sx={{ bgcolor: '#0a0c11' }}>
+              <TableCell sx={{ color: 'text.secondary', fontSize: '0.75rem', py: 1 }}>Username@Host</TableCell>
+              <TableCell sx={{ color: 'text.secondary', fontSize: '0.75rem', py: 1 }}>Max Conn</TableCell>
+              <TableCell sx={{ color: 'text.secondary', fontSize: '0.75rem', py: 1 }}>Status</TableCell>
+              <TableCell align="right" sx={{ color: 'text.secondary', fontSize: '0.75rem', py: 1, pr: 2 }}>Actions</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {users.map(u => (
+              <TableRow key={`${u.username}@${u.host}`}
+                hover
+                onClick={() => setDrawerUser(u)}
+                sx={{ cursor: 'pointer', '&:last-child td': { border: 0 } }}>
+                <TableCell sx={{ fontFamily: 'monospace', fontSize: '0.82rem' }}>
+                  <span style={{ color: '#e2e8f0' }}>{u.username}</span>
+                  <span style={{ color: '#64748b' }}>@{u.host}</span>
+                </TableCell>
+                <TableCell sx={{ color: 'text.secondary', fontSize: '0.8rem' }}>
+                  {maxConnDisplay(u.max_user_connections)}
+                </TableCell>
+                <TableCell>{statusChips(u)}</TableCell>
+                <TableCell align="right" onClick={e => e.stopPropagation()} sx={{ pr: 1 }}>
+                  <Tooltip title={u.account_locked ? 'Unlock account' : 'Lock account'}>
+                    <IconButton size="small" onClick={e => handleLockToggle(u, e)}
+                      sx={{ color: u.account_locked ? '#f59e0b' : 'text.disabled' }}>
+                      {u.account_locked ? <LockIcon fontSize="small" /> : <LockOpenIcon fontSize="small" />}
+                    </IconButton>
+                  </Tooltip>
+                  <Tooltip title="Rename / change host">
+                    <IconButton size="small" onClick={e => handleRenameClick(u, e)} sx={{ color: 'text.disabled' }}>
+                      <EditIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <Tooltip title="Drop user">
+                    <IconButton size="small" onClick={e => handleDrop(u, e)}
+                      sx={{ color: 'text.disabled', '&:hover': { color: '#ef4444' } }}>
+                      <DeleteIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                </TableCell>
+              </TableRow>
+            ))}
+            {!isLoading && users.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={4} align="center" sx={{ py: 6, color: 'text.secondary' }}>
+                  No users found
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </Box>
 
-              return (
-                <React.Fragment key={userKey}>
-                  <tr className="border-b border-gray-700 hover:bg-gray-750">
-                    <td className="px-4 py-2 text-gray-300 font-mono">{u.username}</td>
-                    <td className="px-4 py-2 text-gray-400 font-mono text-xs">{u.host}</td>
-                    <td className="px-4 py-2">
-                      <div className="flex gap-1 flex-wrap">
-                        {u.account_locked ? (
-                          <span className="px-1.5 py-0.5 text-xs rounded bg-red-900/50 text-red-300 border border-red-700">
-                            Locked
-                          </span>
-                        ) : null}
-                        {u.password_expired ? (
-                          <span className="px-1.5 py-0.5 text-xs rounded bg-orange-900/50 text-orange-300 border border-orange-700">
-                            Pwd Expired
-                          </span>
-                        ) : null}
-                        {!u.account_locked && !u.password_expired ? (
-                          <span className="text-xs text-gray-500">Active</span>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td className="px-4 py-2 text-center whitespace-nowrap">
-                      <button
-                        onClick={() => setExpandedUser(isExpanded ? null : userKey)}
-                        className="text-blue-400 hover:text-blue-300 mr-3 text-xs"
-                      >
-                        {isExpanded ? '▼ Collapse' : '▶ Expand'}
-                      </button>
-                      <button
-                        onClick={() => {
-                          if (confirm(`Drop user ${u.username}@${u.host}?`)) {
-                            dropMutation.mutate({ username: u.username, host: u.host });
-                          }
-                        }}
-                        disabled={dropMutation.isPending}
-                        className="text-red-400 hover:text-red-300 text-xs disabled:opacity-50"
-                      >
-                        Drop
-                      </button>
-                    </td>
-                  </tr>
-
-                  {isExpanded && (
-                    <tr className="bg-gray-700/40 border-b border-gray-700">
-                      <td colSpan={4} className="px-4 py-4">
-                        <div className="space-y-4 max-w-full">
-
-                          {/* Grants section */}
-                          <div>
-                            <div className="flex items-center justify-between mb-2">
-                              <h4 className="font-semibold text-gray-200 text-sm">Privileges</h4>
-                              <button
-                                onClick={() => setShowGrantForm(showGrantForm === userKey ? null : userKey)}
-                                className="px-2 py-1 bg-blue-700 hover:bg-blue-600 text-white rounded text-xs"
-                              >
-                                + Grant
-                              </button>
-                            </div>
-
-                            {/* Grant form */}
-                            {showGrantForm === userKey && (
-                              <div className="bg-gray-800 border border-gray-600 p-3 rounded mb-3 space-y-2">
-                                <div className="grid grid-cols-2 gap-2">
-                                  <div>
-                                    <label className="text-xs text-gray-400 block mb-1">Database</label>
-                                    <input
-                                      type="text"
-                                      placeholder="database or *.*"
-                                      value={grantForm.database}
-                                      onChange={(e) => setGrantForm({ ...grantForm, database: e.target.value })}
-                                      className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="text-xs text-gray-400 block mb-1">Privileges (comma-separated)</label>
-                                    <input
-                                      type="text"
-                                      placeholder="SELECT, INSERT, UPDATE"
-                                      value={grantForm.privileges}
-                                      onChange={(e) => setGrantForm({ ...grantForm, privileges: e.target.value })}
-                                      className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs"
-                                    />
-                                  </div>
-                                </div>
-                                <div className="flex flex-wrap gap-1 mt-1">
-                                  {COMMON_PRIVILEGES.map(p => (
-                                    <button
-                                      key={p}
-                                      onClick={() => {
-                                        const current = grantForm.privileges.split(',').map(s => s.trim()).filter(Boolean);
-                                        const idx = current.indexOf(p);
-                                        if (idx >= 0) {
-                                          current.splice(idx, 1);
-                                        } else {
-                                          current.push(p);
-                                        }
-                                        setGrantForm({ ...grantForm, privileges: current.join(', ') });
-                                      }}
-                                      className={`px-1.5 py-0.5 text-xs rounded border transition-colors ${
-                                        grantForm.privileges.split(',').map(s => s.trim()).includes(p)
-                                          ? 'bg-blue-700 border-blue-500 text-white'
-                                          : 'bg-gray-700 border-gray-600 text-gray-300 hover:border-blue-500'
-                                      }`}
-                                    >
-                                      {p}
-                                    </button>
-                                  ))}
-                                </div>
-                                {grantMutation.isError && (
-                                  <p className="text-xs text-red-400">{String((grantMutation.error as any)?.message)}</p>
-                                )}
-                                <div className="flex gap-2">
-                                  <button
-                                    onClick={() => grantMutation.mutate({
-                                      username: u.username,
-                                      host: u.host,
-                                      database: grantForm.database,
-                                      privileges: grantForm.privileges,
-                                    })}
-                                    disabled={grantMutation.isPending}
-                                    className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs disabled:opacity-50"
-                                  >
-                                    {grantMutation.isPending ? 'Granting…' : 'Grant'}
-                                  </button>
-                                  <button
-                                    onClick={() => setShowGrantForm(null)}
-                                    className="px-3 py-1 bg-gray-600 hover:bg-gray-700 text-white rounded text-xs"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-
-                            {grants?.length ? (
-                              <div className="space-y-1">
-                                {grants.map((g, i) => (
-                                  <div key={i} className="bg-gray-900 p-2 rounded flex items-start gap-2">
-                                    <pre className="text-xs text-gray-300 whitespace-pre-wrap break-all flex-1 min-w-0">
-                                      {g.grant_sql}
-                                    </pre>
-                                  </div>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="text-gray-400 text-sm">No grants assigned</div>
-                            )}
-                          </div>
-
-                          {/* Password Change */}
-                          <div>
-                            <h4 className="font-semibold text-gray-200 text-sm mb-2">Change Password</h4>
-                            {showPasswordChange === userKey ? (
-                              <div className="bg-gray-800 border border-gray-600 p-3 rounded space-y-2">
-                                <input
-                                  type="password"
-                                  placeholder="New password"
-                                  value={newPassword}
-                                  onChange={(e) => setNewPassword(e.target.value)}
-                                  className="w-full px-2 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-sm"
-                                />
-                                <div className="flex gap-2">
-                                  <button
-                                    onClick={() =>
-                                      changePasswordMutation.mutate({
-                                        username: u.username,
-                                        host: u.host,
-                                        password: newPassword,
-                                      })
-                                    }
-                                    disabled={changePasswordMutation.isPending}
-                                    className="flex-1 px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm disabled:opacity-50"
-                                  >
-                                    Save
-                                  </button>
-                                  <button
-                                    onClick={() => setShowPasswordChange(null)}
-                                    className="flex-1 px-2 py-1 bg-gray-600 hover:bg-gray-700 text-white rounded text-sm"
-                                  >
-                                    Cancel
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <button
-                                onClick={() => setShowPasswordChange(userKey)}
-                                className="px-3 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-sm"
-                              >
-                                Change Password
-                              </button>
-                            )}
-                          </div>
-
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </React.Fragment>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {(!users || users.length === 0) && (
-        <div className="text-gray-400 text-center py-8">No users found</div>
-      )}
-    </div>
+      {/* Dialogs & Drawer */}
+      <CreateUserDialog open={createOpen} cluster={cluster} onClose={() => setCreateOpen(false)} />
+      <RenameUserDialog open={!!renameUser} cluster={cluster} user={renameUser}
+        onClose={() => setRenameUser(null)} />
+      <UserDetailDrawer cluster={cluster} user={drawerUser} onClose={() => setDrawerUser(null)} />
+    </Box>
   );
 };
