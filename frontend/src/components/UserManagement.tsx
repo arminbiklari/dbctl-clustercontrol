@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { usersAPI } from '@/api/endpoints';
 import type { UserAccount } from '@/types';
@@ -34,7 +34,7 @@ import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
 import RefreshIcon from '@mui/icons-material/Refresh';
 import AddIcon from '@mui/icons-material/Add';
-import BlockIcon from '@mui/icons-material/Block';
+import Checkbox from '@mui/material/Checkbox';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -148,10 +148,9 @@ function RenameUserDialog({ open, cluster, user, onClose }: RenameDialogProps) {
   const [form, setForm] = useState({ newUsername: '', newHost: '' });
   const [err, setErr] = useState('');
 
-  // Sync form when user changes
-  if (user && (!form.newUsername || !form.newHost)) {
-    setForm({ newUsername: user.username, newHost: user.host });
-  }
+  useEffect(() => {
+    if (user) setForm({ newUsername: user.username, newHost: user.host });
+  }, [user?.username, user?.host]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const mut = useMutation({
     mutationFn: () => usersAPI.rename(cluster, user!.username, user!.host, form.newUsername, form.newHost),
@@ -232,45 +231,37 @@ function GrantForm({ cluster, user, onDone }: GrantFormProps) {
   );
 }
 
-interface RevokeFormProps {
-  cluster: string;
-  user: UserAccount;
-  onDone: () => void;
+// ─── GRANT SQL parser ─────────────────────────────────────────────────────────
+
+function unquoteIdent(s: string): string {
+  if (s === '*') return '*';
+  return s.replace(/^[`'"]|[`'"]$/g, '');
 }
-function RevokeForm({ cluster, user, onDone }: RevokeFormProps) {
-  const [db, setDb] = useState('*');
-  const [table, setTable] = useState('*');
-  const [privs, setPrivs] = useState<string[]>([]);
-  const [err, setErr] = useState('');
 
-  const mut = useMutation({
-    mutationFn: () => usersAPI.revoke(cluster, user.username, user.host, [{ db, table, privileges: privs }]),
-    onSuccess: () => { setErr(''); onDone(); },
-    onError: (e: any) => setErr(e?.response?.data?.error ?? e.message),
-  });
+function findDotOutsideBackticks(s: string): number {
+  let inside = false;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '`') inside = !inside;
+    else if (s[i] === '.' && !inside) return i;
+  }
+  return -1;
+}
 
-  return (
-    <Box sx={{ border: '1px solid rgba(239,68,68,0.3)', borderRadius: 1, p: 1.5, bgcolor: 'rgba(239,68,68,0.05)' }}>
-      <Typography variant="caption" sx={{ color: '#ef4444', mb: 1, display: 'block' }}>
-        Revoke Access
-      </Typography>
-      <Box sx={{ display: 'flex', gap: 1, mb: 1 }}>
-        <TextField label="Database" size="small" value={db} onChange={e => setDb(e.target.value)}
-          sx={{ flex: 1 }} slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: '0.8rem' } } }} />
-        <TextField label="Table" size="small" value={table} onChange={e => setTable(e.target.value)}
-          sx={{ flex: 1 }} slotProps={{ htmlInput: { style: { fontFamily: 'monospace', fontSize: '0.8rem' } } }} />
-      </Box>
-      <PrivilegeToggle selected={privs} onChange={setPrivs} />
-      {err && <Alert severity="error" sx={{ py: 0, mt: 1, fontSize: '0.75rem' }}>{err}</Alert>}
-      <Box sx={{ display: 'flex', gap: 1, mt: 1.5 }}>
-        <Button size="small" variant="contained" color="error" onClick={() => mut.mutate()}
-          disabled={mut.isPending || privs.length === 0}>
-          {mut.isPending ? 'Revoking…' : 'Revoke'}
-        </Button>
-        <Button size="small" color="inherit" onClick={onDone}>Cancel</Button>
-      </Box>
-    </Box>
-  );
+// Parses a GRANT SQL string from SHOW GRANTS into a PrivilegeSpec.
+// Returns null for USAGE (default connection privilege — can't be revoked standalone).
+function parseGrantSQL(sql: string): { db: string; table: string; privileges: string[] } | null {
+  const m = sql.match(/^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+/i);
+  if (!m) return null;
+  const privStr = m[1].trim();
+  const target = m[2].trim();
+  if (privStr.toUpperCase() === 'USAGE') return null;
+  const dot = findDotOutsideBackticks(target);
+  if (dot === -1) return null;
+  return {
+    db: unquoteIdent(target.slice(0, dot)),
+    table: unquoteIdent(target.slice(dot + 1)),
+    privileges: privStr.split(',').map(p => p.trim()).filter(Boolean),
+  };
 }
 
 // ─── User Detail Drawer ───────────────────────────────────────────────────────
@@ -284,7 +275,8 @@ function UserDetailDrawer({ cluster, user, onClose }: UserDrawerProps) {
   const qc = useQueryClient();
   const [tab, setTab] = useState(0);
   const [showGrantForm, setShowGrantForm] = useState(false);
-  const [showRevokeForm, setShowRevokeForm] = useState(false);
+  const [selectedIdxs, setSelectedIdxs] = useState<Set<number>>(new Set());
+  const [revokeErr, setRevokeErr] = useState('');
   const [maxConn, setMaxConn] = useState(0);
   const [newPwd, setNewPwd] = useState('');
   const [settingsErr, setSettingsErr] = useState('');
@@ -311,13 +303,38 @@ function UserDetailDrawer({ cluster, user, onClose }: UserDrawerProps) {
     onError: (e: any) => setPwdErr(e?.response?.data?.error ?? e.message),
   });
 
-  // Sync maxConn when user changes
-  if (user && maxConn !== user.max_user_connections) {
-    setMaxConn(user.max_user_connections);
-  }
+  const revokeMut = useMutation({
+    mutationFn: () => {
+      const specs = Array.from(selectedIdxs)
+        .map(i => parseGrantSQL((grants ?? [])[i]?.grant_sql ?? ''))
+        .filter((s): s is NonNullable<typeof s> => s !== null);
+      return usersAPI.revoke(cluster, user!.username, user!.host, specs);
+    },
+    onSuccess: () => {
+      setSelectedIdxs(new Set());
+      setRevokeErr('');
+      refetchGrants();
+    },
+    onError: (e: any) => setRevokeErr(e?.response?.data?.error ?? e.message),
+  });
+
+  // Reset selection and form when opening a different user.
+  useEffect(() => {
+    setSelectedIdxs(new Set());
+    setShowGrantForm(false);
+    setRevokeErr('');
+    if (user) setMaxConn(user.max_user_connections);
+  }, [user?.username, user?.host]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleGrantDone = () => { setShowGrantForm(false); refetchGrants(); };
-  const handleRevokeDone = () => { setShowRevokeForm(false); refetchGrants(); };
+
+  const toggleSelect = (i: number) => {
+    setSelectedIdxs(prev => {
+      const next = new Set(prev);
+      next.has(i) ? next.delete(i) : next.add(i);
+      return next;
+    });
+  };
 
   return (
     <Drawer anchor="right" open={!!user} onClose={onClose}
@@ -347,23 +364,30 @@ function UserDetailDrawer({ cluster, user, onClose }: UserDrawerProps) {
             {/* ── Grants tab ── */}
             {tab === 0 && (
               <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-                <Box sx={{ display: 'flex', gap: 1 }}>
+                {/* Toolbar */}
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
                   {!showGrantForm && (
                     <Button size="small" startIcon={<AddIcon />} variant="outlined"
-                      onClick={() => { setShowGrantForm(true); setShowRevokeForm(false); }}>
+                      onClick={() => setShowGrantForm(true)}>
                       Add Grant
                     </Button>
                   )}
-                  {!showRevokeForm && (
-                    <Button size="small" startIcon={<BlockIcon />} variant="outlined" color="error"
-                      onClick={() => { setShowRevokeForm(true); setShowGrantForm(false); }}>
-                      Revoke Access
+                  {selectedIdxs.size > 0 && (
+                    <Button size="small" variant="contained" color="error"
+                      onClick={() => revokeMut.mutate()} disabled={revokeMut.isPending}>
+                      {revokeMut.isPending ? 'Revoking…' : `Revoke Selected (${selectedIdxs.size})`}
+                    </Button>
+                  )}
+                  {selectedIdxs.size > 0 && (
+                    <Button size="small" color="inherit" onClick={() => setSelectedIdxs(new Set())}>
+                      Clear
                     </Button>
                   )}
                 </Box>
 
                 {showGrantForm && <GrantForm cluster={cluster} user={user} onDone={handleGrantDone} />}
-                {showRevokeForm && <RevokeForm cluster={cluster} user={user} onDone={handleRevokeDone} />}
+
+                {revokeErr && <Alert severity="error" sx={{ py: 0, fontSize: '0.75rem' }}>{revokeErr}</Alert>}
 
                 <Divider />
 
@@ -371,16 +395,41 @@ function UserDetailDrawer({ cluster, user, onClose }: UserDrawerProps) {
                 {(grants ?? []).length === 0 && !grantsLoading ? (
                   <Typography variant="caption" color="text.secondary">No grants assigned.</Typography>
                 ) : (
-                  (grants ?? []).map((g, i) => (
-                    <Box key={i} sx={{ bgcolor: '#0c0e14', borderRadius: 1, p: 1.5, border: '1px solid #1e2130' }}>
-                      <Typography component="pre" sx={{
-                        fontFamily: 'monospace', fontSize: '0.72rem', color: '#a3b1cc',
-                        whiteSpace: 'pre-wrap', wordBreak: 'break-all', m: 0,
-                      }}>
-                        {g.grant_sql}
-                      </Typography>
-                    </Box>
-                  ))
+                  (grants ?? []).map((g, i) => {
+                    const parsed = parseGrantSQL(g.grant_sql);
+                    const revokable = parsed !== null;
+                    const selected = selectedIdxs.has(i);
+                    return (
+                      <Box key={i}
+                        onClick={() => revokable && toggleSelect(i)}
+                        sx={{
+                          display: 'flex', alignItems: 'flex-start', gap: 0.5,
+                          bgcolor: selected ? 'rgba(239,68,68,0.08)' : '#0c0e14',
+                          borderRadius: 1, border: selected ? '1px solid rgba(239,68,68,0.4)' : '1px solid #1e2130',
+                          cursor: revokable ? 'pointer' : 'default',
+                          transition: 'background 0.15s, border-color 0.15s',
+                          '&:hover': revokable ? { bgcolor: selected ? 'rgba(239,68,68,0.12)' : '#111420' } : {},
+                        }}>
+                        <Checkbox
+                          size="small"
+                          checked={selected}
+                          disabled={!revokable}
+                          onChange={() => toggleSelect(i)}
+                          onClick={e => e.stopPropagation()}
+                          sx={{ p: 0.75, color: 'text.disabled', '&.Mui-checked': { color: '#ef4444' } }}
+                        />
+                        <Typography component="pre" sx={{
+                          fontFamily: 'monospace', fontSize: '0.72rem', color: '#a3b1cc',
+                          whiteSpace: 'pre-wrap', wordBreak: 'break-all', m: 0, py: 1.2, flex: 1,
+                        }}>
+                          {g.grant_sql}
+                          {!revokable && (
+                            <span style={{ color: '#4a5568', marginLeft: 8, fontSize: '0.65rem' }}>(not revokable)</span>
+                          )}
+                        </Typography>
+                      </Box>
+                    );
+                  })
                 )}
               </Box>
             )}
