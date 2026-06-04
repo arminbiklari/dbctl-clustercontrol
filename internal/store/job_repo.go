@@ -13,6 +13,7 @@ type JobStore interface {
 	AppendJobStep(ctx context.Context, jobID string, stepNumber int, stepName, target, status, detail string, ts time.Time) error
 	LoadJobs(ctx context.Context, limit int) ([]*JobRow, error)
 	GetJob(ctx context.Context, jobID string) (*JobRow, error)
+	DeleteJob(ctx context.Context, jobID string) error
 }
 
 // NewJobStore returns a PostgreSQL-backed JobStore.

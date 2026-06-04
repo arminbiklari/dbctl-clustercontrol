@@ -56,6 +56,14 @@ func (a *storeAdapter) SaveStep(jobID string, step Step) {
 	}
 }
 
+func (a *storeAdapter) DeleteJob(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), persistTimeout)
+	defer cancel()
+	if err := a.js.DeleteJob(ctx, id); err != nil {
+		a.log.Warn().Err(err).Str("job", id).Msg("persist delete job failed")
+	}
+}
+
 func (a *storeAdapter) LoadJobs(limit int) ([]*Job, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), persistTimeout)
 	defer cancel()

@@ -49,6 +49,7 @@ type Persister interface {
 	UpdateJob(job *Job)
 	SaveStep(jobID string, step Step)
 	LoadJobs(limit int) ([]*Job, error)
+	DeleteJob(id string)
 }
 
 // Manager stores and manages jobs. When constructed with a Persister it writes
@@ -197,6 +198,98 @@ func (m *Manager) Fail(id string, err error) {
 	if j != nil && m.persister != nil {
 		m.persister.UpdateJob(j)
 	}
+}
+
+// Delete removes a job from the in-memory cache and persisted storage.
+// Returns false if the job does not exist or is actively running.
+// Pending (never-started) and all finished jobs can be deleted.
+func (m *Manager) Delete(id string) bool {
+	m.mu.Lock()
+	j := m.jobs[id]
+	if j == nil || j.Status == StatusRunning {
+		m.mu.Unlock()
+		return false
+	}
+	delete(m.jobs, id)
+	m.mu.Unlock()
+
+	if m.persister != nil {
+		m.persister.DeleteJob(id)
+	}
+	return true
+}
+
+// SweepStaleJobs marks orphaned jobs as failed. Jobs still in pending state
+// after maxPending, or still running after maxRunning, are considered stale
+// (e.g., left over from a server restart). Returns the number of jobs swept.
+func (m *Manager) SweepStaleJobs(maxPending, maxRunning time.Duration) int {
+	now := time.Now()
+	m.mu.Lock()
+	var stale []*Job
+	for _, j := range m.jobs {
+		switch j.Status {
+		case StatusPending:
+			if now.Sub(j.StartedAt) > maxPending {
+				stale = append(stale, j)
+			}
+		case StatusRunning:
+			if now.Sub(j.StartedAt) > maxRunning {
+				stale = append(stale, j)
+			}
+		}
+	}
+	for _, j := range stale {
+		j.Status = StatusFailed
+		fin := now
+		j.FinishedAt = &fin
+		j.UpdatedAt = now
+		j.Error = "job timed out (server restart or context lost)"
+	}
+	m.mu.Unlock()
+
+	for _, j := range stale {
+		if m.persister != nil {
+			m.persister.UpdateJob(j)
+		}
+	}
+	return len(stale)
+}
+
+// DeleteAll removes every non-running job whose status is in the provided set.
+// Omit the set to delete all non-running jobs (pending, done, failed, canceled).
+// Returns the count of removed jobs.
+func (m *Manager) DeleteAll(statuses ...Status) int {
+	allowed := map[Status]bool{
+		StatusPending:  true,
+		StatusDone:     true,
+		StatusFailed:   true,
+		StatusCanceled: true,
+	}
+	if len(statuses) > 0 {
+		allowed = make(map[Status]bool, len(statuses))
+		for _, s := range statuses {
+			allowed[s] = true
+		}
+	}
+
+	m.mu.Lock()
+	var toDelete []string
+	for id, j := range m.jobs {
+		if allowed[j.Status] {
+			toDelete = append(toDelete, id)
+		}
+	}
+	for _, id := range toDelete {
+		delete(m.jobs, id)
+	}
+	m.mu.Unlock()
+
+	for _, id := range toDelete {
+		if m.persister != nil {
+			m.persister.DeleteJob(id)
+		}
+	}
+	return len(toDelete)
 }
 
 // seqFromID extracts the numeric suffix from a "job-000123" ID (0 if unparsable).

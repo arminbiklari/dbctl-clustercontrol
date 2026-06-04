@@ -46,6 +46,14 @@ type TaskRepo interface {
 	GetReport(ctx context.Context, id int64) (*Report, error)
 	DeleteReportsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 
+	// ListScheduledRunsByKey returns the N most recent executions of a specific task.
+	ListScheduledRunsByKey(ctx context.Context, probeKey string, limit int) ([]*ScheduledRun, error)
+
+	// PMM samples collected by the pmm_collector probe.
+	InsertPMMSample(ctx context.Context, s *PMMSample) error
+	LatestPMMSamples(ctx context.Context, clusterName string) ([]*PMMSample, error)
+	DeletePMMSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
 	// Prunes for the flat (non-hypertable) tables that app-level cleanup owns.
 	DeleteScheduledRunsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	DeleteJobsBefore(ctx context.Context, cutoff time.Time) (int64, error)
@@ -338,6 +346,68 @@ func (r *pgClusterRepo) DeleteScheduledRunsBefore(ctx context.Context, cutoff ti
 func (r *pgClusterRepo) DeleteJobsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	// job_steps cascade-delete via the FK ON DELETE CASCADE.
 	return r.execDeleteBefore(ctx, "jobs", "created_at", cutoff)
+}
+
+func (r *pgClusterRepo) ListScheduledRunsByKey(ctx context.Context, probeKey string, limit int) ([]*ScheduledRun, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, probe_key, started_at, finished_at, status,
+		       clusters_seen, nodes_seen, rows_written, error_msg, log_output
+		FROM scheduled_job_runs
+		WHERE probe_key = $1
+		ORDER BY started_at DESC
+		LIMIT $2`, probeKey, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list scheduled runs by key %q: %w", probeKey, err)
+	}
+	defer rows.Close()
+	return scanScheduledRuns(rows)
+}
+
+// ── PMM samples ───────────────────────────────────────────────────────────────────
+
+func (r *pgClusterRepo) InsertPMMSample(ctx context.Context, s *PMMSample) error {
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO pmm_samples
+			(cluster_name, node_hostname, captured_at,
+			 qps, threads_running, buffer_pool_hit_ratio, cpu_busy, mem_used, disk_io_util)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		s.ClusterName, s.NodeHostname, s.CapturedAt,
+		s.QPS, s.ThreadsRunning, s.BufferPoolHitRatio, s.CPUBusy, s.MemUsed, s.DiskIOUtil)
+	if err != nil {
+		return fmt.Errorf("insert pmm sample: %w", err)
+	}
+	return nil
+}
+
+func (r *pgClusterRepo) LatestPMMSamples(ctx context.Context, clusterName string) ([]*PMMSample, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT DISTINCT ON (node_hostname)
+		       cluster_name, node_hostname, captured_at,
+		       qps, threads_running, buffer_pool_hit_ratio, cpu_busy, mem_used, disk_io_util
+		FROM pmm_samples
+		WHERE cluster_name = $1
+		ORDER BY node_hostname, captured_at DESC`, clusterName)
+	if err != nil {
+		return nil, fmt.Errorf("latest pmm samples: %w", err)
+	}
+	defer rows.Close()
+	var out []*PMMSample
+	for rows.Next() {
+		s := &PMMSample{}
+		if err := rows.Scan(&s.ClusterName, &s.NodeHostname, &s.CapturedAt,
+			&s.QPS, &s.ThreadsRunning, &s.BufferPoolHitRatio, &s.CPUBusy, &s.MemUsed, &s.DiskIOUtil); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *pgClusterRepo) DeletePMMSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return r.execDeleteBefore(ctx, "pmm_samples", "captured_at", cutoff)
 }
 
 func (r *pgClusterRepo) CountFailedScheduledRuns(ctx context.Context, probeKey string, since time.Time) (int, error) {

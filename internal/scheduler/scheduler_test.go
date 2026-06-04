@@ -36,7 +36,7 @@ func (f *fakeRepo) StartScheduledRun(_ context.Context, key string, at time.Time
 	return f.seq, nil
 }
 
-func (f *fakeRepo) FinishScheduledRun(_ context.Context, id int64, status string, fin time.Time, _, _ int, rows int64, emsg string) error {
+func (f *fakeRepo) FinishScheduledRun(_ context.Context, id int64, status string, fin time.Time, _, _ int, rows int64, emsg, logOutput string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, r := range f.runs {
@@ -46,6 +46,9 @@ func (f *fakeRepo) FinishScheduledRun(_ context.Context, id int64, status string
 			r.RowsWritten = rows
 			if emsg != "" {
 				r.ErrorMsg = &emsg
+			}
+			if logOutput != "" {
+				r.LogOutput = &logOutput
 			}
 		}
 	}

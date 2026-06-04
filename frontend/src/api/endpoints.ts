@@ -234,6 +234,11 @@ export const jobsAPI = {
   list: () => apiClient.get<Job[]>(`/jobs`),
   get: (jobId: string) => apiClient.get<Job>(`/jobs/${jobId}`),
   scheduled: (limit = 50) => apiClient.get<ScheduledRun[]>(`/jobs/scheduled?limit=${limit}`),
+  delete: (id: string) => apiClient.delete(`/jobs/${encodeURIComponent(id)}`),
+  purge: (statuses?: string[]) => {
+    const qs = statuses?.length ? `?status=${statuses.join(',')}` : '';
+    return apiClient.delete(`/jobs${qs}`);
+  },
 };
 
 // Scheduled Tasks API — list/edit/run the recurring scheduler tasks.
@@ -243,6 +248,8 @@ export const tasksAPI = {
     apiClient.put(`/jobs/scheduled/tasks/${encodeURIComponent(key)}`, body),
   run: (key: string) =>
     apiClient.post(`/jobs/scheduled/tasks/${encodeURIComponent(key)}/run`, {}),
+  runs: (key: string, limit = 50) =>
+    apiClient.get<ScheduledRun[]>(`/jobs/scheduled/tasks/${encodeURIComponent(key)}/runs?limit=${limit}`),
 };
 
 // Reports API

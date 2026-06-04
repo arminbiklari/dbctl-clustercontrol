@@ -234,6 +234,24 @@ func run(cmd *cobra.Command, args []string) error {
 		Auth:     authSvc,
 	}
 
+	// Stale-job sweeper: mark orphaned pending/running jobs as failed so they
+	// don't accumulate across restarts. Runs every 5 minutes.
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				n := deps.Jobs.SweepStaleJobs(30*time.Minute, 2*time.Hour)
+				if n > 0 {
+					log.Info().Int("swept", n).Msg("stale-job sweeper: marked orphaned jobs as failed")
+				}
+			}
+		}
+	}()
+
 	// Background collection scheduler — snapshots MySQL state into PostgreSQL so
 	// the UI reads from the store instead of querying MySQL on every request, and
 	// maintains the store (retention cleanup, report generation). Built before the
@@ -252,6 +270,9 @@ func run(cmd *cobra.Command, args []string) error {
 		sched.Register(scheduler.NewLongRunningQueryProbe(repo, parseDuration(cfg.Collector.LongQueryInterval, time.Minute), cfg.Collector.LongQueryThresholdSeconds))
 		sched.Register(scheduler.NewTableStatProbe(repo, schemaInterval))
 		sched.Register(scheduler.NewIndexUsageProbe(repo, schemaInterval))
+
+		// PMM metrics collection (monitoring type; skips silently when PMM is unconfigured).
+		sched.Register(scheduler.NewPMMCollectorProbe(repo, cipher, parseDuration(cfg.Collector.PMMInterval, 5*time.Minute), log))
 
 		// Maintenance: per-type retention cleanup + report generation.
 		for _, t := range scheduler.NewCleanupTasks(repo, scheduler.CleanupConfig{

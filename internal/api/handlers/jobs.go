@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -162,6 +163,57 @@ func (h *JobHandler) GetReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondOK(w, rep)
+}
+
+// DeleteJob permanently removes a single finished job (and its steps) by ID.
+// Running or pending jobs are rejected with 409.
+func (h *JobHandler) DeleteJob(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if ok := h.jobs.Delete(id); !ok {
+		job := h.jobs.Get(id)
+		if job == nil {
+			respondError(w, http.StatusNotFound, "job not found: "+id)
+			return
+		}
+		respondError(w, http.StatusConflict, "cannot delete a running or pending job: "+id)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// PurgeJobs bulk-deletes all non-running jobs. Accepts an optional ?status=
+// comma-separated list (pending,done,failed,canceled). Defaults to all four.
+func (h *JobHandler) PurgeJobs(w http.ResponseWriter, r *http.Request) {
+	var statuses []jobs.Status
+	if raw := r.URL.Query().Get("status"); raw != "" {
+		for _, s := range strings.Split(raw, ",") {
+			s = strings.TrimSpace(s)
+			switch jobs.Status(s) {
+			case jobs.StatusPending, jobs.StatusDone, jobs.StatusFailed, jobs.StatusCanceled:
+				statuses = append(statuses, jobs.Status(s))
+			default:
+				respondError(w, http.StatusBadRequest, "invalid status value: "+s)
+				return
+			}
+		}
+	}
+	count := h.jobs.DeleteAll(statuses...)
+	respondOK(w, map[string]int{"deleted": count})
+}
+
+// ListTaskRuns returns the N most recent executions of a specific scheduled task.
+// GET /api/v1/jobs/scheduled/tasks/{key}/runs?limit=50
+func (h *JobHandler) ListTaskRuns(w http.ResponseWriter, r *http.Request) {
+	key := chi.URLParam(r, "key")
+	runs, err := h.repo.ListScheduledRunsByKey(r.Context(), key, queryLimit(r, 50, 500))
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if runs == nil {
+		runs = []*store.ScheduledRun{}
+	}
+	respondOK(w, runs)
 }
 
 // queryLimit parses ?limit clamped to (0, max], defaulting to def.

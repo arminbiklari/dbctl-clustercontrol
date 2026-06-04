@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	storedb "gitlab.ecoex.ir/a.biklari/dbctl/internal/store/db"
@@ -146,49 +148,62 @@ func (r *pgClusterRepo) StartScheduledRun(ctx context.Context, probeKey string, 
 	})
 }
 
-func (r *pgClusterRepo) FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg string) error {
-	var e pgtype.Text
+func (r *pgClusterRepo) FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg, logOutput string) error {
+	var errVal, logVal interface{}
 	if errMsg != "" {
-		e = pgtype.Text{String: errMsg, Valid: true}
+		errVal = errMsg
 	}
-	return r.q.FinishScheduledRun(ctx, storedb.FinishScheduledRunParams{
-		ID:           id,
-		Status:       status,
-		FinishedAt:   pgtype.Timestamptz{Time: finishedAt, Valid: true},
-		ClustersSeen: int32(clusters),
-		NodesSeen:    int32(nodes),
-		RowsWritten:  rows,
-		ErrorMsg:     e,
-	})
+	if logOutput != "" {
+		logVal = logOutput
+	}
+	_, err := r.pool.Exec(ctx, `
+		UPDATE scheduled_job_runs
+		SET status        = $2,
+		    finished_at   = $3,
+		    clusters_seen = $4,
+		    nodes_seen    = $5,
+		    rows_written  = $6,
+		    error_msg     = $7,
+		    log_output    = $8
+		WHERE id = $1`,
+		id, status, finishedAt, clusters, nodes, rows, errVal, logVal)
+	return err
 }
 
 func (r *pgClusterRepo) ListScheduledRuns(ctx context.Context, limit int) ([]*ScheduledRun, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := r.q.ListScheduledRuns(ctx, int32(limit))
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, probe_key, started_at, finished_at, status,
+		       clusters_seen, nodes_seen, rows_written, error_msg, log_output
+		FROM scheduled_job_runs
+		ORDER BY started_at DESC
+		LIMIT $1`, limit)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list scheduled runs: %w", err)
 	}
-	out := make([]*ScheduledRun, 0, len(rows))
-	for _, row := range rows {
-		s := &ScheduledRun{
-			ID:           row.ID,
-			ProbeKey:     row.ProbeKey,
-			StartedAt:    row.StartedAt.Time,
-			Status:       row.Status,
-			ClustersSeen: int(row.ClustersSeen),
-			NodesSeen:    int(row.NodesSeen),
-			RowsWritten:  row.RowsWritten,
+	defer rows.Close()
+	return scanScheduledRuns(rows)
+}
+
+// scanScheduledRuns scans a pgx.Rows result of the 10-column scheduled_job_runs
+// SELECT (id, probe_key, started_at, finished_at, status, clusters_seen,
+// nodes_seen, rows_written, error_msg, log_output).
+func scanScheduledRuns(rows pgx.Rows) ([]*ScheduledRun, error) {
+	var out []*ScheduledRun
+	for rows.Next() {
+		s := &ScheduledRun{}
+		var finAt *time.Time
+		var errMsg, logOut *string
+		if err := rows.Scan(&s.ID, &s.ProbeKey, &s.StartedAt, &finAt, &s.Status,
+			&s.ClustersSeen, &s.NodesSeen, &s.RowsWritten, &errMsg, &logOut); err != nil {
+			return nil, err
 		}
-		if row.FinishedAt.Valid {
-			t := row.FinishedAt.Time
-			s.FinishedAt = &t
-		}
-		if row.ErrorMsg.Valid {
-			s.ErrorMsg = &row.ErrorMsg.String
-		}
+		s.FinishedAt = finAt
+		s.ErrorMsg = errMsg
+		s.LogOutput = logOut
 		out = append(out, s)
 	}
-	return out, nil
+	return out, rows.Err()
 }

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { tasksAPI } from '@/api/endpoints';
-import type { ScheduledTask, TaskStatus, TaskType } from '@/types';
+import type { ScheduledTask, ScheduledRun, TaskStatus, TaskType } from '@/types';
 import OperationsList from './OperationsList';
 import EditScheduleDialog from './EditScheduleDialog';
 
@@ -14,6 +14,8 @@ import IconButton from '@mui/material/IconButton';
 import Tooltip from '@mui/material/Tooltip';
 import LinearProgress from '@mui/material/LinearProgress';
 import Switch from '@mui/material/Switch';
+import Drawer from '@mui/material/Drawer';
+import Divider from '@mui/material/Divider';
 import Refresh from '@mui/icons-material/Refresh';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import Edit from '@mui/icons-material/Edit';
@@ -21,6 +23,9 @@ import Cancel from '@mui/icons-material/Cancel';
 import Sync from '@mui/icons-material/Sync';
 import HourglassEmpty from '@mui/icons-material/HourglassEmpty';
 import Block from '@mui/icons-material/Block';
+import History from '@mui/icons-material/History';
+import Close from '@mui/icons-material/Close';
+import CheckCircle from '@mui/icons-material/CheckCircle';
 
 // scheduleLabel renders interval_seconds the way Nexus shows it.
 function scheduleLabel(sec: number): string {
@@ -87,7 +92,126 @@ function lastResult(task: ScheduledTask) {
   );
 }
 
-const COLS = '1.6fr 0.9fr 1fr 1fr 1.1fr 1.1fr 0.9fr 110px';
+// ── Task Run History Drawer ────────────────────────────────────────────────────
+
+function runDuration(run: ScheduledRun): string | null {
+  if (!run.finished_at) return null;
+  const ms = new Date(run.finished_at).getTime() - new Date(run.started_at).getTime();
+  const sec = ms / 1000;
+  if (sec < 1) return `${Math.round(ms)}ms`;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+}
+
+function runStatusIcon(status: string) {
+  switch (status) {
+    case 'ok':      return <CheckCircle sx={{ fontSize: 16, color: '#22c55e', flexShrink: 0 }} />;
+    case 'failed':  return <Cancel sx={{ fontSize: 16, color: '#ef4444', flexShrink: 0 }} />;
+    case 'running': return <Sync sx={{ fontSize: 16, color: '#4f8ef7', flexShrink: 0 }} />;
+    default:        return <HourglassEmpty sx={{ fontSize: 16, color: '#64748b', flexShrink: 0 }} />;
+  }
+}
+
+interface RunHistoryDrawerProps {
+  probeKey: string | null;
+  displayName: string;
+  onClose: () => void;
+}
+
+function TaskRunHistoryDrawer({ probeKey, displayName, onClose }: RunHistoryDrawerProps) {
+  const { data: runs = [], isLoading } = useQuery({
+    queryKey: ['task-runs', probeKey],
+    queryFn: () => tasksAPI.runs(probeKey!, 100),
+    enabled: !!probeKey,
+  });
+
+  return (
+    <Drawer
+      anchor="right"
+      open={!!probeKey}
+      onClose={onClose}
+      slotProps={{ paper: { sx: { width: 500, bgcolor: '#0d0f18', borderLeft: '1px solid #1e2130' } } }}
+    >
+      <Box sx={{ display: 'flex', alignItems: 'center', px: 2, py: 1.5, borderBottom: '1px solid #1e2130' }}>
+        <History sx={{ color: 'text.secondary', mr: 1.5, fontSize: 20 }} />
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography variant="subtitle2" noWrap>{displayName}</Typography>
+          <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+            {probeKey} · last 100 runs
+          </Typography>
+        </Box>
+        <IconButton size="small" onClick={onClose} sx={{ color: 'text.secondary' }}>
+          <Close fontSize="small" />
+        </IconButton>
+      </Box>
+
+      <Box sx={{ overflowY: 'auto', flex: 1 }}>
+        {isLoading ? (
+          <LinearProgress />
+        ) : runs.length === 0 ? (
+          <Box sx={{ py: 8, textAlign: 'center' }}>
+            <History sx={{ fontSize: 40, color: 'text.secondary', mb: 1 }} />
+            <Typography variant="body2" color="text.secondary">No runs recorded yet.</Typography>
+          </Box>
+        ) : (
+          runs.map(run => {
+            const dur = runDuration(run);
+            const ts = new Date(run.started_at).toLocaleString();
+            return (
+              <Box key={run.id}>
+                <Box sx={{ px: 2, py: 1.5, display: 'flex', alignItems: 'flex-start', gap: 1.5 }}>
+                  {runStatusIcon(run.status)}
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                      <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'text.primary' }}>
+                        {ts}
+                      </Typography>
+                      {dur && (
+                        <Typography variant="caption" color="text.secondary">
+                          {dur}
+                        </Typography>
+                      )}
+                      {run.status === 'ok' && (
+                        <Typography variant="caption" color="text.secondary">
+                          · {run.rows_written} rows, {run.nodes_seen} nodes
+                        </Typography>
+                      )}
+                    </Box>
+                    {run.status === 'failed' && run.error_msg && (
+                      <Box sx={{ mt: 0.75, p: 1, borderRadius: 1, bgcolor: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)' }}>
+                        <Typography
+                          variant="caption"
+                          sx={{ color: '#ef4444', fontFamily: 'monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}
+                        >
+                          {run.error_msg}
+                        </Typography>
+                      </Box>
+                    )}
+                    {run.log_output && (
+                      <Box sx={{ mt: 0.75, p: 1, borderRadius: 1, bgcolor: 'rgba(255,255,255,0.03)', border: '1px solid #1e2130' }}>
+                        <Typography
+                          variant="caption"
+                          sx={{ color: '#94a3b8', fontFamily: 'monospace', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: '0.7rem' }}
+                        >
+                          {run.log_output}
+                        </Typography>
+                      </Box>
+                    )}
+                  </Box>
+                </Box>
+                <Divider sx={{ borderColor: '#14161f' }} />
+              </Box>
+            );
+          })
+        )}
+      </Box>
+    </Drawer>
+  );
+}
+
+// ── Main TasksPanel ────────────────────────────────────────────────────────────
+
+const COLS = '1.6fr 0.9fr 1fr 1fr 1.1fr 1.1fr 0.9fr 130px';
 
 function HeaderCell({ children }: { children: React.ReactNode }) {
   return (
@@ -102,6 +226,7 @@ interface Props { cluster?: string; }
 export default function TasksPanel({ cluster }: Props) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState<ScheduledTask | null>(null);
+  const [historyTask, setHistoryTask] = useState<{ key: string; name: string } | null>(null);
 
   const { data: tasks = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: ['scheduled-tasks'],
@@ -239,6 +364,15 @@ export default function TasksPanel({ cluster }: Props) {
                             </IconButton>
                           </span>
                         </Tooltip>
+                        <Tooltip title="Run history">
+                          <IconButton
+                            size="small"
+                            onClick={() => setHistoryTask({ key: t.probe_key, name: t.display_name })}
+                            sx={{ color: 'text.secondary' }}
+                          >
+                            <History fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
                         <Tooltip title="Edit schedule">
                           <IconButton size="small" onClick={() => setEditing(t)} sx={{ color: 'text.secondary' }}>
                             <Edit fontSize="small" />
@@ -268,6 +402,12 @@ export default function TasksPanel({ cluster }: Props) {
         saving={updateMut.isPending}
         onClose={() => setEditing(null)}
         onSave={(key, enabled, interval_seconds) => updateMut.mutate({ key, enabled, interval_seconds })}
+      />
+
+      <TaskRunHistoryDrawer
+        probeKey={historyTask?.key ?? null}
+        displayName={historyTask?.name ?? ''}
+        onClose={() => setHistoryTask(null)}
       />
     </Box>
   );

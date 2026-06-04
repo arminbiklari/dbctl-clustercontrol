@@ -194,6 +194,7 @@ export interface ScheduledRun {
   nodes_seen: number;
   rows_written: number;
   error_msg?: string;
+  log_output?: string;
 }
 
 // ScheduledTask mirrors the Go store.ScheduledTaskDefinition enriched by the

@@ -84,6 +84,7 @@ func NewCleanupTasks(repo store.ClusterRepo, cfg CleanupConfig) []Task {
 		{"cleanup_index_usage_snapshots", "Cleanup index-usage snapshots", "Prune index_usage_snapshots past retention", repo.DeleteIndexUsageSnapshotsBefore, true},
 		{"cleanup_long_running_query_snapshots", "Cleanup long-running queries", "Prune long_running_query_snapshots past retention", repo.DeleteLongRunningQuerySnapshotsBefore, true},
 		{"cleanup_lock_snapshots", "Cleanup lock snapshots", "Prune lock_snapshots past retention", repo.DeleteLockSnapshotsBefore, true},
+		{"cleanup_pmm_samples", "Cleanup PMM samples", "Prune pmm_samples past retention", repo.DeletePMMSamplesBefore, false},
 		{"cleanup_scheduled_run_history", "Cleanup task-run history", "Prune scheduled_job_runs past retention", repo.DeleteScheduledRunsBefore, false},
 		{"cleanup_job_history", "Cleanup operation history", "Prune finished jobs (and their steps) past retention", repo.DeleteJobsBefore, false},
 		{"cleanup_reports", "Cleanup reports", "Prune generated reports past retention", repo.DeleteReportsBefore, false},

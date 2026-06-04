@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { jobsAPI } from '@/api/endpoints';
 import type { Job } from '@/types';
 
@@ -9,6 +9,8 @@ import Chip from '@mui/material/Chip';
 import IconButton from '@mui/material/IconButton';
 import Collapse from '@mui/material/Collapse';
 import LinearProgress from '@mui/material/LinearProgress';
+import Tooltip from '@mui/material/Tooltip';
+import Button from '@mui/material/Button';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import CheckCircle from '@mui/icons-material/CheckCircle';
@@ -16,6 +18,8 @@ import Cancel from '@mui/icons-material/Cancel';
 import HourglassEmpty from '@mui/icons-material/HourglassEmpty';
 import Sync from '@mui/icons-material/Sync';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
+import Delete from '@mui/icons-material/Delete';
+import DeleteSweep from '@mui/icons-material/DeleteSweep';
 
 function statusChip(status: Job['status']) {
   switch (status) {
@@ -43,12 +47,26 @@ function duration(job: Job): string {
   return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
 }
 
+const deletableStatuses: Job['status'][] = ['done', 'failed', 'canceled', 'pending'];
+
+interface JobRowProps {
+  job: Job;
+  onDelete?: (id: string) => void;
+}
+
 // JobRow renders one async operation (change-master, kill, node action, …) with
 // expandable per-step detail. Exported for reuse alongside the Tasks table.
-export function JobRow({ job }: { job: Job }) {
+export function JobRow({ job, onDelete }: JobRowProps) {
   const [open, setOpen] = useState(false);
   const isDryRun = job.type.toLowerCase().includes('dry') ||
     (job.steps ?? []).some(s => s.detail?.toLowerCase().includes('dry run'));
+  const canDelete = deletableStatuses.includes(job.status);
+
+  const handleDelete = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!window.confirm(`Permanently delete job ${job.id}?`)) return;
+    onDelete?.(job.id);
+  };
 
   return (
     <Box sx={{ borderBottom: '1px solid #1e2130' }}>
@@ -79,6 +97,18 @@ export function JobRow({ job }: { job: Job }) {
         </Typography>
 
         {statusChip(job.status)}
+
+        {canDelete && onDelete && (
+          <Tooltip title="Delete job">
+            <IconButton
+              size="small"
+              sx={{ color: 'text.disabled', '&:hover': { color: '#ef4444' } }}
+              onClick={handleDelete}
+            >
+              <Delete fontSize="small" />
+            </IconButton>
+          </Tooltip>
+        )}
       </Box>
 
       {job.status === 'running' && <LinearProgress sx={{ height: 2 }} />}
@@ -132,6 +162,7 @@ interface Props {
 // OperationsList shows the async one-shot operations (jobs), auto-polling while any
 // may still be running.
 export default function OperationsList({ cluster, jobTypes, embedded }: Props) {
+  const queryClient = useQueryClient();
   const { data: jobs = [], isLoading } = useQuery({
     queryKey: ['jobs'],
     queryFn: () => jobsAPI.list(),
@@ -141,6 +172,19 @@ export default function OperationsList({ cluster, jobTypes, embedded }: Props) {
   const filtered = jobs
     .filter(j => !cluster || j.cluster === cluster)
     .filter(j => !jobTypes || jobTypes.includes(j.type));
+
+  const hasCompleted = filtered.some(j => deletableStatuses.includes(j.status));
+
+  const handleDelete = async (id: string) => {
+    await jobsAPI.delete(id);
+    queryClient.invalidateQueries({ queryKey: ['jobs'] });
+  };
+
+  const handlePurge = async () => {
+    if (!window.confirm('Permanently delete all completed, failed, and canceled operations?')) return;
+    await jobsAPI.purge();
+    queryClient.invalidateQueries({ queryKey: ['jobs'] });
+  };
 
   const body = isLoading ? (
     <LinearProgress />
@@ -153,18 +197,34 @@ export default function OperationsList({ cluster, jobTypes, embedded }: Props) {
       </Typography>
     </Box>
   ) : (
-    filtered.map(job => <JobRow key={job.id} job={job} />)
+    filtered.map(job => <JobRow key={job.id} job={job} onDelete={handleDelete} />)
   );
 
   if (embedded) return <>{body}</>;
 
   return (
     <Box>
-      <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid #1e2130' }}>
-        <Typography variant="subtitle2" color="text.secondary">Operations</Typography>
-        <Typography variant="caption" color="text.secondary">
-          {cluster ? `Cluster: ${cluster}` : 'All clusters'} · async one-shot jobs · auto-refreshes every 3s
-        </Typography>
+      <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid #1e2130', display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Box sx={{ flex: 1 }}>
+          <Typography variant="subtitle2" color="text.secondary">Operations</Typography>
+          <Typography variant="caption" color="text.secondary">
+            {cluster ? `Cluster: ${cluster}` : 'All clusters'} · async one-shot jobs · auto-refreshes every 3s
+          </Typography>
+        </Box>
+        {hasCompleted && (
+          <Tooltip title="Delete all completed, failed, and canceled operations">
+            <Button
+              size="small"
+              variant="outlined"
+              color="error"
+              startIcon={<DeleteSweep fontSize="small" />}
+              onClick={handlePurge}
+              sx={{ fontSize: '0.7rem', py: 0.5 }}
+            >
+              Clear completed
+            </Button>
+          </Tooltip>
+        )}
       </Box>
       {body}
     </Box>

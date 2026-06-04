@@ -117,7 +117,7 @@ func (stubRepo) DeleteMetricsSamplesBefore(ctx context.Context, cutoff time.Time
 func (stubRepo) StartScheduledRun(ctx context.Context, probeKey string, startedAt time.Time) (int64, error) {
 	return 0, nil
 }
-func (stubRepo) FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg string) error {
+func (stubRepo) FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg, logOutput string) error {
 	return nil
 }
 func (stubRepo) ListScheduledRuns(ctx context.Context, limit int) ([]*store.ScheduledRun, error) {
@@ -167,6 +167,16 @@ func (stubRepo) DeleteJobsBefore(ctx context.Context, cutoff time.Time) (int64, 
 	return 0, nil
 }
 func (stubRepo) CountFailedScheduledRuns(ctx context.Context, probeKey string, since time.Time) (int, error) {
+	return 0, nil
+}
+func (stubRepo) ListScheduledRunsByKey(ctx context.Context, probeKey string, limit int) ([]*store.ScheduledRun, error) {
+	return nil, nil
+}
+func (stubRepo) InsertPMMSample(ctx context.Context, s *store.PMMSample) error  { return nil }
+func (stubRepo) LatestPMMSamples(ctx context.Context, clusterName string) ([]*store.PMMSample, error) {
+	return nil, nil
+}
+func (stubRepo) DeletePMMSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	return 0, nil
 }
 func (stubRepo) InsertLockSnapshot(ctx context.Context, s *store.LockSnapshot) error { return nil }

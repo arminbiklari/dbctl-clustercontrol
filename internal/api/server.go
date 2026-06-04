@@ -250,13 +250,18 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo, deps.Tasks)
 		r.Route("/jobs", func(r chi.Router) {
 			r.Get("/", jobH.List)
+			r.Delete("/", jobH.PurgeJobs)
 			r.Get("/scheduled", jobH.ListScheduled)
 			r.Route("/scheduled/tasks", func(r chi.Router) {
 				r.Get("/", jobH.ListTasks)
-				r.Put("/{key}", jobH.UpdateTask)
-				r.Post("/{key}/run", jobH.TriggerTask)
+				r.Route("/{key}", func(r chi.Router) {
+					r.Put("/", jobH.UpdateTask)
+					r.Post("/run", jobH.TriggerTask)
+					r.Get("/runs", jobH.ListTaskRuns)
+				})
 			})
 			r.Get("/{id}", jobH.Get)
+			r.Delete("/{id}", jobH.DeleteJob)
 		})
 
 		r.Route("/reports", func(r chi.Router) {

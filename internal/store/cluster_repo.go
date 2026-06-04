@@ -60,7 +60,7 @@ type ClusterRepo interface {
 	DeleteMetricsSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error)
 
 	StartScheduledRun(ctx context.Context, probeKey string, startedAt time.Time) (int64, error)
-	FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg string) error
+	FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg, logOutput string) error
 	ListScheduledRuns(ctx context.Context, limit int) ([]*ScheduledRun, error)
 
 	// TaskRepo covers the scheduler's task definitions, the new probe sample
@@ -698,6 +698,17 @@ func (r *pgClusterRepo) GetJob(ctx context.Context, jobID string) (*JobRow, erro
 		return nil, err
 	}
 	return jr, nil
+}
+
+func (r *pgClusterRepo) DeleteJob(ctx context.Context, jobID string) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM jobs WHERE id = $1`, jobID)
+	if err != nil {
+		return fmt.Errorf("delete job %s: %w", jobID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (r *pgClusterRepo) attachSteps(ctx context.Context, index map[string]*JobRow) error {

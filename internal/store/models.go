@@ -203,6 +203,21 @@ type ScheduledRun struct {
 	NodesSeen    int        `json:"nodes_seen"`
 	RowsWritten  int64      `json:"rows_written"`
 	ErrorMsg     *string    `json:"error_msg"`
+	LogOutput    *string    `json:"log_output,omitempty"`
+}
+
+// PMMSample holds one snapshot of PMM-sourced host metrics for a node,
+// collected by the pmm_collector scheduled probe.
+type PMMSample struct {
+	ClusterName        string     `json:"cluster_name"`
+	NodeHostname       string     `json:"node_hostname"`
+	CapturedAt         time.Time  `json:"captured_at"`
+	QPS                *float64   `json:"qps"`
+	ThreadsRunning     *float64   `json:"threads_running"`
+	BufferPoolHitRatio *float64   `json:"buffer_pool_hit_ratio"`
+	CPUBusy            *float64   `json:"cpu_busy"`
+	MemUsed            *float64   `json:"mem_used"`
+	DiskIOUtil         *float64   `json:"disk_io_util"`
 }
 
 // AppSettings holds application-level configuration (single row). The PMM
