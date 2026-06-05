@@ -16,6 +16,7 @@ import { useClusterStore } from './stores/cluster';
 import { PrivateRoute } from './routes/PrivateRoute';
 import { ConfirmProvider } from './components/ui/ConfirmProvider';
 import './styles/globals.css';
+import { hasRole, type Role } from './utils/roles';
 
 // ─── Lazy pages ──────────────────────────────────────────────────────────────
 const StatusDashboard   = lazy(() => import('./components/StatusDashboard'));
@@ -43,14 +44,7 @@ const queryClient = new QueryClient({
   },
 });
 
-// ─── Role helpers ─────────────────────────────────────────────────────────────
-type Role = 'viewer' | 'operator' | 'dba' | 'admin';
-const ROLE_ORDER: Role[] = ['viewer', 'operator', 'dba', 'admin'];
-function hasRole(userRole: Role | undefined, required: Role): boolean {
-  if (!userRole) return false;
-  return ROLE_ORDER.indexOf(userRole) >= ROLE_ORDER.indexOf(required);
-}
-
+// ─── Access denied placeholder ───────────────────────────────────────────────
 function AccessDenied({ required }: { required: Role }) {
   return (
     <div className="flex items-center justify-center h-full">
@@ -69,8 +63,19 @@ function AccessDenied({ required }: { required: Role }) {
 function ClusterDashboard()    { const { cluster } = useParams(); return <StatusDashboard    cluster={cluster!} />; }
 function ClusterNodes()        { const { cluster } = useParams(); return <NodeManagement      cluster={cluster!} />; }
 function ClusterBinlog()       { const { cluster } = useParams(); return <BinlogViewer        cluster={cluster!} />; }
-function ClusterReplication()  { const { cluster } = useParams(); return <ReplicationPanel    cluster={cluster!} />; }
-function ClusterJobs()         { const { cluster } = useParams(); return <TasksPanel          cluster={cluster!} />; }
+function ClusterReplication() {
+  const { cluster } = useParams();
+  const { user } = useAuthStore();
+  if (!hasRole(user?.role, 'operator')) return <AccessDenied required="operator" />;
+  return <ReplicationPanel cluster={cluster!} />;
+}
+
+function ClusterJobs() {
+  const { cluster } = useParams();
+  const { user } = useAuthStore();
+  if (!hasRole(user?.role, 'operator')) return <AccessDenied required="operator" />;
+  return <TasksPanel cluster={cluster!} />;
+}
 function ClusterSchema()       { const { cluster } = useParams(); return <SchemaExplorer      cluster={cluster!} />; }
 function ClusterAdvisor()      { const { cluster } = useParams(); return <PerformanceAdvisor  cluster={cluster!} />; }
 function ClusterUsers() {
@@ -80,7 +85,12 @@ function ClusterUsers() {
   return <UserManagement cluster={cluster!} />;
 }
 
-function ClusterAudit()        { const { cluster } = useParams(); return <AuditLog            cluster={cluster} />; }
+function ClusterAudit() {
+  const { cluster } = useParams();
+  const { user } = useAuthStore();
+  if (!hasRole(user?.role, 'operator')) return <AccessDenied required="operator" />;
+  return <AuditLog cluster={cluster} />;
+}
 
 function ClusterQuery() {
   const { cluster } = useParams();
@@ -118,12 +128,12 @@ function ClusterTopNav({ cluster }: { cluster: string }) {
     { label: 'Dashboard',   path: `/${cluster}/dashboard`,   minRole: 'viewer' },
     { label: 'Nodes',       path: `/${cluster}/nodes`,       minRole: 'viewer' },
     { label: 'Binlog',      path: `/${cluster}/binlog`,      minRole: 'viewer' },
-    { label: 'Replication', path: `/${cluster}/replication`, minRole: 'viewer' },
-    { label: 'Tasks',       path: `/${cluster}/jobs`,        minRole: 'viewer' },
+    { label: 'Replication', path: `/${cluster}/replication`, minRole: 'operator' },
+    { label: 'Tasks',       path: `/${cluster}/jobs`,        minRole: 'operator' },
     { label: 'Schema',      path: `/${cluster}/schema`,      minRole: 'viewer' },
     { label: 'Advisor',     path: `/${cluster}/advisor`,     minRole: 'viewer' },
     { label: 'Users',       path: `/${cluster}/users`,       minRole: 'operator' },
-    { label: 'Audit',       path: `/${cluster}/audit`,       minRole: 'viewer' },
+    { label: 'Audit',       path: `/${cluster}/audit`,       minRole: 'operator' },
   ];
 
   const visibleTabs = tabs.filter(t => hasRole(user?.role, t.minRole));
