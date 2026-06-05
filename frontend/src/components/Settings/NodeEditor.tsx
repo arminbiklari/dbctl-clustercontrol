@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { NodeRecord, NodeInput } from '../../types';
 import apiClient from '../../api/client';
+import { DataTable, type ColumnDef } from '../ui/DataTable';
 
 interface Props {
   clusterName: string;
@@ -76,42 +77,31 @@ export default function NodeEditor({ clusterName, nodes, onChanged }: Props) {
     }
   };
 
+  const nodeColumns: ColumnDef<NodeRecord>[] = [
+    { key: 'hostname', label: 'Hostname', render: (n) => <span className="font-mono text-db-text">{n.hostname}</span> },
+    { key: 'host', label: 'Host', tdClassName: 'text-db-muted' },
+    { key: 'port', label: 'Port', tdClassName: 'text-db-muted' },
+    { key: 'proxysql_reader_weight', label: 'Weight', tdClassName: 'text-db-muted' },
+    { key: 'is_backup_node', label: 'Backup', render: (n) => <span className="text-db-muted">{n.is_backup_node ? '✓' : ''}</span> },
+    {
+      key: 'remove', label: '',
+      render: (n) => (
+        <button onClick={() => handleDelete(n.hostname)} disabled={deletingHostname === n.hostname} className="text-red-400 hover:text-red-300 disabled:opacity-50 text-xs">
+          {deletingHostname === n.hostname ? '…' : 'Remove'}
+        </button>
+      ),
+    },
+  ];
+
   return (
     <div className="space-y-2">
-      {/* Existing nodes */}
       {nodes.length > 0 && (
-        <table className="w-full text-xs text-left">
-          <thead>
-            <tr className="text-db-muted border-b border-db-border">
-              <th className="pb-1 pr-3">Hostname</th>
-              <th className="pb-1 pr-3">Host</th>
-              <th className="pb-1 pr-3">Port</th>
-              <th className="pb-1 pr-3">Weight</th>
-              <th className="pb-1 pr-3">Backup</th>
-              <th className="pb-1"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {nodes.map((n) => (
-              <tr key={n.hostname} className="border-b border-db-border border-opacity-50">
-                <td className="py-1 pr-3 font-mono text-db-text">{n.hostname}</td>
-                <td className="py-1 pr-3 text-db-muted">{n.host}</td>
-                <td className="py-1 pr-3 text-db-muted">{n.port}</td>
-                <td className="py-1 pr-3 text-db-muted">{n.proxysql_reader_weight}</td>
-                <td className="py-1 pr-3 text-db-muted">{n.is_backup_node ? '✓' : ''}</td>
-                <td className="py-1">
-                  <button
-                    onClick={() => handleDelete(n.hostname)}
-                    disabled={deletingHostname === n.hostname}
-                    className="text-red-400 hover:text-red-300 disabled:opacity-50 text-xs"
-                  >
-                    {deletingHostname === n.hostname ? '…' : 'Remove'}
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <DataTable
+          columns={nodeColumns}
+          data={nodes}
+          rowKey={(n) => n.hostname}
+          stickyHeader={false}
+        />
       )}
       {nodes.length === 0 && !adding && (
         <p className="text-xs text-db-muted italic">No nodes yet.</p>

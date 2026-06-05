@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import type { ClusterConfig, ClusterFull } from '../../types';
 import apiClient from '../../api/client';
 import ClusterForm from './ClusterForm';
+import { DataTable, type ColumnDef } from '../ui/DataTable';
 
 export default function ClusterList() {
   const [clusters, setClusters] = useState<ClusterConfig[]>([]);
@@ -64,9 +65,26 @@ export default function ClusterList() {
     return <span className="px-1.5 py-0.5 text-xs rounded bg-db-border text-db-muted">Store</span>;
   };
 
+  const clusterColumns: ColumnDef<ClusterConfig>[] = [
+    { key: 'name', label: 'Cluster', render: (c) => <span className="font-mono text-db-text">{c.name}</span> },
+    { key: 'instance_name', label: 'Instance', render: (c) => <span className="text-db-muted text-xs">{(c as any).instance_name || '—'}</span> },
+    { key: 'node_count', label: 'Nodes', tdClassName: 'text-db-muted' },
+    { key: 'cred_backend', label: 'Credentials', render: (c) => backendBadge((c as any).cred_backend || 'store') },
+    {
+      key: 'actions', label: 'Actions',
+      render: (c) => (
+        <div className="flex gap-3">
+          <button onClick={() => handleEdit(c.name)} className="text-xs text-db-accent hover:underline">Edit</button>
+          <button onClick={() => handleDelete(c.name)} disabled={deletingName === c.name} className="text-xs text-red-400 hover:underline disabled:opacity-50">
+            {deletingName === c.name ? '…' : 'Delete'}
+          </button>
+        </div>
+      ),
+    },
+  ];
+
   return (
     <div className="space-y-4">
-      {/* Header */}
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold text-db-text">MySQL Clusters</h2>
         {!addingNew && !editingCluster && (
@@ -81,7 +99,6 @@ export default function ClusterList() {
 
       {error && <p className="text-xs text-red-400">{error}</p>}
 
-      {/* Add/Edit form */}
       {(addingNew || editingCluster) && (
         <ClusterForm
           cluster={editingCluster}
@@ -90,56 +107,22 @@ export default function ClusterList() {
         />
       )}
 
-      {/* Cluster table */}
-      {loading ? (
-        <p className="text-sm text-db-muted">Loading clusters…</p>
-      ) : clusters.length === 0 && !addingNew ? (
+      {!loading && clusters.length === 0 && !addingNew ? (
         <div className="text-center py-12 text-db-muted">
           <p className="text-4xl mb-3">🗄️</p>
           <p className="text-sm">No clusters configured yet.</p>
           <p className="text-xs mt-1">Click "Add cluster" to get started.</p>
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead>
-              <tr className="text-xs text-db-muted border-b border-db-border">
-                <th className="pb-2 pr-4 font-medium">Cluster</th>
-                <th className="pb-2 pr-4 font-medium">Instance</th>
-                <th className="pb-2 pr-4 font-medium">Nodes</th>
-                <th className="pb-2 pr-4 font-medium">Credentials</th>
-                <th className="pb-2 font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {clusters.map((c) => (
-                <tr key={c.name} className="border-b border-db-border border-opacity-40 hover:bg-db-surface">
-                  <td className="py-2 pr-4 font-mono text-db-text">{c.name}</td>
-                  <td className="py-2 pr-4 text-db-muted text-xs">{(c as any).instance_name || '—'}</td>
-                  <td className="py-2 pr-4 text-db-muted">{c.node_count}</td>
-                  <td className="py-2 pr-4">{backendBadge((c as any).cred_backend || 'store')}</td>
-                  <td className="py-2">
-                    <div className="flex gap-3">
-                      <button
-                        onClick={() => handleEdit(c.name)}
-                        className="text-xs text-db-accent hover:underline"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        onClick={() => handleDelete(c.name)}
-                        disabled={deletingName === c.name}
-                        className="text-xs text-red-400 hover:underline disabled:opacity-50"
-                      >
-                        {deletingName === c.name ? '…' : 'Delete'}
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          columns={clusterColumns}
+          data={clusters}
+          rowKey={(c) => c.name}
+          isLoading={loading}
+          emptyMessage="No clusters configured."
+          stickyHeader={false}
+          containerClassName="overflow-x-auto"
+        />
       )}
     </div>
   );

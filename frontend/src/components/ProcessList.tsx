@@ -1,14 +1,16 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import RefreshButton from './RefreshButton';
 import { processlistAPI, clustersAPI } from '@/api/endpoints';
+import type { ProcessEntry } from '@/types';
+import { DataTable, type ColumnDef } from './ui/DataTable';
 
 interface ProcessListProps {
   cluster: string;
   initialHostname?: string;
 }
 
-export const ProcessList: React.FC<ProcessListProps> = ({ cluster, initialHostname }) => {
+export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
   const [hostname, setHostname] = useState<string>(initialHostname ?? '');
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [userFilter, setUserFilter] = useState('');
@@ -65,6 +67,28 @@ export const ProcessList: React.FC<ProcessListProps> = ({ cluster, initialHostna
   if (!selectedHostname) {
     return <div className="p-4 text-db-muted">No nodes available</div>;
   }
+
+  const processColumns: ColumnDef<ProcessEntry>[] = [
+    { key: 'id', label: 'ID', render: (p) => <span className="font-mono text-gray-300">{p.id}</span> },
+    { key: 'user', label: 'User', tdClassName: 'text-gray-300' },
+    { key: 'host', label: 'Host', tdClassName: 'text-gray-400 text-xs' },
+    { key: 'db', label: 'DB', render: (p) => <span className="text-gray-300">{p.db || '-'}</span> },
+    { key: 'command', label: 'Command', tdClassName: 'text-gray-300' },
+    { key: 'time_sec', label: 'Time (s)', render: (p) => <span className="font-mono text-gray-300">{p.time_sec}</span> },
+    { key: 'state', label: 'State', tdClassName: 'text-gray-400 text-xs' },
+    { key: 'rows', label: 'Rows', render: (p) => <span className="text-gray-400">S:{p.rows_sent} E:{p.rows_examined}</span> },
+    {
+      key: 'expand', label: 'Actions', align: 'center',
+      render: (p) => (
+        <button
+          onClick={(e) => { e.stopPropagation(); setExpandedId(expandedId === p.id ? null : p.id); }}
+          className="text-blue-400 hover:text-blue-300"
+        >
+          ⋯
+        </button>
+      ),
+    },
+  ];
 
   return (
     <div className="space-y-4 p-4">
@@ -131,85 +155,28 @@ export const ProcessList: React.FC<ProcessListProps> = ({ cluster, initialHostna
         </div>
       </div>
 
-      {/* Process Table */}
-      <div className="overflow-x-auto bg-gray-800 rounded border border-gray-700">
-        <table className="w-full text-xs">
-          <thead className="bg-gray-900 border-b border-gray-700 sticky top-0">
-            <tr>
-              <th className="px-3 py-2 text-left font-semibold text-gray-200">ID</th>
-              <th className="px-3 py-2 text-left font-semibold text-gray-200">User</th>
-              <th className="px-3 py-2 text-left font-semibold text-gray-200">Host</th>
-              <th className="px-3 py-2 text-left font-semibold text-gray-200">DB</th>
-              <th className="px-3 py-2 text-left font-semibold text-gray-200">Command</th>
-              <th className="px-3 py-2 text-left font-semibold text-gray-200">Time (s)</th>
-              <th className="px-3 py-2 text-left font-semibold text-gray-200">State</th>
-              <th className="px-3 py-2 text-left font-semibold text-gray-200">Rows</th>
-              <th className="px-3 py-2 text-center font-semibold text-gray-200">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {processes.map(p => (
-              <React.Fragment key={p.id}>
-                <tr className={`border-b border-gray-700 hover:bg-gray-750 ${
-                  p.time_sec > 60 ? 'bg-red-900 bg-opacity-20' : ''
-                }`}>
-                  <td className="px-3 py-1 text-gray-300 font-mono">{p.id}</td>
-                  <td className="px-3 py-1 text-gray-300">{p.user}</td>
-                  <td className="px-3 py-1 text-gray-400 text-xs">{p.host}</td>
-                  <td className="px-3 py-1 text-gray-300">{p.db || '-'}</td>
-                  <td className="px-3 py-1 text-gray-300">{p.command}</td>
-                  <td className="px-3 py-1 text-gray-300 font-mono">{p.time_sec}</td>
-                  <td className="px-3 py-1 text-gray-400 text-xs">{p.state}</td>
-                  <td className="px-3 py-1 text-gray-400">
-                    S:{p.rows_sent} E:{p.rows_examined}
-                  </td>
-                  <td className="px-3 py-1 text-center">
-                    <button
-                      onClick={() => setExpandedId(expandedId === p.id ? null : p.id)}
-                      className="text-blue-400 hover:text-blue-300 mr-2"
-                    >
-                      ⋯
-                    </button>
-                  </td>
-                </tr>
-                {expandedId === p.id && (
-                  <tr className="bg-gray-700 bg-opacity-50">
-                    <td colSpan={9} className="px-3 py-3">
-                      <div className="space-y-2">
-                        <div className="text-gray-200">
-                          <span className="font-semibold">Query:</span>
-                          <pre className="bg-gray-900 p-2 rounded mt-1 overflow-auto max-h-40 text-xs">
-                            {p.info || 'N/A'}
-                          </pre>
-                        </div>
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => killMutation.mutate({ id: p.id, killType: 'connection' })}
-                            className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs"
-                          >
-                            Kill Connection
-                          </button>
-                          <button
-                            onClick={() => killMutation.mutate({ id: p.id, killType: 'query' })}
-                            className="px-3 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs"
-                          >
-                            Kill Query
-                          </button>
-                        </div>
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </React.Fragment>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {isLoading && <div className="text-gray-400 text-center py-4">Loading...</div>}
-      {!isLoading && processes.length === 0 && (
-        <div className="text-gray-400 text-center py-4">No processes found</div>
-      )}
+      <DataTable
+        columns={processColumns}
+        data={processes}
+        rowKey={(p) => String(p.id)}
+        isLoading={isLoading}
+        emptyMessage="No processes found"
+        expandedRowKey={expandedId !== null ? String(expandedId) : null}
+        renderExpanded={(p) => (
+          <div className="space-y-2">
+            <div className="text-gray-200">
+              <span className="font-semibold">Query:</span>
+              <pre className="bg-gray-900 p-2 rounded mt-1 overflow-auto max-h-40 text-xs">{p.info || 'N/A'}</pre>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={() => killMutation.mutate({ id: p.id, killType: 'connection' })} className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs">Kill Connection</button>
+              <button onClick={() => killMutation.mutate({ id: p.id, killType: 'query' })} className="px-3 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs">Kill Query</button>
+            </div>
+          </div>
+        )}
+        rowClassName={(p) => p.time_sec > 60 ? 'bg-red-900 bg-opacity-20' : ''}
+        containerClassName="overflow-x-auto bg-gray-800 rounded border border-gray-700"
+      />
     </div>
   );
 };
