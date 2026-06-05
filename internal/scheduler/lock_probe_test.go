@@ -159,12 +159,9 @@ func (e *connError) Error() string { return e.msg }
 type lockProbeStubRepo struct {
 	fakeRepo
 	insertCalled bool
-	lastSnap     *store.LockSnapshot
 }
 
-func (r *lockProbeStubRepo) InsertLockSnapshot(_ context.Context, s *store.LockSnapshot) error {
+func (r *lockProbeStubRepo) InsertLockSnapshot(_ context.Context, _ *store.LockSnapshot) error {
 	r.insertCalled = true
-	cp := *s
-	r.lastSnap = &cp
 	return nil
 }
