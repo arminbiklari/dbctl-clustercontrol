@@ -270,17 +270,6 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
                 {counts[s] || 0} {severityStyles[s].label}
               </span>
             ))}
-            <select
-              value={selectedHostname}
-              onChange={(e) => setHostname(e.target.value)}
-              className="px-3 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-sm"
-            >
-              {nodes.map((n) => (
-                <option key={n.hostname} value={n.hostname}>
-                  {n.hostname}{n.is_master ? ' (master)' : ''}
-                </option>
-              ))}
-            </select>
             <button
               onClick={() => refetch()}
               disabled={isFetching}
@@ -326,9 +315,24 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
       {activeTab === 'recommendations' && <>
       <PMMPanel status={pmmStatus} metrics={hostMetrics} />
 
-      {/* Filters */}
-      {recs.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+      {/* Filters toolbar */}
+      <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+        {/* node selector — always visible */}
+        {nodes.length > 0 && (
+          <select
+            value={selectedHostname}
+            onChange={(e) => setHostname(e.target.value)}
+            className="px-2.5 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs h-7"
+          >
+            {nodes.map((n) => (
+              <option key={n.hostname} value={n.hostname}>
+                {n.hostname}{n.is_master ? ' (master)' : ''}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {recs.length > 0 && <>
           {/* database selector */}
           {databases.length > 0 && (
             <select
@@ -369,8 +373,8 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
           </div>
 
           <span className="text-xs text-gray-500 ml-auto">{filtered.length} of {recs.length} shown</span>
-        </div>
-      )}
+        </>}
+      </div>
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto">
