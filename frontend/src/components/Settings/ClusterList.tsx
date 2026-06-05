@@ -3,8 +3,10 @@ import type { ClusterConfig, ClusterFull } from '../../types';
 import apiClient from '../../api/client';
 import ClusterForm from './ClusterForm';
 import { DataTable, type ColumnDef } from '../ui/DataTable';
+import { useConfirm } from '../ui/ConfirmProvider';
 
 export default function ClusterList() {
+  const confirmDialog = useConfirm();
   const [clusters, setClusters] = useState<ClusterConfig[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -40,7 +42,14 @@ export default function ClusterList() {
   };
 
   const handleDelete = async (name: string) => {
-    if (!window.confirm(`Delete cluster "${name}" and all its nodes? This cannot be undone.`)) return;
+    const ok = await confirmDialog({
+      title: `Delete cluster "${name}"`,
+      description: `All nodes and configuration for "${name}" will be permanently removed. This cannot be undone.`,
+      action: 'Delete Cluster',
+      variant: 'destructive',
+      confirmPhrase: name,
+    });
+    if (!ok) return;
     setDeletingName(name);
     try {
       await apiClient.deleteCluster(name);

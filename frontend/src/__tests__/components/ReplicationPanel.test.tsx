@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import ReplicationPanel from '@/components/ReplicationPanel';
+import { ConfirmProvider } from '@/components/ui/ConfirmProvider';
 import * as endpoints from '@/api/endpoints';
 
 vi.mock('@/api/endpoints', () => ({
@@ -26,9 +27,11 @@ function renderComponent(cluster = 'test-cluster') {
     defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
   });
   return render(
-    <QueryClientProvider client={queryClient}>
-      <ReplicationPanel cluster={cluster} />
-    </QueryClientProvider>
+    <ConfirmProvider>
+      <QueryClientProvider client={queryClient}>
+        <ReplicationPanel cluster={cluster} />
+      </QueryClientProvider>
+    </ConfirmProvider>
   );
 }
 

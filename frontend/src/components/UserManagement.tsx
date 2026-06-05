@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { usersAPI } from '@/api/endpoints';
 import type { UserAccount } from '@/types';
+import { useConfirm } from '@/components/ui/ConfirmProvider';
 
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
@@ -489,6 +490,7 @@ interface Props {
 }
 
 export const UserManagement: React.FC<Props> = ({ cluster }) => {
+  const confirmDialog = useConfirm();
   const qc = useQueryClient();
   const [drawerUser, setDrawerUser] = useState<UserAccount | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -514,9 +516,16 @@ export const UserManagement: React.FC<Props> = ({ cluster }) => {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['users', cluster] }),
   });
 
-  const handleDrop = (u: UserAccount, e: React.MouseEvent) => {
+  const handleDrop = async (u: UserAccount, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!window.confirm(`Drop user ${u.username}@${u.host}? This cannot be undone.`)) return;
+    const ok = await confirmDialog({
+      title: `Drop user ${u.username}@${u.host}`,
+      description: 'This MySQL account and all its privileges will be permanently removed.',
+      action: 'Drop User',
+      variant: 'destructive',
+      confirmPhrase: `drop ${u.username}`,
+    });
+    if (!ok) return;
     dropMut.mutate(u);
   };
 

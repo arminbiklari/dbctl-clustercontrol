@@ -4,6 +4,7 @@ import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import { ThemeProvider } from '@mui/material';
 import { dbctlTheme } from '@/theme';
 import OperationsList from '@/components/OperationsList';
+import { ConfirmProvider } from '@/components/ui/ConfirmProvider';
 import * as endpoints from '@/api/endpoints';
 
 vi.mock('@/api/endpoints', () => ({
@@ -17,11 +18,13 @@ function renderComponent(cluster?: string) {
     defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
   });
   return render(
-    <ThemeProvider theme={dbctlTheme}>
-      <QueryClientProvider client={queryClient}>
-        <OperationsList cluster={cluster} />
-      </QueryClientProvider>
-    </ThemeProvider>
+    <ConfirmProvider>
+      <ThemeProvider theme={dbctlTheme}>
+        <QueryClientProvider client={queryClient}>
+          <OperationsList cluster={cluster} />
+        </QueryClientProvider>
+      </ThemeProvider>
+    </ConfirmProvider>
   );
 }
 

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { replicationAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
+import { useConfirm } from '@/components/ui/ConfirmProvider';
 import Warning from '@mui/icons-material/Warning';
 import FlashOn from '@mui/icons-material/FlashOn';
 import OperationsList from './OperationsList';
@@ -14,6 +15,7 @@ interface ReplicationPanelProps {
 }
 
 function ReplicationPanel({ cluster }: ReplicationPanelProps) {
+  const confirmDialog = useConfirm();
   const [selectedMaster, setSelectedMaster] = useState('');
   const [skipCheck, setSkipCheck] = useState(false);
   const [allowBackup, setAllowBackup] = useState(false);
@@ -54,10 +56,15 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
     changeMasterMutation.mutate(true);
   };
 
-  const handleExecute = () => {
-    if (!confirm('Are you sure you want to execute change master? This will promote a replica.')) {
-      return;
-    }
+  const handleExecute = async () => {
+    const ok = await confirmDialog({
+      title: 'Execute Change Master',
+      description: `Promotes ${selectedMaster || 'the selected replica'} to master. The current master will stop accepting writes immediately.`,
+      action: 'Execute Failover',
+      variant: 'destructive',
+      confirmPhrase: 'failover',
+    });
+    if (!ok) return;
     changeMasterMutation.mutate(false);
   };
 

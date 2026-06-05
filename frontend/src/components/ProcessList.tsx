@@ -4,6 +4,7 @@ import RefreshButton from './RefreshButton';
 import { processlistAPI, clustersAPI } from '@/api/endpoints';
 import type { ProcessEntry } from '@/types';
 import { DataTable, type ColumnDef } from './ui/DataTable';
+import { useConfirm } from './ui/ConfirmProvider';
 
 interface ProcessListProps {
   cluster: string;
@@ -11,6 +12,7 @@ interface ProcessListProps {
 }
 
 export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
+  const confirmDialog = useConfirm();
   const [hostname, setHostname] = useState<string>(initialHostname ?? '');
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [userFilter, setUserFilter] = useState('');
@@ -169,8 +171,34 @@ export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
               <pre className="bg-gray-900 p-2 rounded mt-1 overflow-auto max-h-40 text-xs">{p.info || 'N/A'}</pre>
             </div>
             <div className="flex gap-2">
-              <button onClick={() => killMutation.mutate({ id: p.id, killType: 'connection' })} className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs">Kill Connection</button>
-              <button onClick={() => killMutation.mutate({ id: p.id, killType: 'query' })} className="px-3 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs">Kill Query</button>
+              <button
+                onClick={async () => {
+                  const ok = await confirmDialog({
+                    title: `Kill connection ${p.id}`,
+                    description: `Kills the connection for ${p.user}@${p.host}. The client will receive an error.`,
+                    action: 'Kill Connection',
+                    variant: 'standard',
+                  });
+                  if (ok) killMutation.mutate({ id: p.id, killType: 'connection' });
+                }}
+                className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs"
+              >
+                Kill Connection
+              </button>
+              <button
+                onClick={async () => {
+                  const ok = await confirmDialog({
+                    title: `Kill query ${p.id}`,
+                    description: `Terminates the running query for ${p.user}@${p.host}. The connection stays open.`,
+                    action: 'Kill Query',
+                    variant: 'standard',
+                  });
+                  if (ok) killMutation.mutate({ id: p.id, killType: 'query' });
+                }}
+                className="px-3 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs"
+              >
+                Kill Query
+              </button>
             </div>
           </div>
         )}

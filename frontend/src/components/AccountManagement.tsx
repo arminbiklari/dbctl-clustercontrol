@@ -4,6 +4,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { accountsAPI, DbctlAccount, clustersAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
 import RefreshButton from './RefreshButton';
+import { useConfirm } from './ui/ConfirmProvider';
 
 const ROLES = ['viewer', 'operator', 'dba', 'admin'] as const;
 
@@ -146,6 +147,7 @@ const CheckRow: React.FC<{
 // ── Main component ────────────────────────────────────────────────────────────
 
 export const AccountManagement: React.FC = () => {
+  const confirmDialog = useConfirm();
   const { user } = useAuthStore();
   const isAdmin = user?.role === 'admin';
 
@@ -234,9 +236,16 @@ export const AccountManagement: React.FC = () => {
                 }
                 onReset={() => setResetFor(a)}
                 onDelete={() => {
-                  if (confirm(`Delete account "${a.username}"? This cannot be undone.`)) {
-                    deleteMut.mutate(a.id);
-                  }
+                  void (async () => {
+                    const ok = await confirmDialog({
+                      title: `Delete account "${a.username}"`,
+                      description: 'This dbctl login account will be permanently deleted.',
+                      action: 'Delete Account',
+                      variant: 'destructive',
+                      confirmPhrase: a.username,
+                    });
+                    if (ok) deleteMut.mutate(a.id);
+                  })();
                 }}
               />
             ))}

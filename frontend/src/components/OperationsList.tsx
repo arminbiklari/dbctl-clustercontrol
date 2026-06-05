@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { jobsAPI } from '@/api/endpoints';
 import type { Job } from '@/types';
+import { useConfirm } from '@/components/ui/ConfirmProvider';
 
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
@@ -57,14 +58,21 @@ interface JobRowProps {
 // JobRow renders one async operation (change-master, kill, node action, …) with
 // expandable per-step detail. Exported for reuse alongside the Tasks table.
 export function JobRow({ job, onDelete }: JobRowProps) {
+  const confirmDialog = useConfirm();
   const [open, setOpen] = useState(false);
   const isDryRun = job.type.toLowerCase().includes('dry') ||
     (job.steps ?? []).some(s => s.detail?.toLowerCase().includes('dry run'));
   const canDelete = deletableStatuses.includes(job.status);
 
-  const handleDelete = (e: React.MouseEvent) => {
+  const handleDelete = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!window.confirm(`Permanently delete job ${job.id}?`)) return;
+    const ok = await confirmDialog({
+      title: `Delete job ${job.id}`,
+      description: 'This operation record will be permanently removed.',
+      action: 'Delete Job',
+      variant: 'standard',
+    });
+    if (!ok) return;
     onDelete?.(job.id);
   };
 
@@ -162,6 +170,7 @@ interface Props {
 // OperationsList shows the async one-shot operations (jobs), auto-polling while any
 // may still be running.
 export default function OperationsList({ cluster, jobTypes, embedded }: Props) {
+  const confirmDialog = useConfirm();
   const queryClient = useQueryClient();
   const { data: jobs = [], isLoading } = useQuery({
     queryKey: ['jobs'],
@@ -181,7 +190,14 @@ export default function OperationsList({ cluster, jobTypes, embedded }: Props) {
   };
 
   const handlePurge = async () => {
-    if (!window.confirm('Permanently delete all completed, failed, and canceled operations?')) return;
+    const ok = await confirmDialog({
+      title: 'Purge completed operations',
+      description: 'All completed, failed, and canceled job records will be permanently deleted.',
+      action: 'Purge',
+      variant: 'destructive',
+      confirmPhrase: 'purge',
+    });
+    if (!ok) return;
     await jobsAPI.purge();
     queryClient.invalidateQueries({ queryKey: ['jobs'] });
   };

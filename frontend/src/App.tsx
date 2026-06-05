@@ -14,6 +14,7 @@ import Logo from './components/Logo';
 import { useAuthStore } from './stores/auth';
 import { useClusterStore } from './stores/cluster';
 import { PrivateRoute } from './routes/PrivateRoute';
+import { ConfirmProvider } from './components/ui/ConfirmProvider';
 import './styles/globals.css';
 
 // ─── Lazy pages ──────────────────────────────────────────────────────────────
@@ -268,6 +269,7 @@ export default function App() {
     <ThemeProvider theme={dbctlTheme}>
       <CssBaseline enableColorScheme />
       <QueryClientProvider client={queryClient}>
+        <ConfirmProvider>
         <Routes>
           {/* Public routes */}
           <Route path="/login" element={<LoginRoute />} />
@@ -299,6 +301,7 @@ export default function App() {
             </Route>
           </Route>
         </Routes>
+        </ConfirmProvider>
       </QueryClientProvider>
     </ThemeProvider>
   );

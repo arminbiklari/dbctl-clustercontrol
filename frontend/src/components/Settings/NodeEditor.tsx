@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { NodeRecord, NodeInput } from '../../types';
 import apiClient from '../../api/client';
 import { DataTable, type ColumnDef } from '../ui/DataTable';
+import { useConfirm } from '../ui/ConfirmProvider';
 
 interface Props {
   clusterName: string;
@@ -30,6 +31,7 @@ const defaultForm = (): NodeForm => ({
 });
 
 export default function NodeEditor({ clusterName, nodes, onChanged }: Props) {
+  const confirmDialog = useConfirm();
   const [adding, setAdding] = useState(false);
   const [form, setForm] = useState<NodeForm>(defaultForm());
   const [saving, setSaving] = useState(false);
@@ -65,7 +67,13 @@ export default function NodeEditor({ clusterName, nodes, onChanged }: Props) {
   };
 
   const handleDelete = async (hostname: string) => {
-    if (!window.confirm(`Delete node "${hostname}" from cluster "${clusterName}"?`)) return;
+    const ok = await confirmDialog({
+      title: `Remove node "${hostname}"`,
+      description: `This node will be removed from cluster "${clusterName}". The MySQL server itself is not affected.`,
+      action: 'Remove Node',
+      variant: 'standard',
+    });
+    if (!ok) return;
     setDeletingHostname(hostname);
     try {
       await apiClient.deleteNode(clusterName, hostname);
