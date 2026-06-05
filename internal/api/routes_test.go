@@ -189,6 +189,27 @@ func (stubRepo) RecentLockSnapshots(ctx context.Context, clusterName, nodeHostna
 func (stubRepo) DeleteLockSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	return 0, nil
 }
+func (stubRepo) InsertQueryDigestMetrics(ctx context.Context, rows []*store.QueryDigestMetric) error {
+	return nil
+}
+func (stubRepo) InsertQueryUserMetrics(ctx context.Context, rows []*store.QueryUserMetric) error {
+	return nil
+}
+func (stubRepo) SumQueryDigestMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*store.QueryDigestSummary, error) {
+	return nil, nil
+}
+func (stubRepo) SumQueryDBMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*store.QueryDBSummary, error) {
+	return nil, nil
+}
+func (stubRepo) SumQueryUserMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*store.QueryUserSummary, error) {
+	return nil, nil
+}
+func (stubRepo) DeleteQueryDigestMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) DeleteQueryUserMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
 
 // stubCreds always returns ErrNotFound — ensures credential errors don't panic.
 type stubCreds struct{}

@@ -559,3 +559,31 @@ export interface VariableChange {
   changed_by: string;
   changed_at: string;
 }
+
+// Query Analytics (QAN) — aggregated metrics from the query_analytics probe
+
+export interface QueryAnalyticsItem {
+  digest?: string;
+  schema_name?: string;
+  user_name?: string;
+  query_sample?: string;
+  query_count: number;
+  query_time_ms: number;
+  query_time_avg_ms?: number;
+  query_time_max_ms?: number;
+  lock_time_ms: number;
+  rows_sent: number;
+  rows_examined: number;
+  rows_affected: number;
+  no_index_used?: number;
+  query_time_pct: number;
+}
+
+export interface QueryAnalyticsResponse {
+  group_by: 'query' | 'db' | 'user';
+  time_range: string;
+  since: string;
+  until: string;
+  total_query_time_ms: number;
+  items: QueryAnalyticsItem[];
+}

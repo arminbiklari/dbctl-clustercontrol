@@ -162,6 +162,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		schemaH := handlers.NewSchemaHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		slowQueryH := handlers.NewSlowQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		advisorH := handlers.NewAdvisorHandler(deps.Repo, deps.Factory, deps.Creds, deps.Cipher, deps.Log)
+		queryAnalyticsH := handlers.NewQueryAnalyticsHandler(deps.Repo, deps.Log)
 
 		// ── Admin (CRUD + credentials) handler ────────────────────────────
 		adminClusterH := handlers.NewClusterAdminHandler(deps.Repo, deps.Factory, deps.Creds, deps.Vault, deps.Log)
@@ -201,6 +202,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 					r.Get("/{hostname}/slow-queries", slowQueryH.GetSlowQueries)
 					r.With(opUp).Post("/{hostname}/slow-queries/snapshot", slowQueryH.TakeSnapshot)
 					r.Get("/{hostname}/advisor", advisorH.GetAdvice)
+					r.Get("/{hostname}/query-analytics", queryAnalyticsH.GetQueryAnalytics)
 					r.Route("/{hostname}/schemas/{db}/tables", func(r chi.Router) {
 						r.Get("/", schemaH.ListTables)
 						r.With(opUp).Post("/snapshot", schemaH.SnapshotTables)

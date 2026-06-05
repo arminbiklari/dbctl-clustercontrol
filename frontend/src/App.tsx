@@ -20,7 +20,6 @@ const TasksPanel       = lazy(() => import('./components/TasksPanel'));
 const VariablesEditor  = lazy(() => import('./components/VariablesEditor').then(m => ({ default: m.VariablesEditor })));
 const ProcessList      = lazy(() => import('./components/ProcessList').then(m => ({ default: m.ProcessList })));
 const SchemaExplorer   = lazy(() => import('./components/SchemaExplorer').then(m => ({ default: m.SchemaExplorer })));
-const SlowQueryAnalyzer= lazy(() => import('./components/SlowQueryAnalyzer').then(m => ({ default: m.SlowQueryAnalyzer })));
 const PerformanceAdvisor= lazy(() => import('./components/PerformanceAdvisor').then(m => ({ default: m.PerformanceAdvisor })));
 const UserManagement   = lazy(() => import('./components/UserManagement').then(m => ({ default: m.UserManagement })));
 const AccountManagement= lazy(() => import('./components/AccountManagement').then(m => ({ default: m.AccountManagement })));
@@ -36,7 +35,7 @@ const queryClient = new QueryClient({
   },
 });
 
-type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'variables' | 'processlist' | 'schema' | 'slowqueries' | 'advisor' | 'users' | 'accounts' | 'audit' | 'settings';
+type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'variables' | 'processlist' | 'schema' | 'advisor' | 'users' | 'accounts' | 'audit' | 'settings';
 
 function App() {
   const [currentView, setCurrentView] = useState<ViewType>('dashboard');
@@ -205,16 +204,6 @@ function App() {
                   Schema
                 </button>
                 <button
-                  onClick={() => setCurrentView('slowqueries')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'slowqueries'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Slow Queries
-                </button>
-                <button
                   onClick={() => setCurrentView('advisor')}
                   className={`px-3 py-1 rounded text-sm ${
                     currentView === 'advisor'
@@ -282,7 +271,6 @@ function App() {
                     {currentView === 'variables' && <VariablesEditor cluster={selectedCluster} initialHostname={nodeHostname ?? undefined} />}
                     {currentView === 'processlist' && <ProcessList cluster={selectedCluster} initialHostname={nodeHostname ?? undefined} />}
                     {currentView === 'schema' && <SchemaExplorer cluster={selectedCluster} />}
-                    {currentView === 'slowqueries' && <SlowQueryAnalyzer cluster={selectedCluster} />}
                     {currentView === 'advisor' && <PerformanceAdvisor cluster={selectedCluster} />}
                     {currentView === 'users' && <UserManagement cluster={selectedCluster} />}
                     {currentView === 'audit' && <AuditLog />}

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { advisorAPI, clustersAPI } from '@/api/endpoints';
 import type { Recommendation, Severity, HostMetrics, PMMStatus } from '@/types';
+import QueryAnalyzer from './QueryAnalyzer';
 
 interface PerformanceAdvisorProps {
   cluster: string;
@@ -159,7 +160,10 @@ function RecCard({ rec }: { rec: Recommendation }) {
   );
 }
 
+type AdvisorTab = 'recommendations' | 'query-analytics';
+
 export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster }) => {
+  const [activeTab, setActiveTab] = useState<AdvisorTab>('recommendations');
   const [hostname, setHostname] = useState<string>('');
   const [dbFilter, setDbFilter] = useState<string>('');
   const [sevFilter, setSevFilter] = useState<string>('');
@@ -259,33 +263,67 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
             Security, schema, index, workload and query recommendations from live state, history and PMM
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          {(['critical', 'warning', 'info'] as Severity[]).map((s) => (
-            <span key={s} className={`text-xs px-2 py-1 rounded ${severityStyles[s].badge}`}>
-              {counts[s] || 0} {severityStyles[s].label}
-            </span>
-          ))}
-          <select
-            value={selectedHostname}
-            onChange={(e) => setHostname(e.target.value)}
-            className="px-3 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-sm"
-          >
-            {nodes.map((n) => (
-              <option key={n.hostname} value={n.hostname}>
-                {n.hostname}{n.is_master ? ' (master)' : ''}
-              </option>
+        {activeTab === 'recommendations' && (
+          <div className="flex items-center gap-2">
+            {(['critical', 'warning', 'info'] as Severity[]).map((s) => (
+              <span key={s} className={`text-xs px-2 py-1 rounded ${severityStyles[s].badge}`}>
+                {counts[s] || 0} {severityStyles[s].label}
+              </span>
             ))}
-          </select>
-          <button
-            onClick={() => refetch()}
-            disabled={isFetching}
-            className="px-3 py-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded text-white text-sm"
-          >
-            {isFetching ? 'Analyzing…' : 'Analyze'}
-          </button>
-        </div>
+            <select
+              value={selectedHostname}
+              onChange={(e) => setHostname(e.target.value)}
+              className="px-3 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-sm"
+            >
+              {nodes.map((n) => (
+                <option key={n.hostname} value={n.hostname}>
+                  {n.hostname}{n.is_master ? ' (master)' : ''}
+                </option>
+              ))}
+            </select>
+            <button
+              onClick={() => refetch()}
+              disabled={isFetching}
+              className="px-3 py-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 rounded text-white text-sm"
+            >
+              {isFetching ? 'Analyzing…' : 'Analyze'}
+            </button>
+          </div>
+        )}
       </div>
 
+      {/* Tab bar */}
+      <div className="flex items-center gap-0 border-b border-gray-700 flex-shrink-0 -mt-2">
+        {([
+          { key: 'recommendations', label: 'Recommendations' },
+          { key: 'query-analytics', label: 'Query Analytics' },
+        ] as { key: AdvisorTab; label: string }[]).map(tab => (
+          <button
+            key={tab.key}
+            onClick={() => setActiveTab(tab.key)}
+            className={`px-4 py-2 text-sm border-b-2 transition-colors -mb-px ${
+              activeTab === tab.key
+                ? 'border-blue-500 text-blue-400'
+                : 'border-transparent text-gray-400 hover:text-gray-200'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'query-analytics' && (
+        <div className="flex-1 overflow-hidden flex flex-col">
+          <QueryAnalyzer
+            cluster={cluster}
+            hostname={selectedHostname}
+            nodes={nodes}
+            onHostnameChange={setHostname}
+          />
+        </div>
+      )}
+
+      {activeTab === 'recommendations' && <>
       <PMMPanel status={pmmStatus} metrics={hostMetrics} />
 
       {/* Filters */}
@@ -375,6 +413,7 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
           })}
         </div>
       </div>
+      </>}
     </div>
   );
 };

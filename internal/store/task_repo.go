@@ -60,6 +60,15 @@ type TaskRepo interface {
 
 	// CountFailedScheduledRuns supports report aggregation (e.g. lag incidents).
 	CountFailedScheduledRuns(ctx context.Context, probeKey string, since time.Time) (int, error)
+
+	// Query analytics — delta-based QAN buckets (query_digest_metrics + query_user_metrics).
+	InsertQueryDigestMetrics(ctx context.Context, rows []*QueryDigestMetric) error
+	InsertQueryUserMetrics(ctx context.Context, rows []*QueryUserMetric) error
+	SumQueryDigestMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryDigestSummary, error)
+	SumQueryDBMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryDBSummary, error)
+	SumQueryUserMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryUserSummary, error)
+	DeleteQueryDigestMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+	DeleteQueryUserMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 }
 
 // ── Task definitions ────────────────────────────────────────────────────────────
@@ -438,6 +447,240 @@ func (r *pgClusterRepo) execDeleteBefore(ctx context.Context, table, timeCol str
 // rowScanner abstracts pgx.Row and pgx.Rows for shared scan helpers.
 type rowScanner interface {
 	Scan(dest ...any) error
+}
+
+// ── Query analytics ───────────────────────────────────────────────────────────────
+
+func (r *pgClusterRepo) InsertQueryDigestMetrics(ctx context.Context, rows []*QueryDigestMetric) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO query_digest_metrics
+		  (cluster_name, node_hostname, collected_at, period_sec, digest, schema_name, query_sample,
+		   query_count, query_time_ms, query_time_avg, query_time_max, lock_time_ms,
+		   rows_sent, rows_examined, rows_affected, no_index_used)
+		SELECT unnest($1::text[]),  unnest($2::text[]),  unnest($3::timestamptz[]),
+		       unnest($4::int[]),   unnest($5::text[]),  unnest($6::text[]),  unnest($7::text[]),
+		       unnest($8::bigint[]),unnest($9::float8[]),unnest($10::float8[]),unnest($11::float8[]),
+		       unnest($12::float8[]),unnest($13::bigint[]),unnest($14::bigint[]),
+		       unnest($15::bigint[]),unnest($16::bigint[])`,
+		collectStrings(rows, func(r *QueryDigestMetric) string { return r.ClusterName }),
+		collectStrings(rows, func(r *QueryDigestMetric) string { return r.NodeHostname }),
+		collectTimes(rows, func(r *QueryDigestMetric) time.Time { return r.CollectedAt }),
+		collectInts(rows, func(r *QueryDigestMetric) int { return r.PeriodSec }),
+		collectStrings(rows, func(r *QueryDigestMetric) string { return r.Digest }),
+		collectNullStrings(rows, func(r *QueryDigestMetric) *string { return r.SchemaName }),
+		collectNullStrings(rows, func(r *QueryDigestMetric) *string { return r.QuerySample }),
+		collectInt64s(rows, func(r *QueryDigestMetric) int64 { return r.QueryCount }),
+		collectFloat64s(rows, func(r *QueryDigestMetric) float64 { return r.QueryTimeMs }),
+		collectFloat64s(rows, func(r *QueryDigestMetric) float64 { return r.QueryTimeAvg }),
+		collectFloat64s(rows, func(r *QueryDigestMetric) float64 { return r.QueryTimeMax }),
+		collectFloat64s(rows, func(r *QueryDigestMetric) float64 { return r.LockTimeMs }),
+		collectInt64s(rows, func(r *QueryDigestMetric) int64 { return r.RowsSent }),
+		collectInt64s(rows, func(r *QueryDigestMetric) int64 { return r.RowsExamined }),
+		collectInt64s(rows, func(r *QueryDigestMetric) int64 { return r.RowsAffected }),
+		collectInt64s(rows, func(r *QueryDigestMetric) int64 { return r.NoIndexUsed }),
+	)
+	return err
+}
+
+func (r *pgClusterRepo) InsertQueryUserMetrics(ctx context.Context, rows []*QueryUserMetric) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO query_user_metrics
+		  (cluster_name, node_hostname, collected_at, user_name,
+		   query_count, query_time_ms, lock_time_ms,
+		   rows_sent, rows_examined, rows_affected)
+		SELECT unnest($1::text[]),  unnest($2::text[]),  unnest($3::timestamptz[]),
+		       unnest($4::text[]),
+		       unnest($5::bigint[]),unnest($6::float8[]),unnest($7::float8[]),
+		       unnest($8::bigint[]),unnest($9::bigint[]),unnest($10::bigint[])`,
+		collectStrings(rows, func(r *QueryUserMetric) string { return r.ClusterName }),
+		collectStrings(rows, func(r *QueryUserMetric) string { return r.NodeHostname }),
+		collectTimes(rows, func(r *QueryUserMetric) time.Time { return r.CollectedAt }),
+		collectStrings(rows, func(r *QueryUserMetric) string { return r.UserName }),
+		collectInt64s(rows, func(r *QueryUserMetric) int64 { return r.QueryCount }),
+		collectFloat64s(rows, func(r *QueryUserMetric) float64 { return r.QueryTimeMs }),
+		collectFloat64s(rows, func(r *QueryUserMetric) float64 { return r.LockTimeMs }),
+		collectInt64s(rows, func(r *QueryUserMetric) int64 { return r.RowsSent }),
+		collectInt64s(rows, func(r *QueryUserMetric) int64 { return r.RowsExamined }),
+		collectInt64s(rows, func(r *QueryUserMetric) int64 { return r.RowsAffected }),
+	)
+	return err
+}
+
+func (r *pgClusterRepo) SumQueryDigestMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryDigestSummary, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT
+		  digest,
+		  COALESCE(schema_name, '') AS schema_name,
+		  COALESCE(MAX(query_sample), '') AS query_sample,
+		  SUM(query_count)       AS query_count,
+		  SUM(query_time_ms)     AS query_time_ms,
+		  CASE WHEN SUM(query_count) > 0
+		       THEN SUM(query_time_ms) / SUM(query_count)
+		       ELSE 0 END        AS query_time_avg_ms,
+		  MAX(query_time_max)    AS query_time_max_ms,
+		  SUM(lock_time_ms)      AS lock_time_ms,
+		  SUM(rows_sent)         AS rows_sent,
+		  SUM(rows_examined)     AS rows_examined,
+		  SUM(rows_affected)     AS rows_affected,
+		  SUM(no_index_used)     AS no_index_used,
+		  ROUND((SUM(query_time_ms) * 100.0 /
+		    NULLIF(SUM(SUM(query_time_ms)) OVER (), 0))::numeric, 2)::float8 AS query_time_pct
+		FROM query_digest_metrics
+		WHERE cluster_name = $1 AND node_hostname = $2
+		  AND collected_at >= $3 AND collected_at < $4
+		GROUP BY digest, schema_name
+		ORDER BY SUM(query_time_ms) DESC`,
+		cluster, node, since, until)
+	if err != nil {
+		return nil, fmt.Errorf("sum query digest metrics: %w", err)
+	}
+	defer rows.Close()
+	var out []*QueryDigestSummary
+	for rows.Next() {
+		s := &QueryDigestSummary{}
+		if err := rows.Scan(&s.Digest, &s.SchemaName, &s.QuerySample,
+			&s.QueryCount, &s.QueryTimeMs, &s.QueryTimeAvgMs, &s.QueryTimeMaxMs,
+			&s.LockTimeMs, &s.RowsSent, &s.RowsExamined, &s.RowsAffected,
+			&s.NoIndexUsed, &s.QueryTimePct); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *pgClusterRepo) SumQueryDBMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryDBSummary, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT
+		  COALESCE(schema_name, 'unknown') AS schema_name,
+		  SUM(query_count)   AS query_count,
+		  SUM(query_time_ms) AS query_time_ms,
+		  SUM(lock_time_ms)  AS lock_time_ms,
+		  SUM(rows_sent)     AS rows_sent,
+		  SUM(rows_examined) AS rows_examined,
+		  SUM(rows_affected) AS rows_affected,
+		  ROUND((SUM(query_time_ms) * 100.0 /
+		    NULLIF(SUM(SUM(query_time_ms)) OVER (), 0))::numeric, 2)::float8 AS query_time_pct
+		FROM query_digest_metrics
+		WHERE cluster_name = $1 AND node_hostname = $2
+		  AND collected_at >= $3 AND collected_at < $4
+		GROUP BY schema_name
+		ORDER BY SUM(query_time_ms) DESC`,
+		cluster, node, since, until)
+	if err != nil {
+		return nil, fmt.Errorf("sum query db metrics: %w", err)
+	}
+	defer rows.Close()
+	var out []*QueryDBSummary
+	for rows.Next() {
+		s := &QueryDBSummary{}
+		if err := rows.Scan(&s.SchemaName, &s.QueryCount, &s.QueryTimeMs,
+			&s.LockTimeMs, &s.RowsSent, &s.RowsExamined, &s.RowsAffected, &s.QueryTimePct); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *pgClusterRepo) SumQueryUserMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryUserSummary, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT
+		  user_name,
+		  SUM(query_count)   AS query_count,
+		  SUM(query_time_ms) AS query_time_ms,
+		  SUM(lock_time_ms)  AS lock_time_ms,
+		  SUM(rows_sent)     AS rows_sent,
+		  SUM(rows_examined) AS rows_examined,
+		  SUM(rows_affected) AS rows_affected,
+		  ROUND((SUM(query_time_ms) * 100.0 /
+		    NULLIF(SUM(SUM(query_time_ms)) OVER (), 0))::numeric, 2)::float8 AS query_time_pct
+		FROM query_user_metrics
+		WHERE cluster_name = $1 AND node_hostname = $2
+		  AND collected_at >= $3 AND collected_at < $4
+		GROUP BY user_name
+		ORDER BY SUM(query_time_ms) DESC`,
+		cluster, node, since, until)
+	if err != nil {
+		return nil, fmt.Errorf("sum query user metrics: %w", err)
+	}
+	defer rows.Close()
+	var out []*QueryUserSummary
+	for rows.Next() {
+		s := &QueryUserSummary{}
+		if err := rows.Scan(&s.UserName, &s.QueryCount, &s.QueryTimeMs,
+			&s.LockTimeMs, &s.RowsSent, &s.RowsExamined, &s.RowsAffected, &s.QueryTimePct); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *pgClusterRepo) DeleteQueryDigestMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return r.execDeleteBefore(ctx, "query_digest_metrics", "collected_at", cutoff)
+}
+
+func (r *pgClusterRepo) DeleteQueryUserMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return r.execDeleteBefore(ctx, "query_user_metrics", "collected_at", cutoff)
+}
+
+// ── batch collect helpers (generic over the two metric row types) ──────────────────
+
+func collectStrings[T any](s []T, f func(T) string) []string {
+	out := make([]string, len(s))
+	for i, v := range s {
+		out[i] = f(v)
+	}
+	return out
+}
+
+func collectNullStrings[T any](s []T, f func(T) *string) []string {
+	out := make([]string, len(s))
+	for i, v := range s {
+		if p := f(v); p != nil {
+			out[i] = *p
+		}
+	}
+	return out
+}
+
+func collectTimes[T any](s []T, f func(T) time.Time) []time.Time {
+	out := make([]time.Time, len(s))
+	for i, v := range s {
+		out[i] = f(v)
+	}
+	return out
+}
+
+func collectInts[T any](s []T, f func(T) int) []int {
+	out := make([]int, len(s))
+	for i, v := range s {
+		out[i] = f(v)
+	}
+	return out
+}
+
+func collectInt64s[T any](s []T, f func(T) int64) []int64 {
+	out := make([]int64, len(s))
+	for i, v := range s {
+		out[i] = f(v)
+	}
+	return out
+}
+
+func collectFloat64s[T any](s []T, f func(T) float64) []float64 {
+	out := make([]float64, len(s))
+	for i, v := range s {
+		out[i] = f(v)
+	}
+	return out
 }
 
 func scanReport(s rowScanner) (*Report, error) {

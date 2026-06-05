@@ -30,6 +30,7 @@ import {
   AdvisorSettings,
   PMMSettings,
   PMMSettingsUpdate,
+  QueryAnalyticsResponse,
 } from '@/types';
 
 // The dbctld API serializes Go structs with PascalCase keys for the live
@@ -359,6 +360,21 @@ export const advisorAPI = {
     if (db) params.append('db', db);
     return apiClient.get<AdvisorResponse>(
       `/clusters/${cluster}/nodes/${hostname}/advisor${params.toString() ? '?' + params.toString() : ''}`
+    );
+  },
+};
+
+export const queryAnalyticsAPI = {
+  get: (
+    cluster: string,
+    hostname: string,
+    params: { time_range?: string; group_by?: 'query' | 'db' | 'user' }
+  ) => {
+    const p = new URLSearchParams();
+    if (params.time_range) p.append('time_range', params.time_range);
+    if (params.group_by) p.append('group_by', params.group_by);
+    return apiClient.get<QueryAnalyticsResponse>(
+      `/clusters/${cluster}/nodes/${hostname}/query-analytics${p.toString() ? '?' + p.toString() : ''}`
     );
   },
 };

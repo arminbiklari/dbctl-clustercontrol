@@ -270,6 +270,7 @@ func run(cmd *cobra.Command, args []string) error {
 		sched.Register(scheduler.NewLongRunningQueryProbe(repo, parseDuration(cfg.Collector.LongQueryInterval, time.Minute), cfg.Collector.LongQueryThresholdSeconds))
 		sched.Register(scheduler.NewTableStatProbe(repo, schemaInterval))
 		sched.Register(scheduler.NewIndexUsageProbe(repo, schemaInterval))
+		sched.Register(scheduler.NewQueryAnalyticsProbe(repo, parseDuration(cfg.Collector.QueryAnalyticsInterval, 5*time.Minute), log))
 
 		// PMM metrics collection (monitoring type; skips silently when PMM is unconfigured).
 		sched.Register(scheduler.NewPMMCollectorProbe(repo, cipher, parseDuration(cfg.Collector.PMMInterval, 5*time.Minute), log))

@@ -37,8 +37,9 @@ type CollectorConfig struct {
 	LagInterval         string `mapstructure:"lag_interval"`          // replication_lag, default: 15s
 	LongQueryInterval   string `mapstructure:"long_query_interval"`   // long_running_queries, default: 1m
 	LockMonitorInterval string `mapstructure:"lock_monitor_interval"` // lock_monitor, default: 30s
-	PMMInterval         string `mapstructure:"pmm_interval"`          // pmm_collector, default: 5m
-	CleanupInterval     string `mapstructure:"cleanup_interval"`      // cleanup tasks, default: 24h
+	PMMInterval              string `mapstructure:"pmm_interval"`               // pmm_collector, default: 5m
+	QueryAnalyticsInterval   string `mapstructure:"query_analytics_interval"`   // query_analytics, default: 5m
+	CleanupInterval          string `mapstructure:"cleanup_interval"`           // cleanup tasks, default: 24h
 	ReportInterval      string `mapstructure:"report_interval"`       // monthly_report, default: 720h
 
 	// Thresholds.

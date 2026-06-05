@@ -138,6 +138,51 @@ ORDER BY SUM_TIMER_WAIT DESC
 LIMIT 100
 `
 
+// SelectQueryDigests fetches all digest-level cumulative counters from
+// performance_schema including lock time and rows_affected (missing from the older
+// SelectSlowQueryDigests). The query_analytics probe reads this every cycle and
+// stores the DELTA vs the previous run as a bucket row. No LIMIT — all patterns
+// must be captured so the advisor can reason about the full workload.
+const SelectQueryDigests = `
+SELECT
+  DIGEST,
+  SCHEMA_NAME,
+  QUERY_SAMPLE_TEXT,
+  COUNT_STAR,
+  SUM_TIMER_WAIT/1e9    AS query_time_ms,
+  AVG_TIMER_WAIT/1e9    AS query_time_avg,
+  MAX_TIMER_WAIT/1e9    AS query_time_max,
+  SUM_LOCK_TIME/1e9     AS lock_time_ms,
+  SUM_ROWS_SENT         AS rows_sent,
+  SUM_ROWS_EXAMINED     AS rows_examined,
+  SUM_ROWS_AFFECTED     AS rows_affected,
+  SUM_NO_INDEX_USED     AS no_index_used
+FROM performance_schema.events_statements_summary_by_digest
+WHERE COUNT_STAR > 0
+  AND COALESCE(SCHEMA_NAME, '') NOT IN
+      ('mysql', 'information_schema', 'performance_schema', 'sys')
+ORDER BY SUM_TIMER_WAIT DESC
+`
+
+// SelectUserMetrics fetches per-user aggregate counters from the dedicated
+// performance_schema user summary table. Grouped by USER across all event names
+// (statement/* events only) so each user appears once with totals.
+const SelectUserMetrics = `
+SELECT
+  USER,
+  SUM(COUNT_STAR)         AS query_count,
+  SUM(SUM_TIMER_WAIT)/1e9 AS query_time_ms,
+  SUM(SUM_LOCK_TIME)/1e9  AS lock_time_ms,
+  SUM(SUM_ROWS_SENT)      AS rows_sent,
+  SUM(SUM_ROWS_EXAMINED)  AS rows_examined,
+  SUM(SUM_ROWS_AFFECTED)  AS rows_affected
+FROM performance_schema.events_statements_summary_by_user_by_event_name
+WHERE USER IS NOT NULL AND USER != ''
+  AND EVENT_NAME LIKE 'statement/%'
+GROUP BY USER
+ORDER BY query_time_ms DESC
+`
+
 // SelectUptime returns the server uptime in seconds — used to guard "unused index"
 // advice so a recently-restarted server (with reset perf_schema counters) doesn't
 // produce false "drop this index" recommendations. Returns (Variable_name, Value).

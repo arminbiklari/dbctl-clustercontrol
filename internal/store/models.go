@@ -327,6 +327,87 @@ type Report struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
+// QueryDigestMetric is one delta-based bucket row for a single query digest,
+// written by the query_analytics probe each collection cycle.
+// Each row represents the INCREMENT of perf_schema counters since the previous run.
+type QueryDigestMetric struct {
+	ID           int64     `json:"id"`
+	ClusterName  string    `json:"cluster_name"`
+	NodeHostname string    `json:"node_hostname"`
+	CollectedAt  time.Time `json:"collected_at"`
+	PeriodSec    int       `json:"period_sec"`
+	Digest       string    `json:"digest"`
+	SchemaName   *string   `json:"schema_name"`
+	QuerySample  *string   `json:"query_sample"`
+	QueryCount   int64     `json:"query_count"`
+	QueryTimeMs  float64   `json:"query_time_ms"`
+	QueryTimeAvg float64   `json:"query_time_avg"`
+	QueryTimeMax float64   `json:"query_time_max"`
+	LockTimeMs   float64   `json:"lock_time_ms"`
+	RowsSent     int64     `json:"rows_sent"`
+	RowsExamined int64     `json:"rows_examined"`
+	RowsAffected int64     `json:"rows_affected"`
+	NoIndexUsed  int64     `json:"no_index_used"`
+}
+
+// QueryUserMetric is one delta-based bucket row for a MySQL user,
+// written by the query_analytics probe each collection cycle.
+type QueryUserMetric struct {
+	ID           int64     `json:"id"`
+	ClusterName  string    `json:"cluster_name"`
+	NodeHostname string    `json:"node_hostname"`
+	CollectedAt  time.Time `json:"collected_at"`
+	UserName     string    `json:"user_name"`
+	QueryCount   int64     `json:"query_count"`
+	QueryTimeMs  float64   `json:"query_time_ms"`
+	LockTimeMs   float64   `json:"lock_time_ms"`
+	RowsSent     int64     `json:"rows_sent"`
+	RowsExamined int64     `json:"rows_examined"`
+	RowsAffected int64     `json:"rows_affected"`
+}
+
+// QueryDigestSummary is the aggregated view of a query digest over a time window,
+// returned by SumQueryDigestMetrics. Not persisted — computed at query time.
+type QueryDigestSummary struct {
+	Digest         string  `json:"digest"`
+	SchemaName     string  `json:"schema_name"`
+	QuerySample    string  `json:"query_sample"`
+	QueryCount     int64   `json:"query_count"`
+	QueryTimeMs    float64 `json:"query_time_ms"`
+	QueryTimeAvgMs float64 `json:"query_time_avg_ms"`
+	QueryTimeMaxMs float64 `json:"query_time_max_ms"`
+	LockTimeMs     float64 `json:"lock_time_ms"`
+	RowsSent       int64   `json:"rows_sent"`
+	RowsExamined   int64   `json:"rows_examined"`
+	RowsAffected   int64   `json:"rows_affected"`
+	NoIndexUsed    int64   `json:"no_index_used"`
+	QueryTimePct   float64 `json:"query_time_pct"`
+}
+
+// QueryDBSummary is the per-schema aggregation of query metrics over a time window.
+type QueryDBSummary struct {
+	SchemaName   string  `json:"schema_name"`
+	QueryCount   int64   `json:"query_count"`
+	QueryTimeMs  float64 `json:"query_time_ms"`
+	LockTimeMs   float64 `json:"lock_time_ms"`
+	RowsSent     int64   `json:"rows_sent"`
+	RowsExamined int64   `json:"rows_examined"`
+	RowsAffected int64   `json:"rows_affected"`
+	QueryTimePct float64 `json:"query_time_pct"`
+}
+
+// QueryUserSummary is the per-user aggregation of query metrics over a time window.
+type QueryUserSummary struct {
+	UserName     string  `json:"user_name"`
+	QueryCount   int64   `json:"query_count"`
+	QueryTimeMs  float64 `json:"query_time_ms"`
+	LockTimeMs   float64 `json:"lock_time_ms"`
+	RowsSent     int64   `json:"rows_sent"`
+	RowsExamined int64   `json:"rows_examined"`
+	RowsAffected int64   `json:"rows_affected"`
+	QueryTimePct float64 `json:"query_time_pct"`
+}
+
 // IsAnalyzerDisabled reports whether the named advisor analyzer has been switched off.
 func (s *AppSettings) IsAnalyzerDisabled(key string) bool {
 	for _, k := range s.AnalyzerDisabled {
