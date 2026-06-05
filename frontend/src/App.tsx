@@ -265,6 +265,10 @@ function ChangePasswordRoute() {
 
 // ─── Root component ───────────────────────────────────────────────────────────
 export default function App() {
+  useEffect(() => {
+    useAuthStore.getState().initialize();
+  }, []);
+
   return (
     <ThemeProvider theme={dbctlTheme}>
       <CssBaseline enableColorScheme />
