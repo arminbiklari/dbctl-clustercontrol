@@ -1,4 +1,8 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import React, { lazy, Suspense, useEffect } from 'react';
+import {
+  Routes, Route, Navigate, NavLink,
+  useNavigate, useParams, useSearchParams, Outlet,
+} from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider, CssBaseline } from '@mui/material';
 import { dbctlTheme } from './theme';
@@ -9,23 +13,26 @@ import ClusterSelector from './components/ClusterSelector';
 import Logo from './components/Logo';
 import { useAuthStore } from './stores/auth';
 import { useClusterStore } from './stores/cluster';
+import { PrivateRoute } from './routes/PrivateRoute';
 import './styles/globals.css';
 
-const StatusDashboard  = lazy(() => import('./components/StatusDashboard'));
-const NodeManagement   = lazy(() => import('./components/NodeManagement'));
-const BinlogViewer     = lazy(() => import('./components/BinlogViewer'));
-const QueryExecutor    = lazy(() => import('./components/QueryExecutor'));
-const ReplicationPanel = lazy(() => import('./components/ReplicationPanel'));
-const TasksPanel       = lazy(() => import('./components/TasksPanel'));
-const VariablesEditor  = lazy(() => import('./components/VariablesEditor').then(m => ({ default: m.VariablesEditor })));
-const ProcessList      = lazy(() => import('./components/ProcessList').then(m => ({ default: m.ProcessList })));
-const SchemaExplorer   = lazy(() => import('./components/SchemaExplorer').then(m => ({ default: m.SchemaExplorer })));
+// ─── Lazy pages ──────────────────────────────────────────────────────────────
+const StatusDashboard   = lazy(() => import('./components/StatusDashboard'));
+const NodeManagement    = lazy(() => import('./components/NodeManagement'));
+const BinlogViewer      = lazy(() => import('./components/BinlogViewer'));
+const QueryExecutor     = lazy(() => import('./components/QueryExecutor'));
+const ReplicationPanel  = lazy(() => import('./components/ReplicationPanel'));
+const TasksPanel        = lazy(() => import('./components/TasksPanel'));
+const VariablesEditor   = lazy(() => import('./components/VariablesEditor').then(m => ({ default: m.VariablesEditor })));
+const ProcessList       = lazy(() => import('./components/ProcessList').then(m => ({ default: m.ProcessList })));
+const SchemaExplorer    = lazy(() => import('./components/SchemaExplorer').then(m => ({ default: m.SchemaExplorer })));
 const PerformanceAdvisor= lazy(() => import('./components/PerformanceAdvisor').then(m => ({ default: m.PerformanceAdvisor })));
-const UserManagement   = lazy(() => import('./components/UserManagement').then(m => ({ default: m.UserManagement })));
-const AccountManagement= lazy(() => import('./components/AccountManagement').then(m => ({ default: m.AccountManagement })));
-const AuditLog         = lazy(() => import('./components/AuditLog').then(m => ({ default: m.AuditLog })));
-const SettingsPage     = lazy(() => import('./pages/SettingsPage'));
+const UserManagement    = lazy(() => import('./components/UserManagement').then(m => ({ default: m.UserManagement })));
+const AccountManagement = lazy(() => import('./components/AccountManagement').then(m => ({ default: m.AccountManagement })));
+const AuditLog          = lazy(() => import('./components/AuditLog').then(m => ({ default: m.AuditLog })));
+const SettingsPage      = lazy(() => import('./pages/SettingsPage'));
 
+// ─── QueryClient ─────────────────────────────────────────────────────────────
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -35,255 +42,264 @@ const queryClient = new QueryClient({
   },
 });
 
-type ViewType = 'dashboard' | 'nodes' | 'binlog' | 'query' | 'replication' | 'jobs' | 'variables' | 'processlist' | 'schema' | 'advisor' | 'users' | 'accounts' | 'audit' | 'settings';
+// ─── Role helpers ─────────────────────────────────────────────────────────────
+type Role = 'viewer' | 'operator' | 'dba' | 'admin';
+const ROLE_ORDER: Role[] = ['viewer', 'operator', 'dba', 'admin'];
+function hasRole(userRole: Role | undefined, required: Role): boolean {
+  if (!userRole) return false;
+  return ROLE_ORDER.indexOf(userRole) >= ROLE_ORDER.indexOf(required);
+}
 
-function App() {
-  const [currentView, setCurrentView] = useState<ViewType>('dashboard');
-  const [nodeHostname, setNodeHostname] = useState<string | null>(null);
-  const { isAuthenticated, user, mustChangePassword, initializing, initialize, logout } = useAuthStore();
-  const { selectedCluster } = useClusterStore();
-
-  // On app load the in-memory access token is gone (it never persists), so try
-  // a silent refresh against the httpOnly cookie to restore the session.
-  useEffect(() => {
-    initialize();
-  }, [initialize]);
-
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      // Accept both legacy string format and new { view, hostname } object
-      if (typeof detail === 'string') {
-        setCurrentView(detail as ViewType);
-        setNodeHostname(null);
-      } else {
-        setCurrentView(detail.view as ViewType);
-        setNodeHostname(detail.hostname ?? null);
-      }
-    };
-    window.addEventListener('dbctl:navigate', handler);
-    return () => window.removeEventListener('dbctl:navigate', handler);
-  }, []);
-
-  // Splash while the silent refresh is in flight, so already-logged-in users
-  // don't see a flash of the login screen on reload.
-  if (initializing) {
-    return (
-      <div className="min-h-screen bg-db-bg flex items-center justify-center">
-        <div className="w-6 h-6 border-2 border-db-border border-t-db-accent rounded-full animate-spin" />
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return <Login />;
-  }
-
-  // Mandatory password change (first login / admin reset) gates everything else.
-  if (mustChangePassword) {
-    return <ChangePassword forced />;
-  }
-
+function AccessDenied({ required }: { required: Role }) {
   return (
-    <ThemeProvider theme={dbctlTheme}>
-      <CssBaseline enableColorScheme />
-    <QueryClientProvider client={queryClient}>
-      <Layout
-        sidebarContent={
-          <div className="flex flex-col h-full">
-            <div className="logo p-4 border-b border-db-border">
-              <Logo size={28} variant="full" />
-              <p className="text-xs text-db-muted mt-1">MySQL Cluster Control</p>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-2">
-              <ClusterSelector onClusterSelect={() => setCurrentView('dashboard')} />
-            </div>
-
-            <div className="border-t border-db-border p-3 space-y-2">
-              <button
-                onClick={() => setCurrentView('settings')}
-                className={`w-full px-3 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
-                  currentView === 'settings'
-                    ? 'bg-db-accent text-white'
-                    : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                }`}
-              >
-                ⚙ Settings
-              </button>
-              <div className="text-xs text-db-muted">
-                {user?.username} • {user?.role}
-              </div>
-              {user?.role === 'admin' && (
-                <button
-                  onClick={() => setCurrentView('accounts')}
-                  className={`w-full px-3 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
-                    currentView === 'accounts'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  👤 Accounts
-                </button>
-              )}
-              <button
-                onClick={() => logout()}
-                className="w-full px-3 py-1 rounded text-xs font-medium bg-db-border text-db-text hover:bg-db-danger hover:text-white transition-colors"
-              >
-                Sign Out
-              </button>
-            </div>
-          </div>
-        }
-        mainContent={
-          <div className="flex flex-col h-full">
-            {/* Top navigation (hidden in settings / accounts views) */}
-            {currentView !== 'settings' && currentView !== 'accounts' && <div className="flex items-center gap-4 p-4 border-b border-db-border bg-db-surface">
-              <h1 className="text-lg font-semibold flex-1">
-                {selectedCluster || 'Select a cluster'}
-              </h1>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => setCurrentView('dashboard')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'dashboard'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Dashboard
-                </button>
-                <button
-                  onClick={() => setCurrentView('nodes')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'nodes'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Nodes
-                </button>
-                <button
-                  onClick={() => setCurrentView('binlog')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'binlog'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Binlog
-                </button>
-                <button
-                  onClick={() => setCurrentView('replication')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'replication'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Replication
-                </button>
-                <button
-                  onClick={() => setCurrentView('jobs')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'jobs'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Tasks
-                </button>
-                <button
-                  onClick={() => setCurrentView('schema')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'schema'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Schema
-                </button>
-                <button
-                  onClick={() => setCurrentView('advisor')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'advisor'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Advisor
-                </button>
-                <button
-                  onClick={() => setCurrentView('users')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'users'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Users
-                </button>
-                <button
-                  onClick={() => setCurrentView('audit')}
-                  className={`px-3 py-1 rounded text-sm ${
-                    currentView === 'audit'
-                      ? 'bg-db-accent text-white'
-                      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
-                  }`}
-                >
-                  Audit
-                </button>
-              </div>
-            </div>}
-
-            {/* Content area */}
-            <div className="flex-1 overflow-y-auto p-6 bg-db-bg">
-              <Suspense fallback={<div className="flex items-center justify-center h-full"><div className="text-db-muted text-sm">Loading…</div></div>}>
-                {currentView === 'settings' ? (
-                  <SettingsPage />
-                ) : currentView === 'accounts' ? (
-                  <AccountManagement />
-                ) : !selectedCluster ? (
-                  <div className="flex items-center justify-center h-full text-center">
-                    <div>
-                      <p className="text-3xl mb-4">⚡</p>
-                      <p className="text-db-muted">Select a cluster from the sidebar to begin</p>
-                      <p className="text-xs text-db-muted mt-2">
-                        No clusters? Go to{' '}
-                        <button
-                          onClick={() => setCurrentView('settings')}
-                          className="text-db-accent underline"
-                        >
-                          Settings → Clusters
-                        </button>{' '}
-                        to add one.
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    {currentView === 'dashboard' && <StatusDashboard cluster={selectedCluster} />}
-                    {currentView === 'nodes' && <NodeManagement cluster={selectedCluster} />}
-                    {currentView === 'binlog' && <BinlogViewer cluster={selectedCluster} />}
-                    {currentView === 'query' && <QueryExecutor cluster={selectedCluster} initialHostname={nodeHostname ?? undefined} />}
-                    {currentView === 'replication' && <ReplicationPanel cluster={selectedCluster} />}
-                    {currentView === 'jobs' && <TasksPanel cluster={selectedCluster} />}
-                    {currentView === 'variables' && <VariablesEditor cluster={selectedCluster} initialHostname={nodeHostname ?? undefined} />}
-                    {currentView === 'processlist' && <ProcessList cluster={selectedCluster} initialHostname={nodeHostname ?? undefined} />}
-                    {currentView === 'schema' && <SchemaExplorer cluster={selectedCluster} />}
-                    {currentView === 'advisor' && <PerformanceAdvisor cluster={selectedCluster} />}
-                    {currentView === 'users' && <UserManagement cluster={selectedCluster} />}
-                    {currentView === 'audit' && <AuditLog />}
-                  </>
-                )}
-              </Suspense>
-            </div>
-          </div>
-        }
-      />
-    </QueryClientProvider>
-    </ThemeProvider>
+    <div className="flex items-center justify-center h-full">
+      <div className="text-center">
+        <p className="text-2xl mb-2">🔒</p>
+        <p className="text-db-muted text-sm">Access denied. Requires <code>{required}</code> role.</p>
+      </div>
+    </div>
   );
 }
 
-export default App;
+// ─── Cluster-page route wrappers ─────────────────────────────────────────────
+// Each wrapper extracts the cluster param and any optional search params,
+// then passes them as props to the real component.
+
+function ClusterDashboard()    { const { cluster } = useParams(); return <StatusDashboard    cluster={cluster!} />; }
+function ClusterNodes()        { const { cluster } = useParams(); return <NodeManagement      cluster={cluster!} />; }
+function ClusterBinlog()       { const { cluster } = useParams(); return <BinlogViewer        cluster={cluster!} />; }
+function ClusterReplication()  { const { cluster } = useParams(); return <ReplicationPanel    cluster={cluster!} />; }
+function ClusterJobs()         { const { cluster } = useParams(); return <TasksPanel          cluster={cluster!} />; }
+function ClusterSchema()       { const { cluster } = useParams(); return <SchemaExplorer      cluster={cluster!} />; }
+function ClusterAdvisor()      { const { cluster } = useParams(); return <PerformanceAdvisor  cluster={cluster!} />; }
+function ClusterUsers()        { const { cluster } = useParams(); return <UserManagement      cluster={cluster!} />; }
+function ClusterAudit()        { const { cluster } = useParams(); return <AuditLog            cluster={cluster} />; }
+
+function ClusterQuery() {
+  const { cluster } = useParams();
+  const { user } = useAuthStore();
+  const [searchParams] = useSearchParams();
+  if (!hasRole(user?.role, 'dba')) return <AccessDenied required="dba" />;
+  return <QueryExecutor cluster={cluster!} initialHostname={searchParams.get('hostname') ?? undefined} />;
+}
+
+function ClusterVariables() {
+  const { cluster } = useParams();
+  const [searchParams] = useSearchParams();
+  return <VariablesEditor cluster={cluster!} initialHostname={searchParams.get('hostname') ?? undefined} />;
+}
+
+function ClusterProcessList() {
+  const { cluster } = useParams();
+  const [searchParams] = useSearchParams();
+  return <ProcessList cluster={cluster!} initialHostname={searchParams.get('hostname') ?? undefined} />;
+}
+
+// ─── Top navigation (cluster context) ────────────────────────────────────────
+function ClusterTopNav({ cluster }: { cluster: string }) {
+  const navCls = ({ isActive }: { isActive: boolean }) =>
+    `px-3 py-1 rounded text-sm ${isActive
+      ? 'bg-db-accent text-white'
+      : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'}`;
+
+  const tabs: { label: string; path: string }[] = [
+    { label: 'Dashboard',   path: `/${cluster}/dashboard` },
+    { label: 'Nodes',       path: `/${cluster}/nodes` },
+    { label: 'Binlog',      path: `/${cluster}/binlog` },
+    { label: 'Replication', path: `/${cluster}/replication` },
+    { label: 'Tasks',       path: `/${cluster}/jobs` },
+    { label: 'Schema',      path: `/${cluster}/schema` },
+    { label: 'Advisor',     path: `/${cluster}/advisor` },
+    { label: 'Users',       path: `/${cluster}/users` },
+    { label: 'Audit',       path: `/${cluster}/audit` },
+  ];
+
+  return (
+    <div className="flex items-center gap-4 p-4 border-b border-db-border bg-db-surface flex-shrink-0">
+      <h1 className="text-lg font-semibold flex-1">{cluster}</h1>
+      <div className="flex gap-2 flex-wrap">
+        {tabs.map(t => (
+          <NavLink key={t.path} to={t.path} className={navCls}>{t.label}</NavLink>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── Cluster shell — scope guard + top nav + child outlet ────────────────────
+function ClusterShell() {
+  const { cluster } = useParams<{ cluster: string }>();
+  const { user } = useAuthStore();
+  const { setSelectedCluster } = useClusterStore();
+
+  const inScope = user?.clusters.includes('*') || user?.clusters.includes(cluster ?? '');
+
+  useEffect(() => {
+    if (cluster && inScope) setSelectedCluster(cluster);
+  }, [cluster, inScope, setSelectedCluster]);
+
+  if (!cluster || !inScope) {
+    return <Navigate to="/" replace />;
+  }
+
+  return (
+    <>
+      <ClusterTopNav cluster={cluster} />
+      <div className="flex-1 overflow-y-auto p-6 bg-db-bg">
+        <Outlet />
+      </div>
+    </>
+  );
+}
+
+// ─── App shell — sidebar layout (wraps all authenticated routes) ─────────────
+function AppShell() {
+  const { user, logout } = useAuthStore();
+  const navigate = useNavigate();
+
+  const sidebarNavCls = (active: boolean) =>
+    `w-full px-3 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1.5 ${
+      active
+        ? 'bg-db-accent text-white'
+        : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'
+    }`;
+
+  return (
+    <Layout
+      sidebarContent={
+        <div className="flex flex-col h-full">
+          <div className="logo p-4 border-b border-db-border">
+            <Logo size={28} variant="full" />
+            <p className="text-xs text-db-muted mt-1">MySQL Cluster Control</p>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2">
+            <ClusterSelector />
+          </div>
+
+          <div className="border-t border-db-border p-3 space-y-2">
+            <NavLink to="/settings" className={({ isActive }) => sidebarNavCls(isActive)}>
+              ⚙ Settings
+            </NavLink>
+            <div className="text-xs text-db-muted">
+              {user?.username} • {user?.role}
+            </div>
+            {user?.role === 'admin' && (
+              <NavLink to="/accounts" className={({ isActive }) => sidebarNavCls(isActive)}>
+                👤 Accounts
+              </NavLink>
+            )}
+            <button
+              onClick={() => logout().then(() => navigate('/login'))}
+              className="w-full px-3 py-1 rounded text-xs font-medium bg-db-border text-db-text hover:bg-db-danger hover:text-white transition-colors"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      }
+      mainContent={
+        <div className="flex flex-col h-full">
+          <Suspense fallback={<div className="flex items-center justify-center h-full"><div className="text-db-muted text-sm">Loading…</div></div>}>
+            <Outlet />
+          </Suspense>
+        </div>
+      }
+    />
+  );
+}
+
+// ─── Admin-only route wrapper ─────────────────────────────────────────────────
+function AdminRoute({ children }: { children: React.ReactNode }) {
+  const { user } = useAuthStore();
+  return hasRole(user?.role, 'admin') ? <>{children}</> : <AccessDenied required="admin" />;
+}
+
+// ─── Index redirect — go to last cluster or welcome ───────────────────────────
+function IndexRedirect() {
+  const { selectedCluster } = useClusterStore();
+  if (selectedCluster) {
+    return <Navigate to={`/${selectedCluster}/dashboard`} replace />;
+  }
+  return (
+    <div className="flex items-center justify-center h-full text-center">
+      <div>
+        <p className="text-3xl mb-4">⚡</p>
+        <p className="text-db-muted">Select a cluster from the sidebar to begin</p>
+        <p className="text-xs text-db-muted mt-2">
+          No clusters?{' '}
+          <NavLink to="/settings" className="text-db-accent underline">
+            Settings → Clusters
+          </NavLink>{' '}
+          to add one.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// ─── Login route (redirect away if already authenticated) ────────────────────
+function LoginRoute() {
+  const { isAuthenticated, initializing } = useAuthStore();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!initializing && isAuthenticated) {
+      navigate('/', { replace: true });
+    }
+  }, [isAuthenticated, initializing, navigate]);
+
+  if (initializing) return null;
+  if (isAuthenticated) return null;
+  return <Login />;
+}
+
+// ─── Change-password route ────────────────────────────────────────────────────
+function ChangePasswordRoute() {
+  const { isAuthenticated, initializing } = useAuthStore();
+  if (initializing) return null;
+  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  return <ChangePassword forced />;
+}
+
+// ─── Root component ───────────────────────────────────────────────────────────
+export default function App() {
+  return (
+    <ThemeProvider theme={dbctlTheme}>
+      <CssBaseline enableColorScheme />
+      <QueryClientProvider client={queryClient}>
+        <Routes>
+          {/* Public routes */}
+          <Route path="/login" element={<LoginRoute />} />
+          <Route path="/change-password" element={<ChangePasswordRoute />} />
+
+          {/* Authenticated routes */}
+          <Route element={<PrivateRoute />}>
+            <Route element={<AppShell />}>
+              <Route index element={<IndexRedirect />} />
+              <Route path="settings" element={<SettingsPage />} />
+              <Route path="accounts" element={<AdminRoute><AccountManagement /></AdminRoute>} />
+
+              {/* Cluster-scoped routes */}
+              <Route path=":cluster" element={<ClusterShell />}>
+                <Route index element={<Navigate to="dashboard" replace />} />
+                <Route path="dashboard"   element={<ClusterDashboard />} />
+                <Route path="nodes"       element={<ClusterNodes />} />
+                <Route path="binlog"      element={<ClusterBinlog />} />
+                <Route path="replication" element={<ClusterReplication />} />
+                <Route path="jobs"        element={<ClusterJobs />} />
+                <Route path="schema"      element={<ClusterSchema />} />
+                <Route path="advisor"     element={<ClusterAdvisor />} />
+                <Route path="users"       element={<ClusterUsers />} />
+                <Route path="audit"       element={<ClusterAudit />} />
+                <Route path="query"       element={<ClusterQuery />} />
+                <Route path="variables"   element={<ClusterVariables />} />
+                <Route path="processlist" element={<ClusterProcessList />} />
+              </Route>
+            </Route>
+          </Route>
+        </Routes>
+      </QueryClientProvider>
+    </ThemeProvider>
+  );
+}

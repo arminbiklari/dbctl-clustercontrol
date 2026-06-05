@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import ClusterSelector from '@/components/ClusterSelector';
 import * as endpoints from '@/api/endpoints';
@@ -39,9 +40,11 @@ function renderSelector() {
     },
   });
   return render(
-    <QueryClientProvider client={queryClient}>
-      <ClusterSelector />
-    </QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <ClusterSelector />
+      </QueryClientProvider>
+    </MemoryRouter>
   );
 }
 

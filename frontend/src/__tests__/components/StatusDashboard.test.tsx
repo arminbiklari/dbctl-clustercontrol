@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import { ThemeProvider } from '@mui/material';
 import { dbctlTheme } from '@/theme';
@@ -22,11 +23,13 @@ function renderDashboard(cluster = 'test-cluster') {
     defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
   });
   return render(
-    <ThemeProvider theme={dbctlTheme}>
-      <QueryClientProvider client={queryClient}>
-        <StatusDashboard cluster={cluster} />
-      </QueryClientProvider>
-    </ThemeProvider>
+    <MemoryRouter initialEntries={[`/${cluster}/dashboard`]}>
+      <ThemeProvider theme={dbctlTheme}>
+        <QueryClientProvider client={queryClient}>
+          <StatusDashboard cluster={cluster} />
+        </QueryClientProvider>
+      </ThemeProvider>
+    </MemoryRouter>
   );
 }
 

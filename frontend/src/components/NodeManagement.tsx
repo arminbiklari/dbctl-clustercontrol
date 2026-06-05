@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { clustersAPI, nodesAPI } from '@/api/endpoints';
 import type { InstanceStatus } from '@/types';
@@ -14,6 +15,7 @@ interface NodeManagementProps {
 type MenuAction = 'processlist' | 'query' | 'variables' | 'maintenance' | 'unmaintenance' | 'drain';
 
 function NodeManagement({ cluster }: NodeManagementProps) {
+  const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'master' | 'replica'>('all');
   const [openMenuHostname, setOpenMenuHostname] = useState<string | null>(null);
@@ -51,9 +53,7 @@ function NodeManagement({ cluster }: NodeManagementProps) {
     setOpenMenuHostname(null);
     setMenuPos(null);
     if (action === 'processlist' || action === 'query' || action === 'variables') {
-      window.dispatchEvent(
-        new CustomEvent('dbctl:navigate', { detail: { view: action === 'processlist' ? 'processlist' : action === 'query' ? 'query' : 'variables', hostname } })
-      );
+      navigate(`/${cluster}/${action}?hostname=${encodeURIComponent(hostname)}`);
     } else {
       actionMutation.mutate({ hostname, action });
     }

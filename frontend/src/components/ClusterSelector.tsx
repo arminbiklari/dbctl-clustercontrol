@@ -1,15 +1,13 @@
 import { useState, useMemo, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { clustersAPI } from '@/api/endpoints';
 import { useClusterStore } from '@/stores/cluster';
 import { useAuthStore } from '@/stores/auth';
 import Search from '@mui/icons-material/Search';
 
-interface ClusterSelectorProps {
-  onClusterSelect?: () => void;
-}
-
-function ClusterSelector({ onClusterSelect }: ClusterSelectorProps) {
+function ClusterSelector() {
+  const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState('');
   const { data: clusters = [], isLoading } = useQuery({
     queryKey: ['clusters'],
@@ -49,8 +47,7 @@ function ClusterSelector({ onClusterSelect }: ClusterSelectorProps) {
   }, [isLoading, selectedCluster, accessibleClusters, setSelectedCluster]);
 
   const handleClusterSelect = (clusterName: string) => {
-    setSelectedCluster(clusterName);
-    onClusterSelect?.();
+    navigate(`/${clusterName}/dashboard`);
   };
 
   if (isLoading) {

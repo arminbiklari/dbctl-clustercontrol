@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import NodeManagement from '@/components/NodeManagement';
 import * as endpoints from '@/api/endpoints';
@@ -15,9 +16,11 @@ function renderComponent(cluster = 'test-cluster') {
     defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
   });
   return render(
-    <QueryClientProvider client={queryClient}>
-      <NodeManagement cluster={cluster} />
-    </QueryClientProvider>
+    <MemoryRouter initialEntries={[`/${cluster}/nodes`]}>
+      <QueryClientProvider client={queryClient}>
+        <NodeManagement cluster={cluster} />
+      </QueryClientProvider>
+    </MemoryRouter>
   );
 }
 

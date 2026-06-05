@@ -1,4 +1,5 @@
 import { useState, lazy, Suspense } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { clustersAPI } from '@/api/endpoints';
 import { useReplicationHistory } from '@/hooks/useReplicationHistory';
@@ -62,6 +63,7 @@ type DrillDown = 'uptime' | 'lag' | 'connections' | 'qps' | null;
 // ── component ────────────────────────────────────────────────────────────────
 
 export default function StatusDashboard({ cluster }: Props) {
+  const navigate = useNavigate();
   const [drillDown, setDrillDown] = useState<DrillDown>(null);
   const lagHistory = useReplicationHistory(cluster);
 
@@ -150,7 +152,7 @@ export default function StatusDashboard({ cluster }: Props) {
           isCredentialErr ? (
             <Button color="inherit" size="small" onClick={() => {
               // Bubble up to App's settings view via custom event
-              window.dispatchEvent(new CustomEvent('dbctl:navigate', { detail: 'settings' }));
+              navigate('/settings');
             }}>
               Configure Credentials
             </Button>
