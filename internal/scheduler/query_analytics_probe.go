@@ -30,9 +30,9 @@ type queryAnalyticsProbe struct {
 	interval time.Duration
 	log      *logger.Logger
 
-	mu   sync.Mutex
-	prev map[string]map[string]digestPrev // nodeKey → digest → prev snapshot
-	prevUser map[string]map[string]userPrev // nodeKey → userName → prev snapshot
+	mu       sync.Mutex
+	prev     map[string]map[string]digestPrev // nodeKey → digest → prev snapshot
+	prevUser map[string]map[string]userPrev   // nodeKey → userName → prev snapshot
 }
 
 type digestPrev struct {
