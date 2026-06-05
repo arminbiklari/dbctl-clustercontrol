@@ -328,40 +328,47 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
 
       {/* Filters */}
       {recs.length > 0 && (
-        <div className="flex items-center gap-3 flex-shrink-0 text-sm">
-          <span className="text-xs text-db-muted">Filter:</span>
-          <select
-            value={dbFilter}
-            onChange={(e) => setDbFilter(e.target.value)}
-            className="px-2 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs"
-          >
-            <option value="">All databases</option>
-            {databases.map((d) => (
-              <option key={d} value={d}>{d}</option>
-            ))}
-          </select>
-          <select
-            value={sevFilter}
-            onChange={(e) => setSevFilter(e.target.value)}
-            className="px-2 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs"
-          >
-            <option value="">All severities</option>
-            <option value="critical">Critical</option>
-            <option value="warning">Warning</option>
-            <option value="info">Info</option>
-          </select>
-          {(dbFilter || sevFilter) && (
-            <button
-              onClick={() => {
-                setDbFilter('');
-                setSevFilter('');
-              }}
-              className="text-xs text-db-muted hover:text-gray-200 underline"
+        <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+          {/* database selector */}
+          {databases.length > 0 && (
+            <select
+              value={dbFilter}
+              onChange={(e) => setDbFilter(e.target.value)}
+              className="px-2.5 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs h-7"
             >
-              Clear
-            </button>
+              <option value="">All databases</option>
+              {databases.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
           )}
-          <span className="text-xs text-db-muted ml-auto">{filtered.length} of {recs.length} shown</span>
+
+          {/* severity button group */}
+          <div className="flex items-center gap-0 bg-gray-800 rounded p-0.5 h-7">
+            {([
+              { value: '', label: 'All' },
+              { value: 'critical', label: 'Critical' },
+              { value: 'warning',  label: 'Warning' },
+              { value: 'info',     label: 'Info' },
+            ] as { value: string; label: string }[]).map(({ value, label }) => (
+              <button
+                key={value || 'all'}
+                onClick={() => setSevFilter(value)}
+                className={`px-2.5 text-xs rounded h-full transition-colors ${
+                  sevFilter === value
+                    ? value === 'critical' ? 'bg-red-700 text-white'
+                      : value === 'warning' ? 'bg-yellow-700 text-white'
+                      : value === 'info' ? 'bg-blue-700 text-white'
+                      : 'bg-blue-600 text-white'
+                    : 'text-gray-400 hover:text-gray-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <span className="text-xs text-gray-500 ml-auto">{filtered.length} of {recs.length} shown</span>
         </div>
       )}
 

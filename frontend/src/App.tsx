@@ -73,7 +73,13 @@ function ClusterReplication()  { const { cluster } = useParams(); return <Replic
 function ClusterJobs()         { const { cluster } = useParams(); return <TasksPanel          cluster={cluster!} />; }
 function ClusterSchema()       { const { cluster } = useParams(); return <SchemaExplorer      cluster={cluster!} />; }
 function ClusterAdvisor()      { const { cluster } = useParams(); return <PerformanceAdvisor  cluster={cluster!} />; }
-function ClusterUsers()        { const { cluster } = useParams(); return <UserManagement      cluster={cluster!} />; }
+function ClusterUsers() {
+  const { cluster } = useParams();
+  const { user } = useAuthStore();
+  if (!hasRole(user?.role, 'operator')) return <AccessDenied required="operator" />;
+  return <UserManagement cluster={cluster!} />;
+}
+
 function ClusterAudit()        { const { cluster } = useParams(); return <AuditLog            cluster={cluster} />; }
 
 function ClusterQuery() {
@@ -86,40 +92,47 @@ function ClusterQuery() {
 
 function ClusterVariables() {
   const { cluster } = useParams();
+  const { user } = useAuthStore();
   const [searchParams] = useSearchParams();
+  if (!hasRole(user?.role, 'dba')) return <AccessDenied required="dba" />;
   return <VariablesEditor cluster={cluster!} initialHostname={searchParams.get('hostname') ?? undefined} />;
 }
 
 function ClusterProcessList() {
   const { cluster } = useParams();
+  const { user } = useAuthStore();
   const [searchParams] = useSearchParams();
+  if (!hasRole(user?.role, 'operator')) return <AccessDenied required="operator" />;
   return <ProcessList cluster={cluster!} initialHostname={searchParams.get('hostname') ?? undefined} />;
 }
 
 // ─── Top navigation (cluster context) ────────────────────────────────────────
 function ClusterTopNav({ cluster }: { cluster: string }) {
+  const { user } = useAuthStore();
   const navCls = ({ isActive }: { isActive: boolean }) =>
     `px-3 py-1 rounded text-sm ${isActive
       ? 'bg-db-accent text-white'
       : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'}`;
 
-  const tabs: { label: string; path: string }[] = [
-    { label: 'Dashboard',   path: `/${cluster}/dashboard` },
-    { label: 'Nodes',       path: `/${cluster}/nodes` },
-    { label: 'Binlog',      path: `/${cluster}/binlog` },
-    { label: 'Replication', path: `/${cluster}/replication` },
-    { label: 'Tasks',       path: `/${cluster}/jobs` },
-    { label: 'Schema',      path: `/${cluster}/schema` },
-    { label: 'Advisor',     path: `/${cluster}/advisor` },
-    { label: 'Users',       path: `/${cluster}/users` },
-    { label: 'Audit',       path: `/${cluster}/audit` },
+  const tabs: { label: string; path: string; minRole: Role }[] = [
+    { label: 'Dashboard',   path: `/${cluster}/dashboard`,   minRole: 'viewer' },
+    { label: 'Nodes',       path: `/${cluster}/nodes`,       minRole: 'viewer' },
+    { label: 'Binlog',      path: `/${cluster}/binlog`,      minRole: 'viewer' },
+    { label: 'Replication', path: `/${cluster}/replication`, minRole: 'viewer' },
+    { label: 'Tasks',       path: `/${cluster}/jobs`,        minRole: 'viewer' },
+    { label: 'Schema',      path: `/${cluster}/schema`,      minRole: 'viewer' },
+    { label: 'Advisor',     path: `/${cluster}/advisor`,     minRole: 'viewer' },
+    { label: 'Users',       path: `/${cluster}/users`,       minRole: 'operator' },
+    { label: 'Audit',       path: `/${cluster}/audit`,       minRole: 'viewer' },
   ];
+
+  const visibleTabs = tabs.filter(t => hasRole(user?.role, t.minRole));
 
   return (
     <div className="flex items-center gap-4 p-4 border-b border-db-border bg-db-surface flex-shrink-0">
       <h1 className="text-lg font-semibold flex-1">{cluster}</h1>
       <div className="flex gap-2 flex-wrap">
-        {tabs.map(t => (
+        {visibleTabs.map(t => (
           <NavLink key={t.path} to={t.path} className={navCls}>{t.label}</NavLink>
         ))}
       </div>
