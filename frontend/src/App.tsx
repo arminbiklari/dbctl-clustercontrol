@@ -202,13 +202,15 @@ function AppShell() {
           </div>
 
           <div className="border-t border-db-border p-3 space-y-2">
-            <NavLink to="/settings" className={({ isActive }) => sidebarNavCls(isActive)}>
-              ⚙ Settings
-            </NavLink>
             <div className="text-xs text-db-muted">
               {user?.username} • {user?.role}
             </div>
-            {user?.role === 'admin' && (
+            {hasRole(user?.role, 'admin') && (
+              <NavLink to="/settings" className={({ isActive }) => sidebarNavCls(isActive)}>
+                ⚙ Settings
+              </NavLink>
+            )}
+            {hasRole(user?.role, 'admin') && (
               <NavLink to="/accounts" className={({ isActive }) => sidebarNavCls(isActive)}>
                 👤 Accounts
               </NavLink>
@@ -306,7 +308,7 @@ export default function App() {
           <Route element={<PrivateRoute />}>
             <Route element={<AppShell />}>
               <Route index element={<IndexRedirect />} />
-              <Route path="settings" element={<SettingsPage />} />
+              <Route path="settings" element={<AdminRoute><SettingsPage /></AdminRoute>} />
               <Route path="accounts" element={<AdminRoute><AccountManagement /></AdminRoute>} />
 
               {/* Cluster-scoped routes */}
