@@ -131,7 +131,7 @@ func TestLockMonitorWaitListDerivation(t *testing.T) {
 
 func TestLockMonitorEmptyWaitList(t *testing.T) {
 	t.Parallel()
-	var waits []store.LockWait
+	waits := []store.LockWait{}
 	waiters := make(map[int64]struct{})
 	maxAge := 0
 	for _, w := range waits {
