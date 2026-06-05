@@ -24,6 +24,8 @@ type DBConfig struct {
 	UserEnvVar string
 	PwdEnvVar  string
 	SSLMode    string
+	MaxConns   int32 // 0 → default (25)
+	MinConns   int32 // 0 → default (2)
 }
 
 // DSN builds the PostgreSQL connection string, reading credentials from env.
@@ -88,14 +90,27 @@ func escapeDSNValue(v string) string {
 	return "'" + r.Replace(v) + "'"
 }
 
-// NewPool creates a pgxpool connection pool.
-func NewPool(ctx context.Context, dsn string) (*Pool, error) {
+// NewPool creates a pgxpool connection pool. maxConns/minConns bound the pool;
+// pass 0 for sensible defaults (25/2).
+func NewPool(ctx context.Context, dsn string, maxConns, minConns int32) (*Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parsing PostgreSQL DSN: %w", err)
 	}
-	cfg.MaxConns = 10
-	cfg.MinConns = 1
+	if maxConns <= 0 {
+		maxConns = 25
+	}
+	if minConns < 0 {
+		minConns = 0
+	}
+	if minConns == 0 {
+		minConns = 2
+	}
+	if minConns > maxConns {
+		minConns = maxConns
+	}
+	cfg.MaxConns = maxConns
+	cfg.MinConns = minConns
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {

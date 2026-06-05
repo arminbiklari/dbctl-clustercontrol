@@ -2,8 +2,6 @@ import { useState, lazy, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { clustersAPI } from '@/api/endpoints';
-import { useReplicationHistory } from '@/hooks/useReplicationHistory';
-
 import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
 import Box from '@mui/material/Box';
@@ -15,8 +13,6 @@ import LinearProgress from '@mui/material/LinearProgress';
 import Skeleton from '@mui/material/Skeleton';
 import Alert from '@mui/material/Alert';
 import Button from '@mui/material/Button';
-import { LineChart } from '@mui/x-charts/LineChart';
-
 import AccessTime from '@mui/icons-material/AccessTime';
 import FlashOn from '@mui/icons-material/FlashOn';
 import PeopleAlt from '@mui/icons-material/PeopleAlt';
@@ -25,7 +21,6 @@ import FiberManualRecord from '@mui/icons-material/FiberManualRecord';
 import Refresh from '@mui/icons-material/Refresh';
 import ArrowDropUp from '@mui/icons-material/ArrowDropUp';
 import Troubleshoot from '@mui/icons-material/Troubleshoot';
-
 const NodeMetricsDialog = lazy(() => import('./Dashboard/NodeMetricsDialog'));
 import type { InstanceStatus } from '@/types';
 
@@ -65,8 +60,6 @@ type DrillDown = 'uptime' | 'lag' | 'connections' | 'qps' | null;
 export default function StatusDashboard({ cluster }: Props) {
   const navigate = useNavigate();
   const [drillDown, setDrillDown] = useState<DrillDown>(null);
-  const lagHistory = useReplicationHistory(cluster);
-
   const {
     data: status,
     isLoading: statusLoading,
@@ -95,45 +88,6 @@ export default function StatusDashboard({ cluster }: Props) {
   const totalNodes   = status?.nodes.length ?? 0;
   const healthPct    = totalNodes > 0 ? Math.round(healthyNodes / totalNodes * 100) : 0;
   const masterNode   = status?.nodes.find(n => n.role === 'master');
-  const replicaNodes = status?.nodes.filter(n => n.role === 'replica') ?? [];
-
-  // ── lag chart data ───────────────────────────────────────────────────────
-  const replicaNames = lagHistory.length > 0
-    ? Object.keys(lagHistory[lagHistory.length - 1].lags)
-    : [];
-
-  // Strip common prefix so legend labels stay short but unambiguous.
-  const shortLabel = (name: string): string => {
-    if (replicaNames.length < 2) return name;
-    let prefixLen = 0;
-    const first = replicaNames[0];
-    for (let i = 0; i < first.length; i++) {
-      if (replicaNames.every(n => n[i] === first[i])) prefixLen = i + 1;
-      else break;
-    }
-    // keep prefix to last separator to avoid cutting mid-token
-    const trimmed = first.slice(0, prefixLen);
-    const sep = Math.max(trimmed.lastIndexOf('-'), trimmed.lastIndexOf('_'), trimmed.lastIndexOf('.'));
-    const cut = sep > 0 ? sep + 1 : 0;
-    const suffix = name.slice(cut);
-    return suffix.length > 0 ? `…${suffix}` : name;
-  };
-
-  const chartXData = lagHistory.map(p => p.time);
-  const chartSeries = replicaNames.map((name, i) => ({
-    data: lagHistory.map(p => p.lags[name] ?? null),
-    label: shortLabel(name),
-    showMark: false,
-    curve: 'monotoneX' as const,
-    color: ['#4f8ef7', '#22c55e', '#f59e0b', '#ef4444', '#a78bfa'][i % 5],
-  }));
-
-  // Dynamic Y-axis max: at least 2s headroom so flat low-lag lines are visible.
-  const observedMax = Math.max(
-    1,
-    ...lagHistory.flatMap(p => Object.values(p.lags)),
-  );
-  const chartYMax = Math.ceil(observedMax + Math.max(1, observedMax * 0.2));
 
   // ── error state ──────────────────────────────────────────────────────────
   if (statusError) {
@@ -327,95 +281,6 @@ export default function StatusDashboard({ cluster }: Props) {
           onDetail={() => setDrillDown('qps')}
         />
       </Box>
-
-      {/* ── Replication lag timeline ─────────────────────────────────────── */}
-      <Card>
-        <CardContent>
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2 }}>
-            <Box>
-              <Typography variant="subtitle2" color="text.secondary">
-                Replication Lag Timeline
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {lagHistory.length > 0
-                  ? `${lagHistory.length} samples · updates every 15s`
-                  : replicaNodes.length === 0
-                    ? 'No replicas in this cluster'
-                    : 'Collecting data — first sample incoming…'}
-              </Typography>
-            </Box>
-            <Chip
-              label={replicaNodes.length === 0 ? 'Standalone' : `${replicaNodes.length} replica${replicaNodes.length !== 1 ? 's' : ''}`}
-              size="small"
-              color={replicaNodes.length > 0 ? 'primary' : 'default'}
-              variant="outlined"
-            />
-          </Box>
-
-          {isLoading ? (
-            <Skeleton variant="rectangular" height={220} sx={{ borderRadius: 1 }} />
-          ) : replicaNodes.length === 0 ? (
-            <Box
-              sx={{
-                height: 160,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                border: '1px dashed #1e2130',
-                borderRadius: 1,
-                flexDirection: 'column',
-                gap: 1,
-              }}
-            >
-              <Troubleshoot sx={{ fontSize: 40, color: 'text.secondary' }} />
-              <Typography variant="body2" color="text.secondary">
-                Single-node cluster — no replication configured
-              </Typography>
-            </Box>
-          ) : lagHistory.length < 2 ? (
-            <Box
-              sx={{
-                height: 160,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                flexDirection: 'column',
-                gap: 1,
-              }}
-            >
-              <LinearProgress sx={{ width: 200 }} />
-              <Typography variant="caption" color="text.secondary" sx={{ mt: 1 }}>
-                Collecting replication lag data…
-              </Typography>
-            </Box>
-          ) : (
-            <LineChart
-              height={240}
-              series={chartSeries}
-              xAxis={[{
-                data: chartXData,
-                scaleType: 'time',
-                valueFormatter: (v: Date) =>
-                  v.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-              }]}
-              yAxis={[{
-                min: 0,
-                max: chartYMax,
-                valueFormatter: (v: number) => `${v}s`,
-              }]}
-              margin={{ top: 28, right: 16, bottom: 24, left: 40 }}
-              sx={{
-                '& .MuiChartsAxis-tickLabel': { fill: '#64748b', fontSize: '11px' },
-                '& .MuiChartsAxis-line':      { stroke: '#1e2130' },
-                '& .MuiChartsAxis-tick':      { stroke: '#1e2130' },
-                '& .MuiChartsGrid-line':      { stroke: '#1e2130', strokeDasharray: '3 3' },
-                '& .MuiLineElement-root':     { strokeWidth: 2.5 },
-              }}
-              grid={{ horizontal: true }}
-            />
-          )}
-        </CardContent>
-      </Card>
 
       {/* ── Node status table ────────────────────────────────────────────── */}
       <Card>

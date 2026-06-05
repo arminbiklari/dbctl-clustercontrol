@@ -88,3 +88,43 @@ func TestValidatePassword(t *testing.T) {
 		t.Error("expected >72-byte password rejected (bcrypt cap)")
 	}
 }
+
+// BenchmarkParseToken measures the per-request JWT verification cost, which the
+// Authenticator middleware pays on every authenticated API call.
+func BenchmarkParseToken(b *testing.B) {
+	secret := []byte("test-secret-at-least-32-bytes-long!!")
+	tok, err := signToken(secret, Claims{
+		Subject:  "alice",
+		Role:     RoleDBA,
+		Clusters: []string{"prod", "staging"},
+		IssuedAt: time.Now().Unix(),
+		Expiry:   time.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		b.Fatalf("signToken: %v", err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := parseToken(secret, tok); err != nil {
+			b.Fatalf("parseToken: %v", err)
+		}
+	}
+}
+
+// BenchmarkSignToken measures token issuance cost (login / refresh path).
+func BenchmarkSignToken(b *testing.B) {
+	secret := []byte("test-secret-at-least-32-bytes-long!!")
+	c := Claims{
+		Subject:  "alice",
+		Role:     RoleDBA,
+		Clusters: []string{"prod", "staging"},
+		IssuedAt: time.Now().Unix(),
+		Expiry:   time.Now().Add(time.Hour).Unix(),
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := signToken(secret, c); err != nil {
+			b.Fatalf("signToken: %v", err)
+		}
+	}
+}

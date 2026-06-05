@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"net/http"
+	_ "net/http/pprof" // registers /debug/pprof handlers on DefaultServeMux
 	"os"
 	"os/signal"
 	"syscall"
@@ -103,7 +105,7 @@ func run(cmd *cobra.Command, args []string) error {
 		Str("db", cfg.Database.Name).
 		Msg("connecting to PostgreSQL")
 
-	pool, err := store.NewPool(ctx, dsn)
+	pool, err := store.NewPool(ctx, dsn, dbCfg.MaxConns, dbCfg.MinConns)
 	if err != nil {
 		return fmt.Errorf("PostgreSQL: %w", err)
 	}
@@ -159,7 +161,35 @@ func run(cmd *cobra.Command, args []string) error {
 	log.Info().Str("backend", cfg.Credentials.Backend).Msg("credential provider ready")
 
 	clientOpts := mysqlclient.DefaultClientOptions()
-	factory := mysqlclient.NewNodeClientFactory(clientOpts)
+	if cfg.MySQL.ConnectTimeout > 0 {
+		clientOpts.ConnectTimeout = time.Duration(cfg.MySQL.ConnectTimeout) * time.Second
+	}
+	if cfg.MySQL.QueryTimeout > 0 {
+		clientOpts.QueryTimeout = time.Duration(cfg.MySQL.QueryTimeout) * time.Second
+	}
+	clientOpts.TLSEnabled = cfg.MySQL.TLSEnabled
+	if cfg.MySQL.MaxOpenConns > 0 {
+		clientOpts.MaxOpenConns = cfg.MySQL.MaxOpenConns
+	}
+	if cfg.MySQL.MaxIdleConns > 0 {
+		clientOpts.MaxIdleConns = cfg.MySQL.MaxIdleConns
+	}
+	if cfg.MySQL.ConnMaxLifetimeSec > 0 {
+		clientOpts.ConnMaxLifetime = time.Duration(cfg.MySQL.ConnMaxLifetimeSec) * time.Second
+	}
+	// Reuse MySQL connection pools across requests for the static-credential
+	// "store" backend so concurrent UI load does not open a fresh pool (and TCP +
+	// auth handshake) per request. Vault dynamic credentials rotate per request,
+	// so a username-keyed cache would thrash — keep the plain per-call factory.
+	var factory *mysqlclient.NodeClientFactory
+	if cfg.Credentials.Backend == "vault_db_engine" {
+		factory = mysqlclient.NewNodeClientFactory(clientOpts)
+		log.Info().Msg("MySQL client: per-request connections (vault dynamic creds)")
+	} else {
+		factory = mysqlclient.NewCachingNodeClientFactory(clientOpts)
+		defer factory.Close()
+		log.Info().Int("max_open_conns", clientOpts.MaxOpenConns).Msg("MySQL client: pooled connections (cached)")
+	}
 
 	// TLS auto-cert: when tls_enabled=true but no cert/key files are supplied,
 	// generate (or reuse) a self-signed ECDSA P-256 certificate. The cert is
@@ -290,6 +320,33 @@ func run(cmd *cobra.Command, args []string) error {
 		go sched.Run(ctx)
 	} else {
 		log.Info().Msg("collection scheduler disabled")
+	}
+
+	// Optional pprof endpoint for profiling under load. Bound to its own listener
+	// (localhost by default) and never mounted on the public API mux, so runtime
+	// profiles are not reachable off-host.
+	if cfg.Server.PprofEnabled {
+		pprofAddr := cfg.Server.PprofListen
+		if pprofAddr == "" {
+			pprofAddr = "127.0.0.1:6060"
+		}
+		pprofSrv := &http.Server{
+			Addr:              pprofAddr,
+			Handler:           http.DefaultServeMux,
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			log.Warn().Str("addr", pprofAddr).Msg("pprof enabled — profiling endpoint exposed (localhost only by default)")
+			if err := pprofSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Error().Err(err).Msg("pprof server stopped")
+			}
+		}()
+		go func() {
+			<-ctx.Done()
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = pprofSrv.Shutdown(shutdownCtx)
+		}()
 	}
 
 	log.Info().Msg("building HTTP server…")

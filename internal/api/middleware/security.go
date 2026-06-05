@@ -74,8 +74,15 @@ type clientBucket struct {
 	seen    time.Time
 }
 
-// RateLimit returns middleware enforcing a per-client-IP request rate. rps is
-// the sustained requests-per-second and burst the bucket size (CWE-770).
+// RateLimit returns middleware enforcing a per-principal request rate. rps is the
+// sustained requests-per-second and burst the bucket size (CWE-770).
+//
+// The bucket is keyed by the authenticated principal (JWT username or API-key
+// identity) when available, falling back to the client IP for unauthenticated
+// requests. Keying by principal is important behind corporate NAT, where many
+// distinct users share one egress IP and would otherwise contend for a single
+// bucket. This middleware must therefore run AFTER the Authenticator so the
+// principal is present in the request context.
 func RateLimit(rps float64, burst int) func(http.Handler) http.Handler {
 	rl := &rateLimiter{
 		clients: make(map[string]*clientBucket),
@@ -86,7 +93,7 @@ func RateLimit(rps float64, burst int) func(http.Handler) http.Handler {
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !rl.allow(clientIP(r)) {
+			if !rl.allow(rateLimitKey(r)) {
 				w.Header().Set("Retry-After", "1")
 				http.Error(w, `{"error":"rate limit exceeded"}`, http.StatusTooManyRequests)
 				return
@@ -94,6 +101,16 @@ func RateLimit(rps float64, burst int) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// rateLimitKey identifies the principal to rate-limit: the authenticated username
+// when present, otherwise the client IP. Prefixes keep the two namespaces from
+// colliding (e.g. a username that looks like an IP).
+func rateLimitKey(r *http.Request) string {
+	if u := GetUser(r); u != nil && u.Username != "" {
+		return "user:" + u.Username
+	}
+	return "ip:" + clientIP(r)
 }
 
 func (rl *rateLimiter) allow(key string) bool {

@@ -1,7 +1,8 @@
 .PHONY: help build build-go build-frontend build-local build-omnibus \
         dev dev-logs dev-down prod prod-logs prod-down \
         up down restart logs ps \
-        test test-backend test-frontend test-coverage \
+        test test-backend test-frontend test-coverage bench \
+        loadtest-up loadtest-seed loadtest-run loadtest-mysql-conns loadtest-down \
         health clean clean-prod lint fmt \
         shell-api shell-postgres shell-nginx \
         db-backup db-shell version
@@ -121,6 +122,41 @@ test-coverage:
 	go test -race -coverprofile=coverage.out ./...
 	go tool cover -html=coverage.out -o coverage.html
 	@echo "✓ Coverage report: coverage.html"
+
+bench:
+	go test -bench . -benchmem -run '^$$' ./internal/auth/ ./internal/api/middleware/ ./internal/crypto/
+
+# ── Load testing ─────────────────────────────────────────────────────────────
+# Throwaway MySQL primary+replica + published API, k6 scenarios. Full guide:
+# tests/loadtest/README.md. Requires DBCTL_SERVER_API_KEY / DBCTL_DB_PASSWORD /
+# DBCTL_ENCRYPTION_KEY in the environment (or .env).
+LT_COMPOSE := docker compose -f docker-compose.yml -f docker-compose.loadtest.yml
+LT_ROOT_PW ?= loadtest_root
+SCENARIO   ?= mixed
+
+loadtest-up: .env
+	$(LT_COMPOSE) up -d --build
+	@echo "✓ stack up. Next: make loadtest-seed"
+
+loadtest-seed:
+	@echo "→ seeding primary"
+	$(LT_COMPOSE) exec -T mysql-primary sh -c 'mysql -uroot -p$(LT_ROOT_PW)' < tests/loadtest/seed/01-primary.sql
+	@echo "→ configuring replica"
+	$(LT_COMPOSE) exec -T mysql-replica sh -c 'mysql -uroot -p$(LT_ROOT_PW)' < tests/loadtest/seed/02-replica.sql
+	@echo "→ registering cluster via API"
+	DBCTL_API_KEY=$(DBCTL_SERVER_API_KEY) bash tests/loadtest/setup.sh
+
+loadtest-run:
+	k6 run -e DBCTL_API_KEY=$(DBCTL_SERVER_API_KEY) tests/loadtest/k6/scenarios/$(SCENARIO).js
+
+loadtest-mysql-conns:
+	@echo "primary Threads_connected:"
+	@$(LT_COMPOSE) exec -T mysql-primary sh -c 'mysql -uroot -p$(LT_ROOT_PW) -N -e "SHOW GLOBAL STATUS LIKE \"Threads_connected\""'
+	@echo "replica Threads_connected:"
+	@$(LT_COMPOSE) exec -T mysql-replica sh -c 'mysql -uroot -p$(LT_ROOT_PW) -N -e "SHOW GLOBAL STATUS LIKE \"Threads_connected\""'
+
+loadtest-down:
+	$(LT_COMPOSE) down -v
 
 # ── Linting / formatting ───────────────────────────────────────────────────────
 lint:

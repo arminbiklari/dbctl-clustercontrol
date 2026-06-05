@@ -95,9 +95,6 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
 	r.Use(apimiddleware.SecurityHeaders)
-	if rps := cfg.RateLimitRPS; rps > 0 {
-		r.Use(apimiddleware.RateLimit(rps, cfg.RateLimitBurst))
-	}
 	if len(cfg.AllowedOrigins) > 0 {
 		r.Use(apimiddleware.CORS(cfg.AllowedOrigins))
 	}
@@ -113,6 +110,15 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		verifier = tokenVerifier{deps.Auth}
 	}
 	r.Use(apimiddleware.Authenticator(cfg.APIKey, verifier))
+
+	// Rate limiting runs AFTER authentication so the bucket is keyed by the
+	// authenticated principal rather than the source IP — many corporate users
+	// behind one NAT egress IP must not share a single bucket. Public paths
+	// (login/refresh) pass through the authenticator unauthenticated and are still
+	// limited by IP, preserving brute-force protection on the login endpoint.
+	if rps := cfg.RateLimitRPS; rps > 0 {
+		r.Use(apimiddleware.RateLimit(rps, cfg.RateLimitBurst))
+	}
 
 	// Role tiers for authorization. The principal's role comes from the verified
 	// JWT (or admin for the machine API key). These gate writes by privilege.

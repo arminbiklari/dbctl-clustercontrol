@@ -84,7 +84,7 @@ func initGlobals() error {
 		return err
 	}
 
-	pool, err = store.NewPool(context.Background(), dsn)
+	pool, err = store.NewPool(context.Background(), dsn, dbCfg.MaxConns, dbCfg.MinConns)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "PostgreSQL connection error: %v\n", err)
 		return err

@@ -95,3 +95,40 @@ func TestCORSAllowsConfiguredOrigin(t *testing.T) {
 		t.Errorf("expected no ACAO for disallowed origin, got %q", got)
 	}
 }
+
+// BenchmarkRateLimiterAllow measures the per-request cost of the rate-limiter's
+// token-bucket check under concurrent access across many distinct principals,
+// approximating production where each authenticated user has its own bucket.
+func BenchmarkRateLimiterAllow(b *testing.B) {
+	rl := &rateLimiter{
+		clients: make(map[string]*clientBucket),
+		rate:    1e9, // effectively unlimited so Allow never blocks the bench
+		burst:   1e9,
+	}
+	keys := make([]string, 256)
+	for i := range keys {
+		keys[i] = "user:bench-" + itoaBench(i)
+	}
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		i := 0
+		for pb.Next() {
+			rl.allow(keys[i%len(keys)])
+			i++
+		}
+	})
+}
+
+func itoaBench(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}

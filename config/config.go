@@ -59,6 +59,11 @@ type DatabaseConfig struct {
 	UserEnvVar string `mapstructure:"user_env_var"` // default: DBCTL_DB_USER
 	PwdEnvVar  string `mapstructure:"pwd_env_var"`  // default: DBCTL_DB_PASSWORD
 	SSLMode    string `mapstructure:"ssl_mode"`     // default: disable
+
+	// Connection pool bounds for the internal PostgreSQL store. Raise MaxConns
+	// when many UI users hit the (PG-backed) dashboard endpoints concurrently.
+	MaxConns int32 `mapstructure:"max_conns"` // default: 25
+	MinConns int32 `mapstructure:"min_conns"` // default: 2
 }
 
 // ToStoreConfig converts to the store package's DBConfig.
@@ -70,6 +75,8 @@ func (d DatabaseConfig) ToStoreConfig() store.DBConfig {
 		UserEnvVar: d.UserEnvVar,
 		PwdEnvVar:  d.PwdEnvVar,
 		SSLMode:    d.SSLMode,
+		MaxConns:   d.MaxConns,
+		MinConns:   d.MinConns,
 	}
 }
 
@@ -132,6 +139,13 @@ type MySQLConnConfig struct {
 	ConnectTimeout int  `mapstructure:"connect_timeout"` // seconds, default: 5
 	QueryTimeout   int  `mapstructure:"query_timeout"`   // seconds, default: 30
 	TLSEnabled     bool `mapstructure:"tls_enabled"`     // default: false
+
+	// Per-node connection pool bounds. With the connection-pool cache these caps
+	// bound total live connections to each managed MySQL node across all
+	// concurrent API requests (instead of one pool per request).
+	MaxOpenConns       int `mapstructure:"max_open_conns"`        // default: 10
+	MaxIdleConns       int `mapstructure:"max_idle_conns"`        // default: 5
+	ConnMaxLifetimeSec int `mapstructure:"conn_max_lifetime_sec"` // default: 300
 }
 
 // ServerConfig holds HTTP server settings.
@@ -162,9 +176,17 @@ type ServerConfig struct {
 	// AllowedOrigins is the CORS allow-list. Empty means same-origin only.
 	AllowedOrigins []string `mapstructure:"allowed_origins"`
 
-	// RateLimitRPS / RateLimitBurst bound requests per client IP. 0 disables.
-	RateLimitRPS   float64 `mapstructure:"rate_limit_rps"`   // default: 20
-	RateLimitBurst int     `mapstructure:"rate_limit_burst"` // default: 40
+	// RateLimitRPS / RateLimitBurst bound requests per authenticated principal
+	// (username), falling back to client IP for unauthenticated requests. 0
+	// disables.
+	RateLimitRPS   float64 `mapstructure:"rate_limit_rps"`   // default: 50
+	RateLimitBurst int     `mapstructure:"rate_limit_burst"` // default: 100
+
+	// PprofEnabled exposes Go runtime profiling (net/http/pprof) on PprofListen.
+	// Default off. The listener is bound to localhost only so profiles are never
+	// reachable off-host — intended for load testing and debugging.
+	PprofEnabled bool   `mapstructure:"pprof_enabled"` // default: false
+	PprofListen  string `mapstructure:"pprof_listen"`  // default: 127.0.0.1:6060
 }
 
 // LogConfig configures structured log output.
@@ -181,6 +203,8 @@ func defaults() {
 	viper.SetDefault("database.user_env_var", "DBCTL_DB_USER")
 	viper.SetDefault("database.pwd_env_var", "DBCTL_DB_PASSWORD")
 	viper.SetDefault("database.ssl_mode", "disable")
+	viper.SetDefault("database.max_conns", 25)
+	viper.SetDefault("database.min_conns", 2)
 
 	viper.SetDefault("vault.enabled", false)
 	viper.SetDefault("vault.address", "https://127.0.0.1:8200")
@@ -197,14 +221,19 @@ func defaults() {
 	viper.SetDefault("mysql.connect_timeout", 5)
 	viper.SetDefault("mysql.query_timeout", 30)
 	viper.SetDefault("mysql.tls_enabled", false)
+	viper.SetDefault("mysql.max_open_conns", 10)
+	viper.SetDefault("mysql.max_idle_conns", 5)
+	viper.SetDefault("mysql.conn_max_lifetime_sec", 300)
 
 	viper.SetDefault("server.listen", "0.0.0.0:8081")
 	viper.SetDefault("server.api_key", "")
 	viper.SetDefault("server.tls_enabled", false)
 	viper.SetDefault("server.tls_auto_cert_dir", "./tls")
 	viper.SetDefault("server.bootstrap_admin_username", "admin")
-	viper.SetDefault("server.rate_limit_rps", 20)
-	viper.SetDefault("server.rate_limit_burst", 40)
+	viper.SetDefault("server.rate_limit_rps", 50)
+	viper.SetDefault("server.rate_limit_burst", 100)
+	viper.SetDefault("server.pprof_enabled", false)
+	viper.SetDefault("server.pprof_listen", "127.0.0.1:6060")
 
 	viper.SetDefault("log.level", "info")
 	viper.SetDefault("log.format", "console")
