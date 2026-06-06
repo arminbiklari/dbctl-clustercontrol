@@ -65,7 +65,12 @@ fi
 
 # ── 2. Bootstrap PostgreSQL + TimescaleDB on first boot ───────────────────────
 
-install -d -o postgres -g postgres "$PGDATA"
+# Create PGDATA only on first boot — never reset permissions once initdb has set them to 0700.
+if [ ! -d "$PGDATA" ]; then
+    mkdir -p "$PGDATA"
+    chown postgres:postgres "$PGDATA"
+    chmod 700 "$PGDATA"
+fi
 
 if [ ! -f "${PGDATA}/PG_VERSION" ]; then
     echo "==> Initialising PostgreSQL data directory at ${PGDATA}..."
