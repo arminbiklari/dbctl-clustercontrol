@@ -7,7 +7,7 @@
 
 set -euo pipefail
 
-PG_BIN=/usr/lib/postgresql/16/bin
+PG_BIN=/usr/lib/postgresql/17/bin
 PGDATA="${PGDATA:-/data/postgres}"
 DB_NAME="${DBCTL_DB_NAME:-dbctld}"
 DB_USER="${DBCTL_DB_USER:-postgres}"

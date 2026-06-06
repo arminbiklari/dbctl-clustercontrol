@@ -2,11 +2,11 @@ version: '3.8'
 
 services:
   # ── PostgreSQL configuration store (TimescaleDB) ────────────────────────────
-  # TimescaleDB is a PostgreSQL extension; the image is a drop-in for postgres:16.
+  # TimescaleDB is a PostgreSQL extension; the image is a drop-in for postgres:17.
   # dbctld promotes its time-series sample tables to hypertables when the extension
   # is present, and falls back to plain tables when it is not.
   postgres:
-    image: timescale/timescaledb:2.17.2-pg16
+    image: timescale/timescaledb:latest-pg17
     container_name: dbctl-postgres
     environment:
       POSTGRES_DB: dbctld

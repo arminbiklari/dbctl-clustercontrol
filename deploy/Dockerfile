@@ -38,10 +38,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 FROM debian:bookworm-slim
 
 LABEL org.opencontainers.image.title="dbctld-omnibus" \
-      org.opencontainers.image.description="dbctld: PostgreSQL 16 + TimescaleDB 2 + nginx — single container" \
+      org.opencontainers.image.description="dbctld: PostgreSQL 17 + TimescaleDB 2 + nginx — single container" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-# Install PostgreSQL 16 (from PGDG apt) + TimescaleDB 2 (from TimescaleDB apt)
+# Install PostgreSQL 17 (from PGDG apt) + TimescaleDB 2 (from TimescaleDB apt)
 # + nginx + supervisor in one layer.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gnupg curl ca-certificates lsb-release gosu openssl tzdata \
@@ -59,8 +59,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         https://packagecloud.io/timescale/timescaledb/debian/ bookworm main" \
         > /etc/apt/sources.list.d/timescaledb.list && \
     apt-get update && apt-get install -y --no-install-recommends \
-        postgresql-16 \
-        timescaledb-2-postgresql-16 \
+        postgresql-17 \
+        timescaledb-2-postgresql-17 \
         nginx \
         supervisor \
     && \
