@@ -11,10 +11,15 @@ COPY frontend .
 RUN npm run build
 
 # ── Stage 2: Build Go binary ──────────────────────────────────────────────────
-FROM golang:1.23-alpine AS backend-builder
+FROM golang:1.26-alpine AS backend-builder
 
 WORKDIR /app
 RUN apk add --no-cache git
+
+# Use internal Go module proxy; fall back to direct if not found.
+ENV GOPROXY=https://artifact.ecoex.ir/repository/phinix-go-proxy/,direct \
+    GONOSUMDB=* \
+    GOFLAGS=-mod=mod
 
 COPY go.mod go.sum ./
 RUN go mod download
