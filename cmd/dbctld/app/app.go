@@ -250,18 +250,37 @@ func run(cmd *cobra.Command, args []string) error {
 			Msg("════ INITIAL ADMIN CREATED ════ log in with this one-time password, then change it immediately")
 	}
 
+	auditLogger := audit.NewLogger(10000, pool.Pool, log)
+	if cfg.Audit.RetentionDays > 0 {
+		go func() {
+			ticker := time.NewTicker(24 * time.Hour)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if err := auditLogger.Cleanup(cfg.Audit.RetentionDays); err != nil {
+						log.Warn().Err(err).Msg("audit retention cleanup failed")
+					}
+				}
+			}
+		}()
+	}
+
 	deps := &api.Dependencies{
-		Repo:     repo,
-		Pool:     pool,
-		Factory:  factory,
-		Creds:    credProvider,
-		Vault:    vc,
-		Jobs:     jobs.NewManagerWithStore(jobs.NewStorePersister(store.NewJobStore(pool), log)),
-		Log:      log,
-		AuditLog: audit.NewLogger(10000),
-		Executor: query.NewExecutor(),
-		Cipher:   cipher,
-		Auth:     authSvc,
+		Repo:        repo,
+		Pool:        pool,
+		Factory:     factory,
+		Creds:       credProvider,
+		Vault:       vc,
+		Jobs:        jobs.NewManagerWithStore(jobs.NewStorePersister(store.NewJobStore(pool), log)),
+		Log:         log,
+		AuditLog:    auditLogger,
+		AuditConfig: cfg.Audit,
+		Executor:    query.NewExecutor(),
+		Cipher:      cipher,
+		Auth:        authSvc,
 	}
 
 	// Stale-job sweeper: mark orphaned pending/running jobs as failed so they

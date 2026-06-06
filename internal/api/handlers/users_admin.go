@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/auth"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 )
@@ -55,6 +56,11 @@ func (h *AccountHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if err := validateLoginUsername(req.Username); err != nil {
 		respondError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	if ac := apimiddleware.GetAuditCtx(r.Context()); ac != nil {
+		ac.Set("target_username", req.Username)
+		ac.Set("role", req.Role)
 	}
 
 	user, err := h.svc.CreateUser(r.Context(), auth.CreateUserInput{
@@ -111,6 +117,9 @@ func (h *AccountHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
+	if ac := apimiddleware.GetAuditCtx(r.Context()); ac != nil {
+		ac.Set("target_user_id", id.String())
+	}
 	if err := h.svc.ResetPassword(r.Context(), id, req.NewPassword); err != nil {
 		h.writeError(w, err)
 		return
@@ -123,6 +132,9 @@ func (h *AccountHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	id, ok := h.userID(w, r)
 	if !ok {
 		return
+	}
+	if ac := apimiddleware.GetAuditCtx(r.Context()); ac != nil {
+		ac.Set("target_user_id", id.String())
 	}
 	if err := h.svc.DeleteUser(r.Context(), id); err != nil {
 		h.writeError(w, err)

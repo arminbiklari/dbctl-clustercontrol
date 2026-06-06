@@ -140,6 +140,8 @@ func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http
 	if req.WaitTimeout == 0 {
 		req.WaitTimeout = 30
 	}
+	enrichAuditCtx(r, "new_master", req.NewMaster)
+	enrichAuditCtx(r, "dry_run", dryRun)
 
 	// Resolve credentials before spawning goroutine so we get a clean error response
 	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)

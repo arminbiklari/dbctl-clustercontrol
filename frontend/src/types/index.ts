@@ -248,12 +248,25 @@ export interface AuditEntry {
   id: string;
   timestamp: string;
   user: string;
-  action: 'query' | 'promote' | 'failover' | 'create_user' | 'drop_user' | 'change_config';
+  ip_address: string;
+  http_method: string;
+  api_path: string;
+  action: string;
   cluster: string;
   node?: string;
   details?: Record<string, any>;
   result: string;
   error?: string;
+  status_code: number;
+  duration_ms: number;
+  request_id: string;
+}
+
+export interface AuditListResponse {
+  entries: AuditEntry[];
+  total: number;
+  page: number;
+  per_page: number;
 }
 
 // Auth

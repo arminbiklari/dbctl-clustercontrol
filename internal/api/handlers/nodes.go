@@ -136,6 +136,7 @@ func (h *NodeHandler) NodeAction(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
+	enrichAuditCtx(r, "node_action", req.Action)
 
 	// Find target node
 	var targetNode *store.Node

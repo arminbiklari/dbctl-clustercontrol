@@ -16,7 +16,7 @@ import {
   Report,
   QueryRequest,
   QueryResult,
-  AuditEntry,
+  AuditListResponse,
   ProcessEntry,
   SchemaInfo,
   TableStat,
@@ -291,17 +291,44 @@ export const auditAPI = {
   list: (filters?: {
     cluster?: string;
     action_type?: string;
-    limit?: number;
-    offset?: number;
+    username?: string;
+    result?: string;
+    ip?: string;
+    since?: string;
+    until?: string;
+    page?: number;
+    per_page?: number;
   }) => {
     const params = new URLSearchParams();
     if (filters?.cluster) params.append('cluster', filters.cluster);
     if (filters?.action_type) params.append('action_type', filters.action_type);
-    if (filters?.limit) params.append('limit', filters.limit.toString());
-    if (filters?.offset) params.append('offset', filters.offset.toString());
-    return apiClient.get<AuditEntry[]>(
+    if (filters?.username) params.append('username', filters.username);
+    if (filters?.result) params.append('result', filters.result);
+    if (filters?.ip) params.append('ip', filters.ip);
+    if (filters?.since) params.append('since', filters.since);
+    if (filters?.until) params.append('until', filters.until);
+    if (filters?.page) params.append('page', filters.page.toString());
+    if (filters?.per_page) params.append('per_page', filters.per_page.toString());
+    return apiClient.get<AuditListResponse>(
       `/audit/log${params.toString() ? '?' + params.toString() : ''}`
     );
+  },
+  exportCSV: (filters?: {
+    cluster?: string;
+    action_type?: string;
+    username?: string;
+    result?: string;
+    since?: string;
+    until?: string;
+  }) => {
+    const params = new URLSearchParams({ export: 'csv' });
+    if (filters?.cluster) params.append('cluster', filters.cluster);
+    if (filters?.action_type) params.append('action_type', filters.action_type);
+    if (filters?.username) params.append('username', filters.username);
+    if (filters?.result) params.append('result', filters.result);
+    if (filters?.since) params.append('since', filters.since);
+    if (filters?.until) params.append('until', filters.until);
+    return apiClient.get<Blob>(`/audit/log?${params.toString()}`);
   },
 };
 

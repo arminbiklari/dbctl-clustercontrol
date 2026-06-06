@@ -10,7 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
+	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
@@ -23,7 +23,6 @@ type QueryHandler struct {
 	repo     store.ClusterRepo
 	factory  *mysqlclient.NodeClientFactory
 	creds    credentials.Provider
-	auditLog *audit.Logger
 	executor *query.Executor
 	log      *logger.Logger
 }
@@ -32,7 +31,6 @@ func NewQueryHandler(
 	repo store.ClusterRepo,
 	factory *mysqlclient.NodeClientFactory,
 	creds credentials.Provider,
-	auditLog *audit.Logger,
 	executor *query.Executor,
 	log *logger.Logger,
 ) *QueryHandler {
@@ -40,7 +38,6 @@ func NewQueryHandler(
 		repo:     repo,
 		factory:  factory,
 		creds:    creds,
-		auditLog: auditLog,
 		executor: executor,
 		log:      log,
 	}
@@ -105,14 +102,16 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 		timeout = time.Duration(req.Timeout) * time.Second
 	}
 
-	auditID := h.auditLog.LogQuery(clusterName, hostname, req.Query, false)
+	// Enrich the middleware audit context with query details.
+	if ac := apimiddleware.GetAuditCtx(r.Context()); ac != nil {
+		ac.Set("query", req.Query)
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
 	clusterNode := findStoreNodeByHostname(c.Nodes, hostname)
 	if clusterNode == nil {
-		h.auditLog.LogQueryResult(auditID, "error", "node not found")
 		respondError(w, http.StatusNotFound, "node not found: "+hostname)
 		return
 	}
@@ -123,9 +122,6 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 		Port:     clusterNode.Port,
 	}, mgmtUser, mgmtPwd)
 	if err != nil {
-		h.auditLog.LogQueryResult(auditID, "error", err.Error())
-		// 502 Bad Gateway: dbctld could not reach the MySQL node it is proxying to.
-		// The internal hostname/error is logged, not returned to the client.
 		h.log.Error().Err(err).Str("cluster", clusterName).Str("hostname", clusterNode.Hostname).Msg("node connection failed")
 		respondError(w, http.StatusBadGateway, "unable to connect to cluster node")
 		return
@@ -137,17 +133,15 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 	elapsed := time.Since(start).Milliseconds()
 
 	if err != nil {
-		h.auditLog.LogQueryResult(auditID, "error", err.Error())
 		respondError(w, http.StatusBadRequest, "query error: "+err.Error())
 		return
 	}
 
-	h.auditLog.LogQueryResult(auditID, "success", "")
 	respondOK(w, queryResult{
 		Rows:            rows,
 		Columns:         cols,
 		ExecutionTimeMs: elapsed,
-		AuditID:         auditID,
+		AuditID:         "",
 	})
 }
 

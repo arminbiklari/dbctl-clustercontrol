@@ -181,6 +181,8 @@ func (h *ProcessListHandler) KillProcess(w http.ResponseWriter, r *http.Request)
 		respondError(w, http.StatusBadRequest, "kill_type must be 'connection' or 'query'")
 		return
 	}
+	enrichAuditCtx(r, "process_id", id)
+	enrichAuditCtx(r, "kill_type", req.KillType)
 
 	c, err := h.repo.Get(r.Context(), clusterName)
 	if err != nil {

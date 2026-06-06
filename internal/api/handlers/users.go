@@ -115,6 +115,8 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	enrichAuditCtx(r, "target_username", req.Username)
+	enrichAuditCtx(r, "host", req.Host)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -147,6 +149,8 @@ func (h *UserHandler) Drop(w http.ResponseWriter, r *http.Request) {
 	if host == "" {
 		host = "%"
 	}
+	enrichAuditCtx(r, "target_username", username)
+	enrichAuditCtx(r, "host", host)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -182,6 +186,8 @@ func (h *UserHandler) Grant(w http.ResponseWriter, r *http.Request) {
 	if req.Host == "" {
 		req.Host = "%"
 	}
+	enrichAuditCtx(r, "target_username", username)
+	enrichAuditCtx(r, "host", req.Host)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -211,6 +217,8 @@ func (h *UserHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	if req.Host == "" {
 		req.Host = "%"
 	}
+	enrichAuditCtx(r, "target_username", username)
+	enrichAuditCtx(r, "host", req.Host)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -246,6 +254,8 @@ func (h *UserHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "new_password is required")
 		return
 	}
+	enrichAuditCtx(r, "target_username", username)
+	enrichAuditCtx(r, "host", req.Host)
 
 	client, _, err := h.mgmtClient(r)
 	if err != nil {
@@ -290,6 +300,9 @@ func (h *UserHandler) LockUser(w http.ResponseWriter, r *http.Request) {
 	if req.Host == "" {
 		req.Host = "%"
 	}
+	enrichAuditCtx(r, "target_username", username)
+	enrichAuditCtx(r, "host", req.Host)
+	enrichAuditCtx(r, "locked", req.Lock)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -329,6 +342,9 @@ func (h *UserHandler) SetResourceLimits(w http.ResponseWriter, r *http.Request) 
 	if req.Host == "" {
 		req.Host = "%"
 	}
+	enrichAuditCtx(r, "target_username", username)
+	enrichAuditCtx(r, "host", req.Host)
+	enrichAuditCtx(r, "max_user_connections", req.MaxUserConnections)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -370,6 +386,10 @@ func (h *UserHandler) RenameUser(w http.ResponseWriter, r *http.Request) {
 	if req.NewUsername == "" {
 		req.NewUsername = oldUsername
 	}
+	enrichAuditCtx(r, "target_username", oldUsername)
+	enrichAuditCtx(r, "host", req.Host)
+	enrichAuditCtx(r, "new_username", req.NewUsername)
+	enrichAuditCtx(r, "new_host", req.NewHost)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

@@ -13,6 +13,14 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 )
 
+// enrichAuditCtx is a convenience helper that adds key/value details when the
+// audit middleware is in the chain (no-op otherwise).
+func enrichAuditCtx(r *http.Request, key string, val interface{}) {
+	if ac := apimiddleware.GetAuditCtx(r.Context()); ac != nil {
+		ac.Set(key, val)
+	}
+}
+
 // refreshCookieName is the httpOnly cookie carrying the rotating refresh token.
 // Its Path scopes it to the auth endpoints so it is never sent with ordinary
 // API calls (which authenticate via the Bearer access token instead).
@@ -63,12 +71,20 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Tell audit middleware the attempted username before auth resolves.
+	if ac := apimiddleware.GetAuditCtx(r.Context()); ac != nil {
+		ac.SetUsername(req.Username)
+		ac.Set("username_attempted", req.Username)
+	}
+
 	toks, err := h.svc.Login(r.Context(), req.Username, req.Password)
 	if err != nil {
+		enrichAuditCtx(r, "success", false)
 		h.writeAuthError(w, r, err)
 		return
 	}
 
+	enrichAuditCtx(r, "success", true)
 	h.setRefreshCookie(w, r, toks.RefreshToken, toks.RefreshExpiresAt)
 	h.log.Info().Str("user", toks.User.Username).Msg("login")
 	respondOK(w, h.tokenResponse(toks))

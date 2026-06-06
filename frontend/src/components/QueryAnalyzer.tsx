@@ -25,6 +25,8 @@ type SortKey = keyof Pick<
   'query_count' | 'query_time_ms' | 'query_time_avg_ms' | 'lock_time_ms' | 'rows_examined' | 'rows_sent' | 'query_time_pct'
 >;
 
+const PAGE_SIZE = 25;
+
 function fmtMs(ms: number): string {
   if (ms >= 60000) return `${(ms / 60000).toFixed(1)}min`;
   if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
@@ -57,6 +59,9 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
   const [expanded, setExpanded] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [schemaFilter, setSchemaFilter] = useState('');
+  const [minAvgTimeMs, setMinAvgTimeMs] = useState<number | ''>('');
+  const [page, setPage] = useState(0);
 
   const { data, isLoading, error, dataUpdatedAt } = useQuery({
     queryKey: ['query-analytics', cluster, hostname, timeRange, groupBy],
@@ -67,6 +72,12 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
 
   const items: QueryAnalyticsItem[] = data?.items ?? [];
   const lastUpdated = dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString() : null;
+
+  const schemas = useMemo(() => {
+    const set = new Set<string>();
+    items.forEach(i => { if (i.schema_name) set.add(i.schema_name); });
+    return [...set].sort();
+  }, [items]);
 
   const handleSort = useCallback((k: string) => {
     const key = k as SortKey;
@@ -89,6 +100,20 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
     });
   }, [items, sortKey, sortDir]);
 
+  const filtered = useMemo(() => {
+    let r = sorted;
+    if (schemaFilter && groupBy === 'query') {
+      r = r.filter(i => i.schema_name === schemaFilter);
+    }
+    if (minAvgTimeMs !== '' && groupBy !== 'user') {
+      r = r.filter(i => (i.query_time_avg_ms ?? 0) >= (minAvgTimeMs as number));
+    }
+    return r;
+  }, [sorted, schemaFilter, minAvgTimeMs, groupBy]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const paged = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+
   const handleRowClick = useCallback((key: string) => {
     setExpanded(prev => prev === key ? null : key);
   }, []);
@@ -98,7 +123,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
   const qaColumns: ColumnDef<QueryAnalyticsItem>[] = [
     {
       key: '#', label: '#',
-      render: (_, idx) => <span className="text-gray-600">{idx + 1}</span>,
+      render: (_, idx) => <span className="text-gray-600">{page * PAGE_SIZE + idx + 1}</span>,
     },
     {
       key: 'query',
@@ -143,12 +168,36 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
           </select>
         )}
 
+        {/* schema filter — only relevant in query mode */}
+        {groupBy === 'query' && schemas.length > 0 && (
+          <select
+            value={schemaFilter}
+            onChange={e => { setSchemaFilter(e.target.value); setPage(0); }}
+            className="px-2.5 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs h-7"
+          >
+            <option value="">All databases</option>
+            {schemas.map(s => <option key={s} value={s}>{s}</option>)}
+          </select>
+        )}
+
+        {/* min avg time filter — not applicable for user grouping */}
+        {groupBy !== 'user' && (
+          <input
+            type="number"
+            min={0}
+            placeholder="Min avg ms"
+            value={minAvgTimeMs}
+            onChange={e => { setMinAvgTimeMs(e.target.value === '' ? '' : Number(e.target.value)); setPage(0); }}
+            className="w-28 px-2.5 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs h-7 placeholder-gray-500"
+          />
+        )}
+
         {/* time range */}
         <div className="flex items-center gap-0 bg-gray-800 rounded p-0.5 h-7">
           {(['1h', '3h', '12h', '24h', '7d'] as TimeRange[]).map(t => (
             <button
               key={t}
-              onClick={() => setTimeRange(t)}
+              onClick={() => { setTimeRange(t); setPage(0); }}
               className={`px-2.5 text-xs rounded h-full transition-colors ${
                 timeRange === t ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'
               }`}
@@ -163,7 +212,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
           {(['query', 'db', 'user'] as GroupBy[]).map(g => (
             <button
               key={g}
-              onClick={() => { setGroupBy(g); setExpanded(null); setSortKey(null); }}
+              onClick={() => { setGroupBy(g); setExpanded(null); setSortKey(null); setSchemaFilter(''); setMinAvgTimeMs(''); setPage(0); }}
               className={`px-2.5 text-xs rounded min-w-[64px] text-center h-full transition-colors ${
                 groupBy === g ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'
               }`}
@@ -181,7 +230,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
       <div className="flex-1 overflow-auto">
         <DataTable
           columns={qaColumns}
-          data={sorted}
+          data={paged}
           rowKey={(item) => rowKey(item, groupBy)}
           isLoading={isLoading}
           error={error ? 'Failed to load query analytics' : null}
@@ -215,12 +264,35 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
           containerClassName="text-xs text-gray-300"
           footer={
             <span>
-              {sorted.length} {groupBy === 'query' ? 'patterns' : groupBy === 'db' ? 'databases' : 'users'} •{' '}
+              {filtered.length !== items.length
+                ? `${filtered.length} of ${items.length}`
+                : filtered.length}{' '}
+              {groupBy === 'query' ? 'patterns' : groupBy === 'db' ? 'databases' : 'users'} •{' '}
               Total query time: {fmtMs(data?.total_query_time_ms ?? 0)}
             </span>
           }
         />
       </div>
+
+      {totalPages > 1 && (
+        <div className="flex items-center gap-2 justify-end flex-shrink-0 text-xs text-gray-400 pb-1">
+          <button
+            disabled={page === 0}
+            onClick={() => setPage(p => p - 1)}
+            className="px-2 py-0.5 bg-gray-700 rounded disabled:opacity-40 hover:bg-gray-600 transition-colors"
+          >
+            ← Prev
+          </button>
+          <span>Page {page + 1} of {totalPages}</span>
+          <button
+            disabled={page >= totalPages - 1}
+            onClick={() => setPage(p => p + 1)}
+            className="px-2 py-0.5 bg-gray-700 rounded disabled:opacity-40 hover:bg-gray-600 transition-colors"
+          >
+            Next →
+          </button>
+        </div>
+      )}
     </div>
   );
 }

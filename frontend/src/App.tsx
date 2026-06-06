@@ -88,7 +88,7 @@ function ClusterUsers() {
 function ClusterAudit() {
   const { cluster } = useParams();
   const { user } = useAuthStore();
-  if (!hasRole(user?.role, 'operator')) return <AccessDenied required="operator" />;
+  if (!hasRole(user?.role, 'admin')) return <AccessDenied required="admin" />;
   return <AuditLog cluster={cluster} />;
 }
 
@@ -133,7 +133,7 @@ function ClusterTopNav({ cluster }: { cluster: string }) {
     { label: 'Schema',      path: `/${cluster}/schema`,      minRole: 'viewer' },
     { label: 'Advisor',     path: `/${cluster}/advisor`,     minRole: 'viewer' },
     { label: 'Users',       path: `/${cluster}/users`,       minRole: 'operator' },
-    { label: 'Audit',       path: `/${cluster}/audit`,       minRole: 'operator' },
+    { label: 'Audit',       path: `/${cluster}/audit`,       minRole: 'admin' },
   ];
 
   const visibleTabs = tabs.filter(t => hasRole(user?.role, t.minRole));

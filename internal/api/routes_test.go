@@ -244,7 +244,7 @@ func newTestServer(t *testing.T) *Server {
 		Creds:    stubCreds{},
 		Jobs:     jobs.NewManager(),
 		Log:      log,
-		AuditLog: audit.NewLogger(100),
+		AuditLog: audit.NewLogger(100, nil, nil),
 		Executor: query.NewExecutor(),
 	}
 	return New(DefaultServerConfig(), deps)

@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"gitlab.ecoex.ir/a.biklari/dbctl/config"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api/handlers"
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
@@ -68,7 +69,9 @@ type Dependencies struct {
 	Jobs     *jobs.Manager
 	Log      *logger.Logger
 	AuditLog *audit.Logger
-	Executor *query.Executor
+	// AuditConfig controls audit middleware behaviour (log_reads, enabled flag).
+	AuditConfig config.AuditConfig
+	Executor    *query.Executor
 	// Cipher encrypts/decrypts app-level secrets (e.g. PMM password). May be nil
 	// when no encryption key is configured.
 	Cipher *crypto.Cipher
@@ -131,6 +134,10 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 	clusterAccess := apimiddleware.ClusterAccessMiddleware(deps.Log)
 
 	r.Route("/api/v1", func(r chi.Router) {
+		if deps.AuditLog != nil {
+			r.Use(apimiddleware.AuditMiddleware(deps.AuditLog, deps.AuditConfig.LogReads))
+		}
+
 		r.Get("/health", healthHandler)
 
 		// ── Authentication ────────────────────────────────────────────────
@@ -163,7 +170,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		metricsH := handlers.NewMetricsHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		binlogH := handlers.NewBinlogHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		nodeH := handlers.NewNodeHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
-		queryH := handlers.NewQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.AuditLog, deps.Executor, deps.Log)
+		queryH := handlers.NewQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.Executor, deps.Log)
 		processlistH := handlers.NewProcessListHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
 		schemaH := handlers.NewSchemaHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		slowQueryH := handlers.NewSlowQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)

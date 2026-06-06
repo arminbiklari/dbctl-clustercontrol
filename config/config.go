@@ -20,6 +20,17 @@ type Config struct {
 	Server      ServerConfig     `mapstructure:"server"`
 	Log         LogConfig        `mapstructure:"log"`
 	Collector   CollectorConfig  `mapstructure:"collector"`
+	Audit       AuditConfig      `mapstructure:"audit"`
+}
+
+// AuditConfig controls the audit logging behaviour.
+type AuditConfig struct {
+	// Enabled toggles audit middleware (default: true).
+	Enabled bool `mapstructure:"enabled"`
+	// LogReads controls whether GET/HEAD requests are also audited (default: false).
+	LogReads bool `mapstructure:"log_reads"`
+	// RetentionDays is how long audit entries are kept in PostgreSQL (default: 90).
+	RetentionDays int `mapstructure:"retention_days"`
 }
 
 // CollectorConfig configures the background metrics collector that snapshots
@@ -237,6 +248,10 @@ func defaults() {
 
 	viper.SetDefault("log.level", "info")
 	viper.SetDefault("log.format", "console")
+
+	viper.SetDefault("audit.enabled", true)
+	viper.SetDefault("audit.log_reads", false)
+	viper.SetDefault("audit.retention_days", 90)
 
 	viper.SetDefault("collector.enabled", true)
 	viper.SetDefault("collector.poll_interval", "30s")
