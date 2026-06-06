@@ -86,7 +86,7 @@ server:
 log:
   level: info
   format: json
-  file: /tmp/dbctl.log
+  file: /var/log/dbctl/dbctl.log
 
 collector:
   enabled: true

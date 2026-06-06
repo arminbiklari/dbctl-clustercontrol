@@ -1,20 +1,20 @@
 # Single-container omnibus deployment.
-# PostgreSQL 16 + TimescaleDB 2 + nginx + dbctld — all in one image.
+# PostgreSQL 17 + TimescaleDB 2 + nginx + dbctld — all in one image.
 #
 # Quickstart (zero required env vars):
 #   docker compose up -d
-#   docker compose logs | grep "INITIAL ADMIN"   # first-boot admin password
+#   docker logs dbctld 2>&1 | grep "INITIAL ADMIN"   # first-boot admin password
 #   open http://localhost
 #
-# All secrets are auto-generated on first boot and persisted in the
-# dbctld-data volume. To use your own, set them in .env (copy from .env.example).
+# All secrets are auto-generated on first boot and persisted in /var/lib/dbctl on the host.
+# To use your own, set them in .env (copy from .env.example).
+#
+# Config lives at /var/lib/dbctl/config.yaml on the HOST (seeded from image defaults on first boot).
+# To change at runtime: edit /var/lib/dbctl/config.yaml directly, then restart the container.
 
 services:
   dbctld:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    image: dbctld-omnibus:latest
+    image: ${DBCTL_IMAGE:-dbctld-omnibus:latest}
     container_name: dbctld
     ports:
       - "80:80"
@@ -22,10 +22,11 @@ services:
       - path: .env
         required: false   # optional — all vars have auto-generated defaults
     volumes:
-      # Single volume: PostgreSQL data + auto-generated secrets + TLS certs.
-      - dbctld-data:/data
-      # Override config (optional):
-      # - ./config.yaml:/etc/dbctl/config.yaml:ro
+      # Persistent data: PostgreSQL + secrets + config — bind-mounted to host path
+      - /var/lib/dbctl:/var/lib/dbctl
+      # Logs: readable on host without docker exec
+      - /var/log/dbctl:/var/log/dbctl
+      - /var/log/nginx/dbctl:/var/log/nginx
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost/api/v1/health"]
@@ -34,5 +35,3 @@ services:
       start_period: 60s
       retries: 5
 
-volumes:
-  dbctld-data:

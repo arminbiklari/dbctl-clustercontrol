@@ -82,12 +82,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         /var/log/dbctl \
         /var/log/nginx \
         /etc/dbctl \
-        /data && \
-    chmod 700 /data && \
+        /var/lib/dbctl && \
+    chmod 700 /var/lib/dbctl && \
     chown dbctl:dbctl /var/log/dbctl
 
 # ── Postgres user owns the data directory ─────────────────────────────────────
-RUN chown postgres:postgres /data
+RUN chown postgres:postgres /var/lib/dbctl
 
 # ── Copy binary and config files ──────────────────────────────────────────────
 COPY --from=backend-builder /app/dbctld         /usr/local/bin/dbctld
@@ -104,18 +104,18 @@ RUN chmod +x /entrypoint.sh
 # entrypoint.sh auto-generates each secret on first boot and exports it into the
 # environment before exec'ing supervisord, which reads them via %(ENV_X)s.
 # PGDATA under /data so a single volume mount covers both PG data and secrets.
-ENV PGDATA=/data/postgres \
+ENV PGDATA=/var/lib/dbctl/postgres \
     DBCTL_DB_HOST=127.0.0.1 \
     DBCTL_DB_PORT=5432 \
     DBCTL_DB_NAME=dbctld \
     DBCTL_DB_USER=postgres \
-    CONFIG_PATH=/etc/dbctl/config.yaml \
+    CONFIG_PATH=/var/lib/dbctl/config.yaml \
     LOG_LEVEL=info \
     LOG_FORMAT=json \
     TZ=UTC
 
-# Single volume covers PG data + auto-generated secrets + TLS certs
-VOLUME ["/data"]
+# Single volume covers PG data + auto-generated secrets + config
+VOLUME ["/var/lib/dbctl"]
 
 EXPOSE 80
 

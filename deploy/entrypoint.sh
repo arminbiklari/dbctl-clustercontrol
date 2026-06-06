@@ -1,23 +1,24 @@
 #!/bin/bash
 # Omnibus container entrypoint.
 # Runs once before supervisord takes over:
-#   1. Auto-generate secrets (encryption key, API key) — persisted in /data.
-#   2. Bootstrap PostgreSQL + TimescaleDB on first boot.
-#   3. Exec supervisord.
+#   1. Auto-generate secrets (encryption key, API key) — persisted in /var/lib/dbctl.
+#   2. Seed config to /var/lib/dbctl/config.yaml on first boot.
+#   3. Bootstrap PostgreSQL + TimescaleDB on first boot.
+#   4. Exec supervisord.
 
 set -euo pipefail
 
 PG_BIN=/usr/lib/postgresql/17/bin
-PGDATA="${PGDATA:-/data/postgres}"
+PGDATA="${PGDATA:-/var/lib/dbctl/postgres}"
 DB_NAME="${DBCTL_DB_NAME:-dbctld}"
 DB_USER="${DBCTL_DB_USER:-postgres}"
 
 # ── 1. Auto-generate secrets persisted across restarts ────────────────────────
 
-# Encryption key — stored in /data/dbctld.key so credentials encrypted with it
+# Encryption key — stored in /var/lib/dbctl/dbctld.key so credentials encrypted with it
 # remain readable after container restarts.
 if [ -z "${DBCTL_ENCRYPTION_KEY:-}" ]; then
-    KEYFILE="/data/dbctld.key"
+    KEYFILE="/var/lib/dbctl/dbctld.key"
     if [ -f "$KEYFILE" ]; then
         DBCTL_ENCRYPTION_KEY="$(cat "$KEYFILE")"
     else
@@ -31,7 +32,7 @@ fi
 
 # JWT secret — persisted so user sessions survive restarts.
 if [ -z "${DBCTL_SERVER_JWT_SECRET:-}" ]; then
-    JWTFILE="/data/dbctld_jwt_secret"
+    JWTFILE="/var/lib/dbctl/dbctld_jwt_secret"
     if [ -f "$JWTFILE" ]; then
         DBCTL_SERVER_JWT_SECRET="$(cat "$JWTFILE")"
     else
@@ -51,7 +52,7 @@ echo "==> Machine API key (X-API-Key header): ${DBCTL_SERVER_API_KEY}"
 
 # DB password — auto-generate if not set, persist for PG user creation.
 if [ -z "${DBCTL_DB_PASSWORD:-}" ]; then
-    PWFILE="/data/dbctld_db_password"
+    PWFILE="/var/lib/dbctl/dbctld_db_password"
     if [ -f "$PWFILE" ]; then
         DBCTL_DB_PASSWORD="$(cat "$PWFILE")"
     else
@@ -63,7 +64,18 @@ if [ -z "${DBCTL_DB_PASSWORD:-}" ]; then
     export DBCTL_DB_PASSWORD
 fi
 
-# ── 2. Bootstrap PostgreSQL + TimescaleDB on first boot ───────────────────────
+# ── 2. Config: seed to persistent volume on first boot ───────────────────────
+if [ ! -f /var/lib/dbctl/config.yaml ]; then
+    cp /etc/dbctl/config.yaml /var/lib/dbctl/config.yaml
+    echo "==> Config seeded to /var/lib/dbctl/config.yaml — edit and restart to apply changes"
+fi
+export CONFIG_PATH=/var/lib/dbctl/config.yaml
+
+# Log dirs: bind mounts reset ownership — fix before supervisor starts
+mkdir -p /var/log/dbctl /var/log/nginx
+chown dbctl:dbctl /var/log/dbctl
+
+# ── 3. Bootstrap PostgreSQL + TimescaleDB on first boot ───────────────────────
 
 # Create PGDATA only on first boot — never reset permissions once initdb has set them to 0700.
 if [ ! -d "$PGDATA" ]; then
@@ -115,6 +127,6 @@ else
     echo "==> PostgreSQL data directory exists — skipping init."
 fi
 
-# ── 3. Hand off to supervisord ─────────────────────────────────────────────────
+# ── 4. Hand off to supervisord ─────────────────────────────────────────────────
 echo "==> Starting dbctld-omnibus (PostgreSQL + nginx + httpserver + scheduler + analyzer)..."
 exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf
