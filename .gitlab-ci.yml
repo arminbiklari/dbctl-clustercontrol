@@ -162,7 +162,7 @@ deploy:production:
         DBCTL_IMAGE="$IMAGE:$TAG" docker compose up -d --no-build dbctld
         docker image prune -f
         sleep 15
-        docker exec dbctld curl -sf http://localhost/api/v1/health | grep -q '"ok"'
+        docker exec dbctld curl -sf http://localhost:8080/api/v1/health | grep -q '"ok"'
         echo "==> Deployed $IMAGE:$TAG successfully"
       ENDSSH
   rules:

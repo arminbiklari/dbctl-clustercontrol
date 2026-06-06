@@ -7,11 +7,11 @@
 #   docker build -t dbctld-omnibus -f deploy/Dockerfile .
 #
 # Run:
-#   docker run -d -p 80:80 -v dbctld-data:/data dbctld-omnibus
+#   docker run -d -p 8080:8080 -v dbctld-data:/var/lib/dbctl dbctld-omnibus
 #   docker logs dbctld 2>&1 | grep "INITIAL ADMIN"   # get first-boot password
 
 # ── Stage 1: Build React frontend ─────────────────────────────────────────────
-FROM node:20 AS frontend-builder
+FROM registry.ecoex.ir/docker-hub-proxy/node:20 AS frontend-builder
 
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
@@ -20,7 +20,7 @@ COPY frontend .
 RUN npm run build
 
 # ── Stage 2: Build Go binary ───────────────────────────────────────────────────
-FROM golang:1.26 AS backend-builder
+FROM registry.ecoex.ir/docker-hub-proxy/golang:1.26 AS backend-builder
 
 WORKDIR /app
 
@@ -42,7 +42,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     ./cmd/dbctld
 
 # ── Stage 3: Debian runtime with PostgreSQL 16 + TimescaleDB 2 + nginx ────────
-FROM debian:bookworm-slim
+FROM registry.ecoex.ir/docker-hub-proxy/debian:bookworm-slim
 
 LABEL org.opencontainers.image.title="dbctld-omnibus" \
       org.opencontainers.image.description="dbctld: PostgreSQL 17 + TimescaleDB 2 + nginx — single container" \
@@ -117,9 +117,9 @@ ENV PGDATA=/var/lib/dbctl/postgres \
 # Single volume covers PG data + auto-generated secrets + config
 VOLUME ["/var/lib/dbctl"]
 
-EXPOSE 80
+EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=5 \
-    CMD curl -sf http://localhost/api/v1/health | grep -q ok || exit 1
+    CMD curl -sf http://localhost:8080/api/v1/health | grep -q ok || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]
