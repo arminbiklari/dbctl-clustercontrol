@@ -1,11 +1,12 @@
-# Load-test overlay: adds a throwaway MySQL primary+replica for exercising the
-# live-MySQL API endpoints, and publishes the API port so k6 can hit it from the
-# host. Use together with the base compose file:
+# Load-test overlay for the omnibus container.
+# Adds throwaway MariaDB primary+replica and publishes the direct httpserver
+# port (8082) for k6 — bypassing nginx for raw throughput numbers.
 #
+#   cd deploy
 #   docker compose -f docker-compose.yml -f docker-compose.loadtest.yml up -d
 #
-# Everything here is disposable — never point this at real data. See
-# tests/loadtest/README.md for the full workflow (Makefile wraps it).
+# Everything here is disposable — never point this at real data.
+# See tests/loadtest/README.md for the full workflow (Makefile wraps it).
 
 services:
   # ── Throwaway MariaDB primary ──────────────────────────────────────────────
@@ -23,10 +24,6 @@ services:
     environment:
       MARIADB_ROOT_PASSWORD: ${LT_MYSQL_ROOT_PASSWORD:-loadtest_root}
       MARIADB_DATABASE: loadtest
-    networks:
-      - dbctl-network
-    # Exposed to host only for convenience while debugging; the app reaches it by
-    # service name on the internal network.
     ports:
       - "13306:3306"
     healthcheck:
@@ -52,8 +49,6 @@ services:
     depends_on:
       mysql-primary:
         condition: service_healthy
-    networks:
-      - dbctl-network
     ports:
       - "13307:3306"
     healthcheck:
@@ -63,24 +58,19 @@ services:
       retries: 20
     restart: unless-stopped
 
-  # ── Publish the API to the host for k6 ─────────────────────────────────────
-  # The base file only `expose`s 8081 on the internal network; map it to the host
-  # so the load generator can reach it directly without going through nginx.
+  # ── Publish direct httpserver port for k6 ──────────────────────────────────
+  # Expose the httpserver port (8082) directly on the host so k6 can bypass
+  # nginx and measure raw Go handler throughput.
   dbctld:
     ports:
-      - "8081:8081"
-      - "6060:6060" # pprof
+      - "8082:8082"  # direct httpserver — bypasses nginx rate-limit / overhead
+      - "6060:6060"  # pprof (enabled via env below)
     environment:
-      # Pin the listen port (the mounted config.yaml may use a different one); env
-      # beats config file in viper precedence.
-      DBCTL_SERVER_LISTEN: 0.0.0.0:8081
-      # Static credentials for the load test → enables the connection-pool cache.
-      DBCTL_CREDENTIALS_BACKEND: store
-      # Generous limits for raw-throughput runs (the per-user limiter still applies).
+      # Generous limits for raw-throughput runs (per-user limiter still applies).
       DBCTL_SERVER_RATE_LIMIT_RPS: "500"
       DBCTL_SERVER_RATE_LIMIT_BURST: "1000"
       # Faster collection so PG-backed endpoints have fresh data quickly.
       DBCTL_COLLECTOR_POLL_INTERVAL: 10s
-      # Profiling under load (throwaway stack — exposed on host:6060).
+      # Profiling under load — exposed on host:6060.
       DBCTL_SERVER_PPROF_ENABLED: "true"
       DBCTL_SERVER_PPROF_LISTEN: 0.0.0.0:6060
