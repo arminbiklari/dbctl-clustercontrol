@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -114,6 +115,26 @@ type VaultAuth struct {
 // VaultDBConf configures the Vault Database Secret Engine used for MySQL cluster creds.
 type VaultDBConf struct {
 	Mount string `mapstructure:"mount"` // default: database
+}
+
+// HasCredentials reports whether vault auth env vars are actually set in the
+// environment. When false, calling NewClient will always fail — skip the attempt.
+func (v VaultConfig) HasCredentials() bool {
+	roleIDVar := v.Auth.RoleIDEnvVar
+	if roleIDVar == "" {
+		roleIDVar = "VAULT_ROLE_ID"
+	}
+	secretIDVar := v.Auth.SecretIDEnvVar
+	if secretIDVar == "" {
+		secretIDVar = "VAULT_SECRET_ID"
+	}
+	tokenVar := v.Auth.TokenEnvVar
+	if tokenVar == "" {
+		tokenVar = "VAULT_TOKEN"
+	}
+	hasAppRole := os.Getenv(roleIDVar) != "" && os.Getenv(secretIDVar) != ""
+	hasToken := os.Getenv(tokenVar) != ""
+	return hasAppRole || hasToken
 }
 
 // ToVaultConfig converts to the vault package's VaultConfig.

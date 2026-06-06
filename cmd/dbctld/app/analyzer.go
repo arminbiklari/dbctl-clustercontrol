@@ -44,13 +44,14 @@ func runAnalyzer(ctx context.Context, cfg *config.Config, log *logger.Logger) er
 	log.Info().Msg("analyzer: schema ready")
 
 	var vc *vaultpkg.Client
-	if cfg.Vault.Enabled {
+	if cfg.Vault.Enabled && cfg.Vault.HasCredentials() {
 		vc, err = vaultpkg.NewClient(cfg.Vault.ToVaultConfig())
 		if err != nil {
-			log.Warn().Err(err).Msg("Vault unavailable — vault_db_engine clusters will not work until Vault is reachable")
-			vc = nil
+			log.Warn().Err(err).Msg("Vault auth failed — vault_db_engine clusters unavailable")
 			err = nil
 		}
+	} else if cfg.Vault.Enabled {
+		log.Info().Msg("vault.enabled=true but no credentials in env — skipping Vault connection")
 	}
 
 	repo := store.NewClusterRepo(pool)

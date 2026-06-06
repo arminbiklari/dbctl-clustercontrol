@@ -68,18 +68,17 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 	}
 
 	var vc *vaultpkg.Client
-	if cfg.Vault.Enabled {
+	if cfg.Vault.Enabled && cfg.Vault.HasCredentials() {
 		log.Info().Str("address", cfg.Vault.Address).Msg("connecting to Vault")
 		vc, err = vaultpkg.NewClient(cfg.Vault.ToVaultConfig())
 		if err != nil {
-			// Warn but don't crash — Vault auth credentials may not be configured yet.
-			// Clusters using vault_db_engine will fail at credential retrieval time.
-			log.Warn().Err(err).Msg("Vault unavailable — vault_db_engine clusters will not work until Vault is reachable")
-			vc = nil
+			log.Warn().Err(err).Msg("Vault auth failed — vault_db_engine clusters unavailable")
 			err = nil
 		} else {
 			log.Info().Msg("Vault authenticated")
 		}
+	} else if cfg.Vault.Enabled {
+		log.Info().Msg("vault.enabled=true but no credentials in env — skipping Vault connection (set VAULT_ROLE_ID+VAULT_SECRET_ID or VAULT_TOKEN to enable)")
 	}
 
 	repo := store.NewClusterRepo(pool)
