@@ -24,7 +24,7 @@ func ServeUI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// If the specific file doesn't exist, serve index.html for SPA routing.
-	if _, err := sub.(fs.StatFS).Stat(path[1:]); err != nil {
+	if _, err := fs.Stat(sub, path[1:]); err != nil {
 		r.URL.Path = "/"
 		// Re-serve index.html
 		data, readErr := fs.ReadFile(sub, "index.html")

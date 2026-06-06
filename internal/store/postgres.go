@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -117,9 +118,20 @@ func NewPool(ctx context.Context, dsn string, maxConns, minConns int32) (*Pool, 
 		return nil, fmt.Errorf("opening PostgreSQL pool: %w", err)
 	}
 
-	if err := pool.Ping(ctx); err != nil {
+	// Retry ping with backoff — PostgreSQL may still be starting (omnibus container).
+	var pingErr error
+	for attempt := 1; attempt <= 10; attempt++ {
+		if pingErr = pool.Ping(ctx); pingErr == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+	}
+	if pingErr != nil {
 		pool.Close()
-		return nil, fmt.Errorf("pinging PostgreSQL: %w", err)
+		return nil, fmt.Errorf("pinging PostgreSQL: %w", pingErr)
 	}
 	return &Pool{pool}, nil
 }
