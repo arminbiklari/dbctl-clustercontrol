@@ -57,7 +57,9 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 	if cfg.Vault.Enabled {
 		vc, err = vaultpkg.NewClient(cfg.Vault.ToVaultConfig())
 		if err != nil {
-			return fmt.Errorf("vault: %w", err)
+			log.Warn().Err(err).Msg("Vault unavailable — vault_db_engine clusters will not work until Vault is reachable")
+			vc = nil
+			err = nil
 		}
 	}
 
