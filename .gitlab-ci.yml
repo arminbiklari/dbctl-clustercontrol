@@ -47,10 +47,14 @@ test:migration:
   script:
     - go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
     - DSN="postgres://postgres:ci_test_password@postgres:5432/dbctld_test?sslmode=disable"
+    # /dev/tcp is a bash builtin; invoke bash explicitly (CI default shell is dash).
     - |
-      echo "Waiting for PostgreSQL to be ready..."
-      until (echo > /dev/tcp/postgres/5432) 2>/dev/null; do sleep 1; done
-      echo "PostgreSQL ready."
+      bash -c 'echo "Waiting for PostgreSQL..."; \
+        for i in $(seq 1 60); do \
+          (echo > /dev/tcp/postgres/5432) 2>/dev/null && { echo "PostgreSQL ready."; exit 0; }; \
+          sleep 1; \
+        done; \
+        echo "PostgreSQL did not become ready in time"; exit 1'
     - migrate -path internal/store/migrations/ -database "$DSN" up
     - migrate -path internal/store/migrations/ -database "$DSN" down -all
     - migrate -path internal/store/migrations/ -database "$DSN" up

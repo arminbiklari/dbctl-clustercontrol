@@ -112,7 +112,9 @@ export function AuditLog({ cluster }: AuditLogProps) {
       a.download = `audit-${new Date().toISOString().slice(0, 10)}.csv`;
       a.click();
       URL.revokeObjectURL(url);
-    } catch (_) {}
+    } catch (err) {
+      console.error('Audit CSV export failed', err);
+    }
   }, [cluster, actionFilter, usernameFilter, resultFilter, sinceFilter, untilFilter]);
 
   const hasFilters = !!(actionFilter || usernameFilter || resultFilter || ipFilter || sinceFilter || untilFilter);

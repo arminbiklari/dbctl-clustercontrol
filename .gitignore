@@ -45,3 +45,4 @@ frontend/*.tsbuildinfo
 
 # ── Database backups ───────────────────────────────────────────────────────────
 backups/
+frontend/coverage/

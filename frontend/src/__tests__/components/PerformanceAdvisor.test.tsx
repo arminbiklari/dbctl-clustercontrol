@@ -134,9 +134,8 @@ describe('PerformanceAdvisor', () => {
       expect(screen.getByText(/Grew 100 MB/)).toBeInTheDocument();
     });
 
-    // Apply "critical only" filter
-    const sevSelect = screen.getByDisplayValue('All severities');
-    fireEvent.change(sevSelect, { target: { value: 'critical' } });
+    // Apply "critical only" filter via the severity button group
+    fireEvent.click(screen.getByRole('button', { name: 'Critical' }));
 
     await waitFor(() => {
       expect(screen.getByText(/No password set/)).toBeInTheDocument();
@@ -271,7 +270,7 @@ describe('PerformanceAdvisor', () => {
     });
   });
 
-  it('clears filters when "Clear" is clicked', async () => {
+  it('resets the severity filter when "All" is clicked', async () => {
     mockEndpoints.advisorAPI.get.mockResolvedValue({
       recommendations: [
         makeRec({ severity: 'critical', category: 'security_account', message: 'Passwordless account' }),
@@ -285,14 +284,14 @@ describe('PerformanceAdvisor', () => {
       expect(screen.getByText(/Passwordless account/)).toBeInTheDocument();
     });
 
-    // Apply severity filter
-    fireEvent.change(screen.getByDisplayValue('All severities'), { target: { value: 'critical' } });
+    // Apply severity filter via the button group
+    fireEvent.click(screen.getByRole('button', { name: 'Critical' }));
     await waitFor(() => {
       expect(screen.queryByText(/Table growth detected/)).not.toBeInTheDocument();
     });
 
-    // Clear filters
-    fireEvent.click(screen.getByText('Clear'));
+    // Reset by clicking "All"
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
     await waitFor(() => {
       expect(screen.getByText(/Table growth detected/)).toBeInTheDocument();
     });

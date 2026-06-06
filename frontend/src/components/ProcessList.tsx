@@ -207,4 +207,4 @@ export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
       />
     </div>
   );
-};
+}
