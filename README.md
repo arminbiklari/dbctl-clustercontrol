@@ -190,67 +190,69 @@ npm run dev
 
 ## Quick Start
 
-### 1. Configure MySQL Access
+### Option A — Docker (recommended, zero setup)
 
-Create `config.yaml`:
+```bash
+docker run -d \
+  -p 80:80 \
+  -v dbctld-data:/data \
+  --name dbctld \
+  ghcr.io/your-org/dbctld:latest
+
+# Get the initial admin password from the logs:
+docker logs dbctld 2>&1 | grep "INITIAL ADMIN"
+
+# Health check:
+curl http://localhost/api/v1/health
+```
+
+Open `http://localhost` — log in with the printed credentials, change the password.
+
+All secrets (encryption key, database) are auto-generated on first boot and persisted in the `/data` volume. No env vars required.
+
+Optional overrides:
+
+```bash
+docker run -d -p 80:80 -v dbctld-data:/data \
+  -e DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+  -e DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)" \
+  -v ./my-config.yaml:/etc/dbctl/config.yaml:ro \
+  ghcr.io/your-org/dbctld:latest
+```
+
+### Option B — Local / Development
+
+#### 1. Configure
+
+Copy and edit the example config:
+
+```bash
+cp config/config.example.yaml config.yaml
+```
+
+Key settings in `config.yaml`:
 
 ```yaml
 server:
-  listen: "0.0.0.0:8081"
-  api_key: "your-secure-api-key-here"
+  listen: "0.0.0.0:8082"
 
-mysql:
-  replication_user: "replication"
-  replication_password: "${DBCTL_REPLICATION_PASSWORD}"
-  management_user: "dba_admin"
-  management_password: "${DBCTL_MANAGEMENT_PASSWORD}"
-  port: 3306
-  connect_timeout: 5
-  query_timeout: 30
-
-inventory:
-  path: "./config/inventory.yaml"
+database:
+  host: "127.0.0.1"
+  port: 5432
+  name: dbctld
+  user_env_var: DBCTL_DB_USER
+  pwd_env_var: DBCTL_DB_PASSWORD
 
 log:
   level: "info"
   format: "json"
 ```
 
-### 2. Define Cluster Inventory
+Clusters and MySQL nodes are managed through the web UI after first login — no YAML cluster definitions needed.
 
-Create `config/inventory.yaml`:
-
-```yaml
-clusters:
-  production:
-    instance_name: "prod-cluster-01"
-    replication_user: "replication"
-    databases: ["myapp", "analytics"]
-    nodes:
-      - hostname: "db-primary.example.com"
-        host: "192.168.1.10"
-        port: 3306
-      - hostname: "db-replica-01.example.com"
-        host: "192.168.1.11"
-        port: 3306
-      - hostname: "db-replica-02.example.com"
-        host: "192.168.1.12"
-        port: 3306
-
-  staging:
-    instance_name: "stage-cluster-01"
-    replication_user: "replication"
-    databases: ["myapp_stage"]
-    nodes:
-      - hostname: "db-stage-01.example.com"
-        host: "192.168.2.10"
-        port: 3306
-```
-
-### 3. Set Environment Variables
+#### 2. Set Environment Variables
 
 ```bash
-# Required — daemon refuses to start without these:
 export DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
 export DBCTL_DB_USER=dbctld
 export DBCTL_DB_PASSWORD="$(openssl rand -base64 24)"
@@ -261,15 +263,14 @@ export DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 # export VAULT_SECRET_ID=...
 ```
 
-### 4. Start Application
+#### 3. Start
 
 ```bash
-# Docker Compose
-docker-compose up -d
+# Full dev stack (TimescaleDB + nginx + dbctld):
+make dev
 
-# Local
-./dbctld --config config.yaml
-# Frontend dev
+# Or individually:
+./dbctld serve --config config.yaml
 cd frontend && npm run dev
 ```
 
