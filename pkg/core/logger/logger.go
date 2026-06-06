@@ -108,8 +108,8 @@ type maskedError struct {
 	safe     string
 }
 
-func (e *maskedError) Error() string  { return e.safe }
-func (e *maskedError) Unwrap() error  { return e.original }
+func (e *maskedError) Error() string { return e.safe }
+func (e *maskedError) Unwrap() error { return e.original }
 
 // maskString replaces password-like substrings in s with ***.
 // Patterns cover DSNs, SET ... password=, (SOURCE|MASTER)_PASSWORD=, and

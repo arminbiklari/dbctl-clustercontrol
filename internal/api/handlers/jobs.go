@@ -10,9 +10,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/scheduler"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/jobs"
 )
 
 // TaskController is the subset of the scheduler the API needs to list, edit, and
@@ -126,7 +126,7 @@ func (h *JobHandler) TriggerTask(w http.ResponseWriter, r *http.Request) {
 		respondAccepted(w, map[string]string{"status": "triggered", "key": key})
 	case errors.Is(err, scheduler.ErrTaskRunning):
 		respondError(w, http.StatusConflict, "task already running: "+key)
-	case errors.Is(err, scheduler.ErrUnknownTask):
+	case errors.Is(err, scheduler.ErrUnknownTask), errors.Is(err, store.ErrNotFound):
 		respondError(w, http.StatusNotFound, "unknown task: "+key)
 	default:
 		respondError(w, http.StatusInternalServerError, err.Error())

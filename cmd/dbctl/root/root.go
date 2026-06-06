@@ -9,9 +9,9 @@ import (
 	"github.com/spf13/viper"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 var (

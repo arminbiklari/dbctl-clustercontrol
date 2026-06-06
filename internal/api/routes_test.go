@@ -10,12 +10,13 @@ import (
 
 	"github.com/google/uuid"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/domain"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/audit"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/jobs"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // stubRepo is a minimal in-memory ClusterRepo for route tests.
@@ -172,7 +173,7 @@ func (stubRepo) CountFailedScheduledRuns(ctx context.Context, probeKey string, s
 func (stubRepo) ListScheduledRunsByKey(ctx context.Context, probeKey string, limit int) ([]*store.ScheduledRun, error) {
 	return nil, nil
 }
-func (stubRepo) InsertPMMSample(ctx context.Context, s *store.PMMSample) error  { return nil }
+func (stubRepo) InsertPMMSample(ctx context.Context, s *store.PMMSample) error { return nil }
 func (stubRepo) LatestPMMSamples(ctx context.Context, clusterName string) ([]*store.PMMSample, error) {
 	return nil, nil
 }
@@ -210,6 +211,23 @@ func (stubRepo) DeleteQueryDigestMetricsBefore(ctx context.Context, cutoff time.
 func (stubRepo) DeleteQueryUserMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	return 0, nil
 }
+func (stubRepo) UpsertRecommendations(ctx context.Context, clusterName, nodeHostname string, recs []domain.Recommendation) error {
+	return nil
+}
+func (stubRepo) ListRecommendations(ctx context.Context, clusterName, nodeHostname string) ([]domain.Recommendation, error) {
+	return nil, nil
+}
+func (stubRepo) DeleteRecommendationsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) UpsertAdvisorMeta(ctx context.Context, clusterName, nodeHostname string, hostMetrics, pmmStatus []byte) error {
+	return nil
+}
+func (stubRepo) GetAdvisorMeta(ctx context.Context, clusterName, nodeHostname string) ([]byte, []byte, error) {
+	return nil, nil, nil
+}
+func (stubRepo) RequestTaskTrigger(ctx context.Context, key string) error  { return nil }
+func (stubRepo) ClaimTriggeredTasks(ctx context.Context) ([]string, error) { return nil, nil }
 
 // stubCreds always returns ErrNotFound — ensures credential errors don't panic.
 type stubCreds struct{}

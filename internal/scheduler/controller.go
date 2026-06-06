@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
@@ -79,7 +80,20 @@ func (s *Scheduler) UpdateTask(ctx context.Context, key string, enabled *bool, i
 // (so manual-only tasks and disabled tasks can still be run on demand). It returns
 // ErrTaskRunning if the task is already executing, and ErrUnknownTask if the key is
 // not registered.
+//
+// Note: in a decoupled deployment the scheduler runs out-of-process from the HTTP
+// API, so direct TriggerNow is unreachable from handlers — they use the store-backed
+// trigger (RequestTaskTrigger) which this scheduler claims via pollTriggers.
 func (s *Scheduler) TriggerNow(ctx context.Context, key string) error {
+	if _, ok := s.byKey[key]; !ok {
+		return ErrUnknownTask
+	}
+	return s.trigger(key)
+}
+
+// trigger launches a task in the background once, guarded so a task never runs
+// concurrently with itself. Returns ErrTaskRunning when already executing.
+func (s *Scheduler) trigger(key string) error {
 	t, ok := s.byKey[key]
 	if !ok {
 		return ErrUnknownTask
@@ -110,4 +124,24 @@ func (s *Scheduler) TriggerNow(ctx context.Context, key string) error {
 		}
 	}()
 	return nil
+}
+
+// pollTriggers claims any cross-process "run now" requests and starts them.
+// Called once per scheduler loop. Unknown or already-running tasks are skipped.
+func (s *Scheduler) pollTriggers(ctx context.Context) {
+	keys, err := s.repo.ClaimTriggeredTasks(ctx)
+	if err != nil {
+		s.log.Warn().Err(err).Msg("scheduler: claiming triggered tasks failed")
+		return
+	}
+	for _, key := range keys {
+		switch err := s.trigger(key); {
+		case err == nil:
+			s.log.Info().Str("task", key).Msg("scheduler: running on-demand trigger")
+		case errors.Is(err, ErrTaskRunning):
+			// Already running — the trigger is satisfied; nothing to do.
+		case errors.Is(err, ErrUnknownTask):
+			s.log.Warn().Str("task", key).Msg("scheduler: ignoring trigger for unknown task")
+		}
+	}
 }

@@ -11,10 +11,10 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cluster"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // BinlogHandler handles /api/v1/clusters/{cluster}/binlog/* endpoints.

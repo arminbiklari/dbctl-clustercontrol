@@ -13,16 +13,16 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api/handlers"
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/auth"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/crypto"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	vaultpkg "gitlab.ecoex.ir/a.biklari/dbctl/internal/vault"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/audit"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/auth"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/crypto"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/jobs"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // ServerConfig holds HTTP server settings.
@@ -174,7 +174,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		processlistH := handlers.NewProcessListHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
 		schemaH := handlers.NewSchemaHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		slowQueryH := handlers.NewSlowQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
-		advisorH := handlers.NewAdvisorHandler(deps.Repo, deps.Factory, deps.Creds, deps.Cipher, deps.Log)
+		advisorH := handlers.NewAdvisorHandler(deps.Repo, deps.Log)
 		queryAnalyticsH := handlers.NewQueryAnalyticsHandler(deps.Repo, deps.Log)
 
 		// ── Admin (CRUD + credentials) handler ────────────────────────────

@@ -29,10 +29,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // ErrTaskRunning is returned by TriggerNow when the task is already executing.
@@ -133,6 +133,10 @@ type Repo interface {
 	GetTaskDefinition(ctx context.Context, key string) (*store.ScheduledTaskDefinition, error)
 	SeedTaskDefinition(ctx context.Context, def *store.ScheduledTaskDefinition) error
 	UpdateTaskDefinition(ctx context.Context, key string, enabled *bool, intervalSeconds *int) error
+
+	// ClaimTriggeredTasks returns and clears tasks the HTTP SERVER requested to
+	// run immediately (cross-process trigger). Drives manual "Run now".
+	ClaimTriggeredTasks(ctx context.Context) ([]string, error)
 }
 
 // Scheduler ticks registered tasks on their (DB-resolved) intervals.
@@ -142,8 +146,8 @@ type Scheduler struct {
 	creds   credentials.Provider
 	log     *logger.Logger
 
-	tasks   []Task
-	byKey   map[string]Task
+	tasks []Task
+	byKey map[string]Task
 
 	mu      sync.Mutex
 	running map[string]bool      // tasks currently executing (scheduled or manual)
@@ -188,6 +192,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		// single small SELECT.
 		defs := s.definitions(ctx)
 		s.tick(ctx, defs)
+		s.pollTriggers(ctx)
 
 		sleep := s.sleepUntilNext(defs)
 		select {

@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"time"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/replication"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // ── cluster_poll: replication/role status + SHOW GLOBAL STATUS, one connection ──
@@ -39,14 +39,14 @@ func NewClusterPollProbe(repo store.ClusterRepo, interval time.Duration, log *lo
 	}
 }
 
-func (p *clusterPollProbe) Key() string                  { return "cluster_poll" }
-func (p *clusterPollProbe) DisplayName() string          { return "Cluster poll" }
+func (p *clusterPollProbe) Key() string         { return "cluster_poll" }
+func (p *clusterPollProbe) DisplayName() string { return "Cluster poll" }
 func (p *clusterPollProbe) Description() string {
 	return "Per-node replication/role status and SHOW GLOBAL STATUS counters"
 }
-func (p *clusterPollProbe) Type() string                 { return TypeCollection }
+func (p *clusterPollProbe) Type() string                   { return TypeCollection }
 func (p *clusterPollProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *clusterPollProbe) Cred() CredKind               { return CredReplication }
+func (p *clusterPollProbe) Cred() CredKind                 { return CredReplication }
 
 func (p *clusterPollProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	at := time.Now()
@@ -146,14 +146,14 @@ func NewInnoDBHealthProbe(repo store.ClusterRepo, interval time.Duration, log *l
 	return &innodbHealthProbe{repo: repo, interval: interval, log: log}
 }
 
-func (p *innodbHealthProbe) Key() string                  { return "innodb_health" }
-func (p *innodbHealthProbe) DisplayName() string          { return "InnoDB health" }
+func (p *innodbHealthProbe) Key() string         { return "innodb_health" }
+func (p *innodbHealthProbe) DisplayName() string { return "InnoDB health" }
 func (p *innodbHealthProbe) Description() string {
 	return "InnoDB buffer-pool hit ratio, page usage, row operations, and deadlocks"
 }
-func (p *innodbHealthProbe) Type() string                 { return TypeCollection }
+func (p *innodbHealthProbe) Type() string                   { return TypeCollection }
 func (p *innodbHealthProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *innodbHealthProbe) Cred() CredKind               { return CredReplication }
+func (p *innodbHealthProbe) Cred() CredKind                 { return CredReplication }
 
 func (p *innodbHealthProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -210,14 +210,14 @@ func NewReplicationLagProbe(repo store.ClusterRepo, interval time.Duration, thre
 	return &replicationLagProbe{repo: repo, interval: interval, threshold: thresholdSeconds, log: log}
 }
 
-func (p *replicationLagProbe) Key() string                  { return "replication_lag" }
-func (p *replicationLagProbe) DisplayName() string          { return "Replication lag monitor" }
+func (p *replicationLagProbe) Key() string         { return "replication_lag" }
+func (p *replicationLagProbe) DisplayName() string { return "Replication lag monitor" }
 func (p *replicationLagProbe) Description() string {
 	return "Frequent replica lag and IO/SQL thread health check against a threshold"
 }
-func (p *replicationLagProbe) Type() string                 { return TypeMonitoring }
+func (p *replicationLagProbe) Type() string                   { return TypeMonitoring }
 func (p *replicationLagProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *replicationLagProbe) Cred() CredKind               { return CredReplication }
+func (p *replicationLagProbe) Cred() CredKind                 { return CredReplication }
 
 func (p *replicationLagProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -249,14 +249,14 @@ func NewSlowQueryProbe(repo store.ClusterRepo, interval time.Duration) NodeColle
 	return &slowQueryProbe{repo: repo, interval: interval}
 }
 
-func (p *slowQueryProbe) Key() string                  { return "slow_query" }
-func (p *slowQueryProbe) DisplayName() string          { return "Slow query digests" }
+func (p *slowQueryProbe) Key() string         { return "slow_query" }
+func (p *slowQueryProbe) DisplayName() string { return "Slow query digests" }
 func (p *slowQueryProbe) Description() string {
 	return "performance_schema statement-digest snapshots (latency, rows, missing indexes)"
 }
-func (p *slowQueryProbe) Type() string                 { return TypeCollection }
+func (p *slowQueryProbe) Type() string                   { return TypeCollection }
 func (p *slowQueryProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *slowQueryProbe) Cred() CredKind               { return CredManagement }
+func (p *slowQueryProbe) Cred() CredKind                 { return CredManagement }
 
 func (p *slowQueryProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -317,14 +317,14 @@ func NewLongRunningQueryProbe(repo store.ClusterRepo, interval time.Duration, th
 	return &longRunningQueryProbe{repo: repo, interval: interval, threshold: thresholdSeconds}
 }
 
-func (p *longRunningQueryProbe) Key() string                  { return "long_running_queries" }
-func (p *longRunningQueryProbe) DisplayName() string          { return "Long-running queries" }
+func (p *longRunningQueryProbe) Key() string         { return "long_running_queries" }
+func (p *longRunningQueryProbe) DisplayName() string { return "Long-running queries" }
 func (p *longRunningQueryProbe) Description() string {
 	return "Captures statements running longer than the threshold for later diagnosis"
 }
-func (p *longRunningQueryProbe) Type() string                 { return TypeCollection }
+func (p *longRunningQueryProbe) Type() string                   { return TypeCollection }
 func (p *longRunningQueryProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *longRunningQueryProbe) Cred() CredKind               { return CredManagement }
+func (p *longRunningQueryProbe) Cred() CredKind                 { return CredManagement }
 
 func (p *longRunningQueryProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -379,14 +379,14 @@ func NewTableStatProbe(repo store.ClusterRepo, interval time.Duration) NodeColle
 	return &tableStatProbe{repo: repo, interval: interval}
 }
 
-func (p *tableStatProbe) Key() string                  { return "table_stat" }
-func (p *tableStatProbe) DisplayName() string          { return "Table statistics" }
+func (p *tableStatProbe) Key() string         { return "table_stat" }
+func (p *tableStatProbe) DisplayName() string { return "Table statistics" }
 func (p *tableStatProbe) Description() string {
 	return "Per-table size, row count, and free-space snapshots for growth trends"
 }
-func (p *tableStatProbe) Type() string                 { return TypeCollection }
+func (p *tableStatProbe) Type() string                   { return TypeCollection }
 func (p *tableStatProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *tableStatProbe) Cred() CredKind               { return CredManagement }
+func (p *tableStatProbe) Cred() CredKind                 { return CredManagement }
 
 func (p *tableStatProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -416,14 +416,14 @@ func NewIndexUsageProbe(repo store.ClusterRepo, interval time.Duration) NodeColl
 	return &indexUsageProbe{repo: repo, interval: interval}
 }
 
-func (p *indexUsageProbe) Key() string                  { return "index_usage" }
-func (p *indexUsageProbe) DisplayName() string          { return "Index usage" }
+func (p *indexUsageProbe) Key() string         { return "index_usage" }
+func (p *indexUsageProbe) DisplayName() string { return "Index usage" }
 func (p *indexUsageProbe) Description() string {
 	return "Per-index read/write counters to detect unused and write-only indexes"
 }
-func (p *indexUsageProbe) Type() string                 { return TypeCollection }
+func (p *indexUsageProbe) Type() string                   { return TypeCollection }
 func (p *indexUsageProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *indexUsageProbe) Cred() CredKind               { return CredManagement }
+func (p *indexUsageProbe) Cred() CredKind                 { return CredManagement }
 
 func (p *indexUsageProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -592,9 +592,9 @@ func (p *lockMonitorProbe) DisplayName() string { return "Lock monitor" }
 func (p *lockMonitorProbe) Description() string {
 	return "Captures InnoDB lock wait chains and deadlock rate per node"
 }
-func (p *lockMonitorProbe) Type() string                    { return TypeMonitoring }
-func (p *lockMonitorProbe) DefaultInterval() time.Duration  { return p.interval }
-func (p *lockMonitorProbe) Cred() CredKind                  { return CredManagement }
+func (p *lockMonitorProbe) Type() string                   { return TypeMonitoring }
+func (p *lockMonitorProbe) DefaultInterval() time.Duration { return p.interval }
+func (p *lockMonitorProbe) Cred() CredKind                 { return CredManagement }
 
 func (p *lockMonitorProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {

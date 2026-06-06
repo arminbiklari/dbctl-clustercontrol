@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"sync"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/replication"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // Manager orchestrates multi-node operations against a single MySQL cluster.
@@ -48,9 +48,9 @@ type InspectResult struct {
 
 // NodeInspection combines store metadata with live replication status.
 type NodeInspection struct {
-	Node         *store.Node              `json:"node"`
-	Status       *replication.NodeStatus  `json:"status"`
-	ConnectError string                   `json:"connect_error,omitempty"`
+	Node         *store.Node             `json:"node"`
+	Status       *replication.NodeStatus `json:"status"`
+	ConnectError string                  `json:"connect_error,omitempty"`
 }
 
 func (ni *NodeInspection) setErr(err error) {

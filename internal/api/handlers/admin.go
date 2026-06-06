@@ -9,11 +9,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	vaultpkg "gitlab.ecoex.ir/a.biklari/dbctl/internal/vault"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // ClusterAdminHandler handles cluster CRUD endpoints (POST/PUT/DELETE).
@@ -265,7 +265,7 @@ func (h *ClusterAdminHandler) DeleteNode(w http.ResponseWriter, r *http.Request)
 // ── Credentials ───────────────────────────────────────────────────────────────
 
 type setCredentialsRequest struct {
-	CredBackend         string  `json:"cred_backend"` // "store" | "vault_db_engine"
+	CredBackend string `json:"cred_backend"` // "store" | "vault_db_engine"
 	// *string: nil = don't change; "" = set to empty (passwordless MySQL)
 	ReplicationPassword *string `json:"replication_password,omitempty"`
 	ManagementPassword  *string `json:"management_password,omitempty"`
@@ -364,10 +364,10 @@ func (h *ClusterAdminHandler) TestCredentials(w http.ResponseWriter, r *http.Req
 	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
 	if err != nil {
 		respondOK(w, map[string]interface{}{
-			"cluster":     clusterName,
-			"backend":     string(c.CredBackend),
-			"status":      "credential_error",
-			"error":       err.Error(),
+			"cluster": clusterName,
+			"backend": string(c.CredBackend),
+			"status":  "credential_error",
+			"error":   err.Error(),
 		})
 		return
 	}
@@ -384,11 +384,11 @@ func (h *ClusterAdminHandler) TestCredentials(w http.ResponseWriter, r *http.Req
 	}, replUser, replPwd)
 	if err != nil {
 		respondOK(w, map[string]interface{}{
-			"cluster":     clusterName,
-			"backend":     string(c.CredBackend),
-			"node":        node.Hostname,
-			"status":      "connection_failed",
-			"error":       err.Error(),
+			"cluster": clusterName,
+			"backend": string(c.CredBackend),
+			"node":    node.Hostname,
+			"status":  "connection_failed",
+			"error":   err.Error(),
 		})
 		return
 	}
@@ -407,12 +407,16 @@ func (h *ClusterAdminHandler) TestCredentials(w http.ResponseWriter, r *http.Req
 
 // AdminStatusHandler handles GET /api/v1/admin/status
 type AdminStatusHandler struct {
-	pool  interface{ Ping(ctx context.Context) error }
+	pool interface {
+		Ping(ctx context.Context) error
+	}
 	vault *vaultpkg.Client
 	log   *logger.Logger
 }
 
-func NewAdminStatusHandler(pool interface{ Ping(ctx context.Context) error }, vc *vaultpkg.Client, log *logger.Logger) *AdminStatusHandler {
+func NewAdminStatusHandler(pool interface {
+	Ping(ctx context.Context) error
+}, vc *vaultpkg.Client, log *logger.Logger) *AdminStatusHandler {
 	return &AdminStatusHandler{pool: pool, vault: vc, log: log}
 }
 

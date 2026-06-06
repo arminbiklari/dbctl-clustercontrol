@@ -9,16 +9,17 @@ import (
 	"testing"
 	"time"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // fakeRepo is an in-memory scheduler.Repo for unit tests.
 type fakeRepo struct {
-	mu   sync.Mutex
-	defs map[string]*store.ScheduledTaskDefinition
-	runs []*store.ScheduledRun
-	seq  int64
+	mu        sync.Mutex
+	defs      map[string]*store.ScheduledTaskDefinition
+	runs      []*store.ScheduledRun
+	seq       int64
+	triggered []string
 }
 
 func newFakeRepo() *fakeRepo {
@@ -26,7 +27,9 @@ func newFakeRepo() *fakeRepo {
 }
 
 func (f *fakeRepo) List(context.Context) ([]*store.ClusterSummary, error) { return nil, nil }
-func (f *fakeRepo) Get(context.Context, string) (*store.Cluster, error)   { return nil, store.ErrNotFound }
+func (f *fakeRepo) Get(context.Context, string) (*store.Cluster, error) {
+	return nil, store.ErrNotFound
+}
 
 func (f *fakeRepo) StartScheduledRun(_ context.Context, key string, at time.Time) (int64, error) {
 	f.mu.Lock()
@@ -115,6 +118,24 @@ func (f *fakeRepo) UpdateTaskDefinition(_ context.Context, key string, enabled *
 	return nil
 }
 
+func (f *fakeRepo) ClaimTriggeredTasks(_ context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.triggered
+	f.triggered = nil
+	return out, nil
+}
+
+func (f *fakeRepo) RequestTaskTrigger(_ context.Context, key string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.defs[key]; !ok {
+		return store.ErrNotFound
+	}
+	f.triggered = append(f.triggered, key)
+	return nil
+}
+
 func testLogger(t *testing.T) *logger.Logger {
 	t.Helper()
 	l, err := logger.New("error", "json", "")
@@ -135,8 +156,8 @@ type fakeMaint struct {
 
 func (f *fakeMaint) Key() string                    { return f.key }
 func (f *fakeMaint) DisplayName() string            { return f.key }
-func (f *fakeMaint) Description() string             { return "" }
-func (f *fakeMaint) Type() string                    { return TypeCleanup }
+func (f *fakeMaint) Description() string            { return "" }
+func (f *fakeMaint) Type() string                   { return TypeCleanup }
 func (f *fakeMaint) DefaultInterval() time.Duration { return f.interval }
 func (f *fakeMaint) Run(context.Context, *Run) error {
 	atomic.AddInt32(&f.ran, 1)

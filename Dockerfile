@@ -50,5 +50,10 @@ ENV CONFIG_PATH="/etc/dbctl/config.yaml" \
 
 USER dbctl
 
-ENTRYPOINT ["dbctld", "--config"]
-CMD ["/etc/dbctl/config.yaml"]
+# Default: run all components in one process (httpserver + scheduler + analyzer).
+# Override CMD to run a single component:
+#   docker run ... dbctld httpserver --config /etc/dbctl/config.yaml
+#   docker run ... dbctld scheduler  --config /etc/dbctl/config.yaml
+#   docker run ... dbctld analyzer   --config /etc/dbctl/config.yaml
+ENTRYPOINT ["dbctld"]
+CMD ["serve", "--config", "/etc/dbctl/config.yaml"]

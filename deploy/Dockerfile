@@ -42,11 +42,16 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 FROM postgres:16-alpine
 
 LABEL org.opencontainers.image.title="dbctld-omnibus" \
-      org.opencontainers.image.description="dbctld all-in-one: PostgreSQL + nginx + dbctld" \
+      org.opencontainers.image.description="dbctld all-in-one: PostgreSQL + nginx + httpserver + scheduler + analyzer" \
       org.opencontainers.image.source="https://github.com/your-org/dbctl" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-# Install nginx and supervisord for process management.
+# supervisord manages 5 processes:
+#   postgres    → PostgreSQL config store
+#   httpserver  → HTTP API + React UI (only HTTP-exposed component, port 8081)
+#   scheduler   → background data collection (no HTTP)
+#   analyzer    → performance recommendation engine (no HTTP)
+#   nginx       → serves React GUI + proxies /api to httpserver (port 80)
 RUN apk add --no-cache nginx supervisor ca-certificates tzdata wget curl && \
     mkdir -p /run/nginx /etc/supervisor.d /var/log/supervisor \
              /etc/dbctl /var/log/dbctl /var/log/nginx && \

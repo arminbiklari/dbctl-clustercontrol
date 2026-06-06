@@ -12,12 +12,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/jobs"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // ProcessListHandler handles process list and kill operations.
@@ -40,31 +40,31 @@ func NewProcessListHandler(
 }
 
 type ProcessEntry struct {
-	ID            int64  `json:"id"`
-	User          string `json:"user"`
-	Host          string `json:"host"`
-	DB            string `json:"db"`
-	Command       string `json:"command"`
-	TimeSec       int    `json:"time_sec"`
-	State         string `json:"state"`
-	Info          string `json:"info"`
-	TimeMs        int64  `json:"time_ms"`
-	RowsSent      int64  `json:"rows_sent"`
-	RowsExamined  int64  `json:"rows_examined"`
+	ID           int64  `json:"id"`
+	User         string `json:"user"`
+	Host         string `json:"host"`
+	DB           string `json:"db"`
+	Command      string `json:"command"`
+	TimeSec      int    `json:"time_sec"`
+	State        string `json:"state"`
+	Info         string `json:"info"`
+	TimeMs       int64  `json:"time_ms"`
+	RowsSent     int64  `json:"rows_sent"`
+	RowsExamined int64  `json:"rows_examined"`
 }
 
 type processEntryRaw struct {
-	ID            int64
-	User          string
-	Host          string
-	DB            sql.NullString
-	Command       string
-	TimeSec       int
-	State         string
-	Info          sql.NullString
-	TimeMs        int64
-	RowsSent      int64
-	RowsExamined  int64
+	ID           int64
+	User         string
+	Host         string
+	DB           sql.NullString
+	Command      string
+	TimeSec      int
+	State        string
+	Info         sql.NullString
+	TimeMs       int64
+	RowsSent     int64
+	RowsExamined int64
 }
 
 // GetProcessList returns current process list for a node.
@@ -135,17 +135,17 @@ func (h *ProcessListHandler) GetProcessList(w http.ResponseWriter, r *http.Reque
 		}
 
 		p := ProcessEntry{
-			ID:            raw.ID,
-			User:          raw.User,
-			Host:          raw.Host,
-			DB:            rawNullString(raw.DB),
-			Command:       raw.Command,
-			TimeSec:       raw.TimeSec,
-			State:         raw.State,
-			Info:          rawNullString(raw.Info),
-			TimeMs:        raw.TimeMs,
-			RowsSent:      raw.RowsSent,
-			RowsExamined:  raw.RowsExamined,
+			ID:           raw.ID,
+			User:         raw.User,
+			Host:         raw.Host,
+			DB:           rawNullString(raw.DB),
+			Command:      raw.Command,
+			TimeSec:      raw.TimeSec,
+			State:        raw.State,
+			Info:         rawNullString(raw.Info),
+			TimeMs:       raw.TimeMs,
+			RowsSent:     raw.RowsSent,
+			RowsExamined: raw.RowsExamined,
 		}
 		processes = append(processes, p)
 	}

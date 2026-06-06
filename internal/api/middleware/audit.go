@@ -11,7 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/audit"
 )
 
 // auditCtxKey is the unexported context key for the per-request AuditContext.

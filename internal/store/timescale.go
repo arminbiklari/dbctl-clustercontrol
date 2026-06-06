@@ -35,6 +35,19 @@ type TimescaleResult struct {
 // transaction) because continuous-aggregate and hypertable DDL cannot run inside
 // a transaction block. Per-statement errors are collected as warnings rather than
 // aborting startup — re-running on an already-migrated database is expected.
+// TimescaleEnabled reports whether the timescaledb extension is installed.
+// Read-only — used by non-migrating components (scheduler) to decide whether
+// hypertable retention is owned by TimescaleDB, without re-running migrations.
+func TimescaleEnabled(ctx context.Context, pool *Pool) (bool, error) {
+	var enabled bool
+	if err := pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb')`,
+	).Scan(&enabled); err != nil {
+		return false, fmt.Errorf("checking timescaledb extension: %w", err)
+	}
+	return enabled, nil
+}
+
 func MigrateTimescale(ctx context.Context, pool *Pool, retentionDays int) (*TimescaleResult, error) {
 	res := &TimescaleResult{}
 

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/crypto"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/pmm"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/crypto"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // pmmCollectorTask is a Maintenance probe that queries PMM/Prometheus for
@@ -33,12 +33,12 @@ func NewPMMCollectorProbe(repo store.ClusterRepo, cipher *crypto.Cipher, interva
 	return &pmmCollectorTask{repo: repo, cipher: cipher, interval: interval, log: log}
 }
 
-func (t *pmmCollectorTask) Key() string            { return "pmm_collector" }
-func (t *pmmCollectorTask) DisplayName() string     { return "PMM metrics collector" }
+func (t *pmmCollectorTask) Key() string         { return "pmm_collector" }
+func (t *pmmCollectorTask) DisplayName() string { return "PMM metrics collector" }
 func (t *pmmCollectorTask) Description() string {
 	return "Collects per-node host metrics (QPS, CPU, memory, disk I/O, buffer pool) from PMM/Prometheus and caches them in PostgreSQL"
 }
-func (t *pmmCollectorTask) Type() string                  { return TypeMonitoring }
+func (t *pmmCollectorTask) Type() string                   { return TypeMonitoring }
 func (t *pmmCollectorTask) DefaultInterval() time.Duration { return t.interval }
 
 func (t *pmmCollectorTask) Run(ctx context.Context, run *Run) error {

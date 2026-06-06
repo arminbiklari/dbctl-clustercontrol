@@ -8,8 +8,8 @@ import (
 	"time"
 
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/audit"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/audit"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // AuditHandler handles /api/v1/audit/* endpoints

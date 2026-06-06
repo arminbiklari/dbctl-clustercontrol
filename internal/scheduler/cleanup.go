@@ -35,10 +35,10 @@ type cleanupTask struct {
 	timescale       bool
 }
 
-func (t *cleanupTask) Key() string                  { return t.key }
-func (t *cleanupTask) DisplayName() string          { return t.name }
-func (t *cleanupTask) Description() string          { return t.desc }
-func (t *cleanupTask) Type() string                 { return TypeCleanup }
+func (t *cleanupTask) Key() string                    { return t.key }
+func (t *cleanupTask) DisplayName() string            { return t.name }
+func (t *cleanupTask) Description() string            { return t.desc }
+func (t *cleanupTask) Type() string                   { return TypeCleanup }
 func (t *cleanupTask) DefaultInterval() time.Duration { return t.interval }
 
 func (t *cleanupTask) Run(ctx context.Context, run *Run) error {
@@ -90,6 +90,7 @@ func NewCleanupTasks(repo store.ClusterRepo, cfg CleanupConfig) []Task {
 		{"cleanup_scheduled_run_history", "Cleanup task-run history", "Prune scheduled_job_runs past retention", repo.DeleteScheduledRunsBefore, false},
 		{"cleanup_job_history", "Cleanup operation history", "Prune finished jobs (and their steps) past retention", repo.DeleteJobsBefore, false},
 		{"cleanup_reports", "Cleanup reports", "Prune generated reports past retention", repo.DeleteReportsBefore, false},
+		{"cleanup_recommendations", "Cleanup recommendations", "Prune stale advisor recommendations past retention (covers nodes the analyzer no longer refreshes)", repo.DeleteRecommendationsBefore, false},
 	}
 
 	out := make([]Task, 0, len(specs))

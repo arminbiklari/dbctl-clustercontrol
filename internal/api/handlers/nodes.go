@@ -12,12 +12,12 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cluster"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/jobs"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/jobs"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // NodeHandler handles /api/v1/clusters/{cluster}/nodes/* endpoints.
@@ -94,11 +94,11 @@ func (h *NodeHandler) GetNodeDetail(w http.ResponseWriter, r *http.Request) {
 			node := ni.Node
 			nodeStatus := ni.Status
 			detail := nodeDetailResponse{
-				Hostname:   node.Hostname,
-				Host:       node.Host,
-				Port:       node.Port,
-				IsMaster:   nodeStatus != nil && nodeStatus.IsMaster,
-				Version:    func() string {
+				Hostname: node.Hostname,
+				Host:     node.Host,
+				Port:     node.Port,
+				IsMaster: nodeStatus != nil && nodeStatus.IsMaster,
+				Version: func() string {
 					if nodeStatus != nil {
 						return nodeStatus.ServerVersion
 					}
@@ -266,7 +266,14 @@ func (h *NodeHandler) NodeAction(w http.ResponseWriter, r *http.Request) {
 				if err := rows.Scan(&id, &user, &host, &db, &command, &timeSec, &state, &info, &timeMs, &rowsSent, &rowsExamined); err != nil {
 					continue
 				}
-				_ = host; _ = db; _ = state; _ = info; _ = timeSec; _ = timeMs; _ = rowsSent; _ = rowsExamined
+				_ = host
+				_ = db
+				_ = state
+				_ = info
+				_ = timeSec
+				_ = timeMs
+				_ = rowsSent
+				_ = rowsExamined
 
 				if id == selfID {
 					continue

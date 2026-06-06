@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // storeAdapter implements Persister on top of a store.JobStore, translating

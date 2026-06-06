@@ -8,11 +8,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // MetricsHandler handles /api/v1/clusters/{cluster}/metrics endpoints.
@@ -41,30 +41,30 @@ type replicaLagEntry struct {
 // Every reachable node is queried individually so replicas report real numbers.
 type nodeMetrics struct {
 	Hostname        string  `json:"hostname"`
-	Role            string  `json:"role"`             // master | replica | unknown
+	Role            string  `json:"role"` // master | replica | unknown
 	Reachable       bool    `json:"reachable"`
 	Uptime          int64   `json:"uptime"`           // seconds; -1 = unavailable
 	ConnectionCount int     `json:"connection_count"` // Threads_connected; -1 = unavailable
 	ThreadsRunning  int     `json:"threads_running"`
-	QPS             float64 `json:"qps"`              // Questions/Uptime; -1 = unavailable
+	QPS             float64 `json:"qps"` // Questions/Uptime; -1 = unavailable
 	SlowQueries     int64   `json:"slow_queries"`
-	ReplicaLag      int64   `json:"replica_lag"`      // seconds behind source; -1 = master/unavailable
+	ReplicaLag      int64   `json:"replica_lag"` // seconds behind source; -1 = master/unavailable
 }
 
 type metricsResponse struct {
 	ClusterName      string            `json:"cluster_name"`
-	MasterUptime     int64             `json:"master_uptime"`      // master node uptime; -1 = unavailable
-	AvgReplicaLag    float64           `json:"avg_replica_lag"`    // seconds
-	MaxReplicaLag    int64             `json:"max_replica_lag"`    // seconds
-	ConnectionCount  int               `json:"connection_count"`   // cluster-wide total; -1 = unavailable
-	ThreadsRunning   int               `json:"threads_running"`    // cluster-wide total
-	QPS              float64           `json:"qps"`                // cluster-wide total; -1 = unavailable
-	SlowQueries      int64             `json:"slow_queries"`       // cluster-wide total
-	HealthPercentage float64           `json:"health_percentage"`  // % reachable nodes
-	ReplicaLag       []replicaLagEntry `json:"replica_lag"`        // per-replica current lag
-	Nodes            []nodeMetrics     `json:"nodes"`              // per-node breakdown
-	Timestamp        time.Time         `json:"timestamp"`          // capture time of the underlying samples
-	DataAgeSeconds   float64           `json:"data_age_seconds"`   // how stale the samples are
+	MasterUptime     int64             `json:"master_uptime"`     // master node uptime; -1 = unavailable
+	AvgReplicaLag    float64           `json:"avg_replica_lag"`   // seconds
+	MaxReplicaLag    int64             `json:"max_replica_lag"`   // seconds
+	ConnectionCount  int               `json:"connection_count"`  // cluster-wide total; -1 = unavailable
+	ThreadsRunning   int               `json:"threads_running"`   // cluster-wide total
+	QPS              float64           `json:"qps"`               // cluster-wide total; -1 = unavailable
+	SlowQueries      int64             `json:"slow_queries"`      // cluster-wide total
+	HealthPercentage float64           `json:"health_percentage"` // % reachable nodes
+	ReplicaLag       []replicaLagEntry `json:"replica_lag"`       // per-replica current lag
+	Nodes            []nodeMetrics     `json:"nodes"`             // per-node breakdown
+	Timestamp        time.Time         `json:"timestamp"`         // capture time of the underlying samples
+	DataAgeSeconds   float64           `json:"data_age_seconds"`  // how stale the samples are
 }
 
 // GetMetrics returns cluster-wide metrics assembled from the latest per-node

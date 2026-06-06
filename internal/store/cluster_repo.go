@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/domain"
 	storedb "gitlab.ecoex.ir/a.biklari/dbctl/internal/store/db"
 )
 
@@ -62,6 +63,19 @@ type ClusterRepo interface {
 	StartScheduledRun(ctx context.Context, probeKey string, startedAt time.Time) (int64, error)
 	FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg, logOutput string) error
 	ListScheduledRuns(ctx context.Context, limit int) ([]*ScheduledRun, error)
+
+	// Recommendations written by the ANALYZER component.
+	UpsertRecommendations(ctx context.Context, clusterName, nodeHostname string, recs []domain.Recommendation) error
+	ListRecommendations(ctx context.Context, clusterName, nodeHostname string) ([]domain.Recommendation, error)
+	DeleteRecommendationsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
+	// Advisor per-node enrichment (PMM host metrics + status), written by ANALYZER.
+	UpsertAdvisorMeta(ctx context.Context, clusterName, nodeHostname string, hostMetrics, pmmStatus []byte) error
+	GetAdvisorMeta(ctx context.Context, clusterName, nodeHostname string) (hostMetrics, pmmStatus []byte, err error)
+
+	// Cross-process task trigger: HTTP SERVER requests, SCHEDULER claims.
+	RequestTaskTrigger(ctx context.Context, key string) error
+	ClaimTriggeredTasks(ctx context.Context) ([]string, error)
 
 	// TaskRepo covers the scheduler's task definitions, the new probe sample
 	// tables, reports, and the flat-table prunes (see task_repo.go).
@@ -219,6 +233,15 @@ func (r *pgClusterRepo) Delete(ctx context.Context, name string) error {
 	}
 	if n == 0 {
 		return fmt.Errorf("cluster %q: %w", name, ErrNotFound)
+	}
+	// Nodes cascade via FK, but the analyzer's outputs key by cluster name (no FK),
+	// so purge them explicitly to avoid orphaned rows. Best-effort: the cluster is
+	// already gone, so a cleanup failure must not fail the delete.
+	if _, err := r.pool.Exec(ctx, `DELETE FROM recommendations WHERE cluster_name = $1`, name); err != nil {
+		return fmt.Errorf("delete cluster: purging recommendations: %w", err)
+	}
+	if _, err := r.pool.Exec(ctx, `DELETE FROM advisor_node_meta WHERE cluster_name = $1`, name); err != nil {
+		return fmt.Errorf("delete cluster: purging advisor meta: %w", err)
 	}
 	return nil
 }
@@ -389,20 +412,20 @@ func (r *pgClusterRepo) ListVariableChanges(ctx context.Context, clusterName, no
 
 func (r *pgClusterRepo) InsertSlowQuerySnapshot(ctx context.Context, s *SlowQuerySnapshot) error {
 	return r.q.InsertSlowQuerySnapshot(ctx, storedb.InsertSlowQuerySnapshotParams{
-		ClusterName:         s.ClusterName,
-		NodeHostname:        s.NodeHostname,
-		SnapshotAt:          pgtype.Timestamptz{Time: s.SnapshotAt, Valid: true},
-		Digest:              s.Digest,
-		SchemaName:          textFromPtr(s.SchemaName),
-		QuerySample:         textFromPtr(s.QuerySample),
-		ExecCount:           int64FromPtr(s.ExecCount),
-		TotalLatencyMs:      float64FromPtr(s.TotalLatencyMs),
-		AvgLatencyMs:        float64FromPtr(s.AvgLatencyMs),
-		MaxLatencyMs:        float64FromPtr(s.MaxLatencyMs),
-		AvgRowsExamined:     float64FromPtr(s.AvgRowsExamined),
-		AvgRowsSent:         float64FromPtr(s.AvgRowsSent),
-		SumNoIndexUsed:      int64FromPtr(s.SumNoIndexUsed),
-		SumNoGoodIndexUsed:  int64FromPtr(s.SumNoGoodIndexUsed),
+		ClusterName:        s.ClusterName,
+		NodeHostname:       s.NodeHostname,
+		SnapshotAt:         pgtype.Timestamptz{Time: s.SnapshotAt, Valid: true},
+		Digest:             s.Digest,
+		SchemaName:         textFromPtr(s.SchemaName),
+		QuerySample:        textFromPtr(s.QuerySample),
+		ExecCount:          int64FromPtr(s.ExecCount),
+		TotalLatencyMs:     float64FromPtr(s.TotalLatencyMs),
+		AvgLatencyMs:       float64FromPtr(s.AvgLatencyMs),
+		MaxLatencyMs:       float64FromPtr(s.MaxLatencyMs),
+		AvgRowsExamined:    float64FromPtr(s.AvgRowsExamined),
+		AvgRowsSent:        float64FromPtr(s.AvgRowsSent),
+		SumNoIndexUsed:     int64FromPtr(s.SumNoIndexUsed),
+		SumNoGoodIndexUsed: int64FromPtr(s.SumNoGoodIndexUsed),
 	})
 }
 
@@ -972,4 +995,151 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+// ── Recommendations (written by ANALYZER, read by HTTP SERVER) ─────────────────
+
+// UpsertRecommendations replaces all recommendations for a (cluster, node) pair
+// with the freshly-computed set. Old rows are deleted first so stale findings
+// do not accumulate across analysis passes.
+func (r *pgClusterRepo) UpsertRecommendations(ctx context.Context, clusterName, nodeHostname string, recs []domain.Recommendation) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("recommendations upsert begin: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `DELETE FROM recommendations WHERE cluster_name=$1 AND node_hostname=$2`, clusterName, nodeHostname); err != nil {
+		return fmt.Errorf("recommendations delete: %w", err)
+	}
+
+	for _, rec := range recs {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO recommendations (cluster_name, node_hostname, analyzed_at, severity, category, object, message, suggested_action)
+			VALUES ($1, $2, now(), $3, $4, $5, $6, $7)`,
+			clusterName, nodeHostname, rec.Severity, rec.Category, rec.Object, rec.Message, rec.SuggestedAction,
+		); err != nil {
+			return fmt.Errorf("recommendations insert: %w", err)
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+// ListRecommendations returns the most recent analysis results for a (cluster, node) pair.
+func (r *pgClusterRepo) ListRecommendations(ctx context.Context, clusterName, nodeHostname string) ([]domain.Recommendation, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, cluster_name, node_hostname, analyzed_at, severity, category,
+		       COALESCE(object,''), message, COALESCE(suggested_action,'')
+		FROM   recommendations
+		WHERE  cluster_name=$1 AND node_hostname=$2
+		ORDER  BY analyzed_at DESC, id ASC`,
+		clusterName, nodeHostname,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("recommendations list: %w", err)
+	}
+	defer rows.Close()
+
+	var out []domain.Recommendation
+	for rows.Next() {
+		var rec domain.Recommendation
+		if err := rows.Scan(&rec.ID, &rec.ClusterName, &rec.NodeHostname, &rec.AnalyzedAt,
+			&rec.Severity, &rec.Category, &rec.Object, &rec.Message, &rec.SuggestedAction); err != nil {
+			return nil, fmt.Errorf("recommendations scan: %w", err)
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// DeleteRecommendationsBefore removes recommendation rows older than cutoff.
+func (r *pgClusterRepo) DeleteRecommendationsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM recommendations WHERE analyzed_at < $1`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("recommendations cleanup: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ── Advisor per-node enrichment ────────────────────────────────────────────────
+
+// UpsertAdvisorMeta stores the PMM host metrics + status blobs for a node,
+// replacing any previous row. nil blobs are stored as SQL NULL.
+func (r *pgClusterRepo) UpsertAdvisorMeta(ctx context.Context, clusterName, nodeHostname string, hostMetrics, pmmStatus []byte) error {
+	var hm, ps any
+	if len(hostMetrics) > 0 {
+		hm = hostMetrics
+	}
+	if len(pmmStatus) > 0 {
+		ps = pmmStatus
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO advisor_node_meta (cluster_name, node_hostname, analyzed_at, host_metrics, pmm_status)
+		VALUES ($1, $2, now(), $3, $4)
+		ON CONFLICT (cluster_name, node_hostname)
+		DO UPDATE SET analyzed_at = now(), host_metrics = EXCLUDED.host_metrics, pmm_status = EXCLUDED.pmm_status`,
+		clusterName, nodeHostname, hm, ps)
+	if err != nil {
+		return fmt.Errorf("advisor meta upsert: %w", err)
+	}
+	return nil
+}
+
+// GetAdvisorMeta returns the stored host metrics + PMM status JSON blobs for a
+// node. Returns (nil, nil, nil) when no row exists.
+func (r *pgClusterRepo) GetAdvisorMeta(ctx context.Context, clusterName, nodeHostname string) (hostMetrics, pmmStatus []byte, err error) {
+	row := r.pool.QueryRow(ctx, `
+		SELECT host_metrics, pmm_status
+		FROM   advisor_node_meta
+		WHERE  cluster_name = $1 AND node_hostname = $2`,
+		clusterName, nodeHostname)
+	var hm, ps []byte
+	switch scanErr := row.Scan(&hm, &ps); {
+	case errors.Is(scanErr, pgx.ErrNoRows):
+		return nil, nil, nil
+	case scanErr != nil:
+		return nil, nil, fmt.Errorf("advisor meta get: %w", scanErr)
+	}
+	return hm, ps, nil
+}
+
+// ── Cross-process task trigger ─────────────────────────────────────────────────
+
+// RequestTaskTrigger marks a task for immediate execution by the scheduler
+// process. Returns ErrNotFound when the task key does not exist.
+func (r *pgClusterRepo) RequestTaskTrigger(ctx context.Context, key string) error {
+	tag, err := r.pool.Exec(ctx,
+		`UPDATE scheduled_task_definitions SET trigger_requested_at = now() WHERE probe_key = $1`, key)
+	if err != nil {
+		return fmt.Errorf("request task trigger: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClaimTriggeredTasks atomically returns and clears the set of tasks whose
+// trigger was requested since the last claim. Safe under concurrent schedulers:
+// the UPDATE ... RETURNING claims each row exactly once.
+func (r *pgClusterRepo) ClaimTriggeredTasks(ctx context.Context) ([]string, error) {
+	rows, err := r.pool.Query(ctx,
+		`UPDATE scheduled_task_definitions
+		 SET    trigger_requested_at = NULL
+		 WHERE  trigger_requested_at IS NOT NULL
+		 RETURNING probe_key`)
+	if err != nil {
+		return nil, fmt.Errorf("claim triggered tasks: %w", err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, fmt.Errorf("claim triggered scan: %w", err)
+		}
+		keys = append(keys, k)
+	}
+	return keys, rows.Err()
 }

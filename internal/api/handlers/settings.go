@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/crypto"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/pmm"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/crypto"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // SettingsHandler manages application-level settings (currently the optional PMM

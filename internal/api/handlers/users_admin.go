@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/auth"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/auth"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // AccountHandler serves /api/v1/admin/users/* — management of dbctl login

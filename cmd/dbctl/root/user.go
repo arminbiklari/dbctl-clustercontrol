@@ -10,9 +10,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/users"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
 )
 
 func userCmd() *cobra.Command {
@@ -190,10 +190,16 @@ func clusterMgmtClient(clusterName string) (*mysqlclient.NodeClient, error) {
 	}
 	defer credentials.ZeroBytes(mgmtPwd)
 
-	var target *struct{ Hostname, Host string; Port int }
+	var target *struct {
+		Hostname, Host string
+		Port           int
+	}
 	for _, n := range c.Nodes {
 		if target == nil || n.ProxySQLReaderWeight < target.Port {
-			target = &struct{ Hostname, Host string; Port int }{n.Hostname, n.Host, n.ProxySQLReaderWeight}
+			target = &struct {
+				Hostname, Host string
+				Port           int
+			}{n.Hostname, n.Host, n.ProxySQLReaderWeight}
 		}
 	}
 	if len(c.Nodes) == 0 {

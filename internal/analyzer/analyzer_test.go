@@ -1,10 +1,11 @@
-package handlers
+package analyzer
 
 import (
 	"strings"
 	"testing"
 	"time"
 
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/domain"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 )
 
@@ -19,8 +20,6 @@ func TestPMMSanitizeToken(t *testing.T) {
 		{"db-primary.wallex.internal", "db-primary.wallex.internal"},
 		{"10.0.0.1", "10.0.0.1"},
 		{"replica-01", "replica-01"},
-		// special characters stripped to prevent PromQL injection;
-		// alphanumerics, '-', '_', '.' are kept — dashes in DROP TABLE-- are kept
 		{"host'; DROP TABLE--", "hostDROPTABLE--"},
 		{"host name", "hostname"},
 		{"(brackets)", "brackets"},
@@ -78,7 +77,6 @@ func TestPMMNodeSelector(t *testing.T) {
 	})
 
 	t.Run("dots not backslash-escaped — PromQL constraint", func(t *testing.T) {
-		// PromQL regex literals do not support \. — dots must be unescaped.
 		sel := pmmNodeSelector("db.wallex.internal")
 		if sel == "" {
 			t.Fatal("selector should not be empty")
@@ -116,7 +114,7 @@ func TestIsPrefix(t *testing.T) {
 func TestSortRecommendations(t *testing.T) {
 	t.Parallel()
 
-	input := []Recommendation{
+	input := []domain.Recommendation{
 		{Severity: "info", Category: "growth"},
 		{Severity: "critical", Category: "security_account"},
 		{Severity: "warning", Category: "unused_index"},
@@ -253,7 +251,6 @@ func TestTopTablesBy(t *testing.T) {
 	if !startsWith(topReads[0], "a.t3") {
 		t.Errorf("top-read[0] should be a.t3, got %q", topReads[0])
 	}
-	// Zero-metric table must not appear.
 	for _, s := range topTablesBy(tables, func(t workloadTable) int64 { return t.writes }, 5) {
 		if startsWith(s, "a.t4") {
 			t.Error("zero-write table must not appear in top writes")
@@ -268,14 +265,14 @@ func startsWith(s, prefix string) bool {
 func TestPMMStatusNote(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		status  PMMStatus
+		status  domain.PMMStatus
 		host    string
 		wantSub string
 	}{
-		{PMMStatus{Configured: false}, "db1", "not configured"},
-		{PMMStatus{Configured: true, AnalyzerEnabled: false}, "db1", "Turn on"},
-		{PMMStatus{Configured: true, AnalyzerEnabled: true, MatchedSeries: false, LookbackDays: 7}, "db1", "no metrics matched"},
-		{PMMStatus{Configured: true, AnalyzerEnabled: true, MatchedSeries: true, LookbackDays: 7}, "db1", "active"},
+		{domain.PMMStatus{Configured: false}, "db1", "not configured"},
+		{domain.PMMStatus{Configured: true, AnalyzerEnabled: false}, "db1", "Turn on"},
+		{domain.PMMStatus{Configured: true, AnalyzerEnabled: true, MatchedSeries: false, LookbackDays: 7}, "db1", "no metrics matched"},
+		{domain.PMMStatus{Configured: true, AnalyzerEnabled: true, MatchedSeries: true, LookbackDays: 7}, "db1", "active"},
 	}
 	for _, tc := range cases {
 		note := pmmStatusNote(&tc.status, tc.host)
@@ -301,7 +298,6 @@ func containsSub(s, sub string) bool {
 }
 
 // ── growth logic unit tests ───────────────────────────────────────────────────
-// These exercise the same algorithm as analyzeGrowth without needing a repo.
 
 func TestGrowthLogic(t *testing.T) {
 	t.Parallel()
@@ -329,7 +325,7 @@ func TestGrowthLogic(t *testing.T) {
 	t.Run("below absolute threshold (< 50 MB delta)", func(t *testing.T) {
 		recs := applyGrowthLogic([]*store.TableStatSnapshot{
 			makeSnap("db", "t1", old, 200*1024*1024),
-			makeSnap("db", "t1", now, 230*1024*1024), // +30 MB, 15% — below 50 MB floor
+			makeSnap("db", "t1", now, 230*1024*1024),
 		}, "")
 		if len(recs) != 0 {
 			t.Errorf("below absolute threshold: want 0 recs, got %d", len(recs))
@@ -339,7 +335,7 @@ func TestGrowthLogic(t *testing.T) {
 	t.Run("below ratio threshold (< 20%)", func(t *testing.T) {
 		recs := applyGrowthLogic([]*store.TableStatSnapshot{
 			makeSnap("db", "t1", old, 500*1024*1024),
-			makeSnap("db", "t1", now, 595*1024*1024), // +95 MB, 19% — below 20% ratio
+			makeSnap("db", "t1", now, 595*1024*1024),
 		}, "")
 		if len(recs) != 0 {
 			t.Errorf("below ratio threshold: want 0 recs, got %d", len(recs))
@@ -349,7 +345,7 @@ func TestGrowthLogic(t *testing.T) {
 	t.Run("growth recommendation when both thresholds met", func(t *testing.T) {
 		recs := applyGrowthLogic([]*store.TableStatSnapshot{
 			makeSnap("db", "t1", old, 200*1024*1024),
-			makeSnap("db", "t1", now, 300*1024*1024), // +100 MB, 50%
+			makeSnap("db", "t1", now, 300*1024*1024),
 		}, "")
 		if len(recs) != 1 {
 			t.Fatalf("want 1 rec, got %d", len(recs))
@@ -379,10 +375,10 @@ func TestGrowthLogic(t *testing.T) {
 	})
 }
 
-// applyGrowthLogic extracts the core growth-detection algorithm from
-// AdvisorHandler.analyzeGrowth so it can be tested without a repo or MySQL.
-func applyGrowthLogic(snaps []*store.TableStatSnapshot, dbFilter string) []Recommendation {
-	var recs []Recommendation
+// applyGrowthLogic extracts the core growth-detection algorithm for unit testing
+// without a repo or MySQL connection.
+func applyGrowthLogic(snaps []*store.TableStatSnapshot, dbFilter string) []domain.Recommendation {
+	var recs []domain.Recommendation
 	if len(snaps) == 0 {
 		return recs
 	}
@@ -415,7 +411,7 @@ func applyGrowthLogic(snaps []*store.TableStatSnapshot, dbFilter string) []Recom
 		if delta <= advGrowthMinBytes || oldSize == 0 || float64(delta)/float64(oldSize) < advGrowthRatio {
 			continue
 		}
-		recs = append(recs, Recommendation{
+		recs = append(recs, domain.Recommendation{
 			Severity: "info",
 			Category: "growth",
 			Object:   obj,
@@ -430,7 +426,6 @@ func applyGrowthLogic(snaps []*store.TableStatSnapshot, dbFilter string) []Recom
 func TestMissingIndexScoring(t *testing.T) {
 	t.Parallel()
 
-	// score = noIndexUsed * avgLatencyMs — highest score wins
 	makeSnap := func(noIdx int64, avgLat float64) *store.SlowQuerySnapshot {
 		sample := "SELECT * FROM t WHERE x = ?"
 		schema := "db"
@@ -444,12 +439,11 @@ func TestMissingIndexScoring(t *testing.T) {
 	}
 
 	snaps := []*store.SlowQuerySnapshot{
-		makeSnap(100, 5.0),   // score 500
-		makeSnap(10, 100.0),  // score 1000 — should rank higher
-		makeSnap(0, 200.0),   // score 0 — no-index not set, but might be full scan
+		makeSnap(100, 5.0),
+		makeSnap(10, 100.0),
+		makeSnap(0, 200.0),
 	}
 
-	// The score function mirrors analyzeMissingIndexes
 	score := func(s *store.SlowQuerySnapshot) float64 {
 		return float64(derefInt(s.SumNoIndexUsed)) * derefFloat(s.AvgLatencyMs)
 	}
@@ -462,7 +456,6 @@ func TestMissingIndexScoring(t *testing.T) {
 	if score(snaps[2]) != 0 {
 		t.Errorf("score[2] want 0, got %v", score(snaps[2]))
 	}
-	// snaps[1] must rank before snaps[0]
 	if score(snaps[1]) <= score(snaps[0]) {
 		t.Error("high-latency no-index query should outrank low-latency one")
 	}
@@ -497,7 +490,6 @@ func TestApplyLockAnalysisNoData(t *testing.T) {
 
 func TestApplyLockAnalysisDeadlockStorm(t *testing.T) {
 	t.Parallel()
-	// 120 samples × 5 deadlocks each over 1 hour = ~600 DL/hr → critical
 	snaps := makeSnapsWithDeadlocks("host1", 120, 5, 0)
 	recs := applyLockAnalysis("host1", snaps, nil)
 	if len(recs) != 1 {
@@ -516,8 +508,6 @@ func TestApplyLockAnalysisDeadlockStorm(t *testing.T) {
 
 func TestApplyLockAnalysisFrequentDeadlocks(t *testing.T) {
 	t.Parallel()
-	// 3 deadlocks spread over ~2 hours → ~1.5 DL/hr → warning (> 1 but ≤ 10).
-	// Build 240 samples (30s apart = 2 hours), only first 3 have delta=1.
 	count := 240
 	snaps := make([]*store.LockSnapshot, count)
 	base := time.Now().Add(-time.Duration(count) * 30 * time.Second)
@@ -547,7 +537,6 @@ func TestApplyLockAnalysisFrequentDeadlocks(t *testing.T) {
 
 func TestApplyLockAnalysisNoDeadlocksBelowThreshold(t *testing.T) {
 	t.Parallel()
-	// 0 deadlocks → no deadlock rec
 	snaps := makeSnapsWithDeadlocks("host1", 120, 0, 0)
 	recs := applyLockAnalysis("host1", snaps, nil)
 	for _, r := range recs {
@@ -559,7 +548,6 @@ func TestApplyLockAnalysisNoDeadlocksBelowThreshold(t *testing.T) {
 
 func TestApplyLockAnalysisChronicContention(t *testing.T) {
 	t.Parallel()
-	// 60 of 120 samples have blocked_trx=1 → 50% → warning lock_wait
 	snaps := make([]*store.LockSnapshot, 120)
 	base := time.Now().Add(-1 * time.Hour)
 	for i := range snaps {
@@ -588,7 +576,6 @@ func TestApplyLockAnalysisChronicContention(t *testing.T) {
 
 func TestApplyLockAnalysisContentionBelowThreshold(t *testing.T) {
 	t.Parallel()
-	// 10% of samples blocked → below 20% threshold → no chronic contention rec
 	snaps := make([]*store.LockSnapshot, 100)
 	base := time.Now().Add(-1 * time.Hour)
 	for i := range snaps {
@@ -675,7 +662,6 @@ func TestApplyLockAnalysisQueryTruncation(t *testing.T) {
 		t.Fatal("want rec for truncation test")
 	}
 	action := recs[0].SuggestedAction
-	// The action should contain truncated query (120 chars + ellipsis), not the full 150-char string
 	if strings.Contains(action, longQuery) {
 		t.Errorf("suggested action should truncate 150-char query, but got full string")
 	}
@@ -686,13 +672,12 @@ func TestApplyLockAnalysisQueryTruncation(t *testing.T) {
 
 func TestApplyLockAnalysisDuplicateBlockers(t *testing.T) {
 	t.Parallel()
-	// Same blocker (PID 10) blocking two waiters — should only emit one finding
 	waits := []store.LockWait{
 		{BlockerPID: 10, WaiterPID: 20, Schema: "db", Table: "t1", WaitAgeSec: 2, BlockerQuery: "q"},
 		{BlockerPID: 10, WaiterPID: 21, Schema: "db", Table: "t2", WaitAgeSec: 3, BlockerQuery: "q"},
 	}
 	recs := applyLockAnalysis("host1", nil, waits)
-	var lockWaitRecs []Recommendation
+	var lockWaitRecs []domain.Recommendation
 	for _, r := range recs {
 		if r.Category == "lock_wait" {
 			lockWaitRecs = append(lockWaitRecs, r)
@@ -705,7 +690,6 @@ func TestApplyLockAnalysisDuplicateBlockers(t *testing.T) {
 
 func TestApplyLockAnalysisTableNameNoSchema(t *testing.T) {
 	t.Parallel()
-	// When Table is empty, object should just be Schema
 	waits := []store.LockWait{
 		{BlockerPID: 1, WaiterPID: 2, Schema: "mydb", Table: "", WaitAgeSec: 1, BlockerQuery: "q"},
 	}

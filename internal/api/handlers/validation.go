@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"regexp"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // Input length bounds (CWE-20). Generous enough for legitimate values, tight

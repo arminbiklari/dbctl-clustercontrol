@@ -9,8 +9,8 @@ import (
 	"time"
 
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/auth"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/auth"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // enrichAuditCtx is a convenience helper that adds key/value details when the

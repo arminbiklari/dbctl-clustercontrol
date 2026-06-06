@@ -11,11 +11,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/credentials"
-	"gitlab.ecoex.ir/a.biklari/dbctl/internal/logger"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/users"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
 // UserHandler handles /api/v1/clusters/{cluster}/users/* endpoints.
@@ -83,11 +83,11 @@ func (h *UserHandler) Grants(w http.ResponseWriter, r *http.Request) {
 }
 
 type createUserRequest struct {
-	Username           string               `json:"username"`
-	Host               string               `json:"host"`
-	Password           string               `json:"password"`
+	Username           string                `json:"username"`
+	Host               string                `json:"host"`
+	Password           string                `json:"password"`
 	Privileges         []users.PrivilegeSpec `json:"privileges"`
-	MaxUserConnections int                  `json:"max_user_connections"`
+	MaxUserConnections int                   `json:"max_user_connections"`
 }
 
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +165,7 @@ func (h *UserHandler) Drop(w http.ResponseWriter, r *http.Request) {
 }
 
 type grantRequest struct {
-	Host       string               `json:"host"`
+	Host       string                `json:"host"`
 	Privileges []users.PrivilegeSpec `json:"privileges"`
 }
 

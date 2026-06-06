@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/golang-migrate/migrate/v4"
 	pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"
@@ -85,6 +86,47 @@ func Migrate(_ context.Context, pool *Pool) error {
 		}
 
 		return fmt.Errorf("running migrations: %w", upErr)
+	}
+}
+
+// SchemaReady reports whether the database is migrated to the latest embedded
+// version and not in a dirty state. Used by non-migrating components (scheduler,
+// analyzer) to confirm the migrating component (httpserver) has finished before
+// they query application tables.
+func SchemaReady(ctx context.Context, pool *Pool) (bool, error) {
+	var version int64
+	var dirty bool
+	err := pool.QueryRow(ctx, `SELECT version, dirty FROM schema_migrations LIMIT 1`).Scan(&version, &dirty)
+	if err != nil {
+		// Table absent (migrations not started yet) is "not ready", not a hard error.
+		return false, nil
+	}
+	if dirty {
+		return false, nil
+	}
+	return uint(version) >= latestMigrationVersion(), nil
+}
+
+// WaitForSchema blocks until SchemaReady returns true or ctx is cancelled. It is
+// the gate for components that do not run migrations themselves: exactly one
+// component (httpserver) calls Migrate; the rest wait here so they never query a
+// half-migrated schema and never race the migration's advisory lock.
+func WaitForSchema(ctx context.Context, pool *Pool) error {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		ready, err := SchemaReady(ctx, pool)
+		if err != nil {
+			return err
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
 	}
 }
 
