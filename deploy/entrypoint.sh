@@ -1,37 +1,115 @@
-#!/bin/sh
-set -e
+#!/bin/bash
+# Omnibus container entrypoint.
+# Runs once before supervisord takes over:
+#   1. Auto-generate secrets (encryption key, API key) — persisted in /data.
+#   2. Bootstrap PostgreSQL + TimescaleDB on first boot.
+#   3. Exec supervisord.
 
-# ── Sync passwords ──────────────────────────────────────────────────────────
-# DBCTL_DB_PASSWORD controls both PostgreSQL and dbctld.
-export POSTGRES_PASSWORD="${DBCTL_DB_PASSWORD:-${POSTGRES_PASSWORD:-changeme}}"
-export POSTGRES_USER="${DBCTL_DB_USER:-dbctld}"
-export POSTGRES_DB="${DBCTL_DB_NAME:-dbctld}"
-export PGDATA="${PGDATA:-/var/lib/postgresql/data}"
+set -euo pipefail
 
-# ── Initialise PostgreSQL data directory ───────────────────────────────────
-if [ ! -s "${PGDATA}/PG_VERSION" ]; then
+PG_BIN=/usr/lib/postgresql/16/bin
+PGDATA="${PGDATA:-/data/postgres}"
+DB_NAME="${DBCTL_DB_NAME:-dbctld}"
+DB_USER="${DBCTL_DB_USER:-postgres}"
+
+# ── 1. Auto-generate secrets persisted across restarts ────────────────────────
+
+# Encryption key — stored in /data/dbctld.key so credentials encrypted with it
+# remain readable after container restarts.
+if [ -z "${DBCTL_ENCRYPTION_KEY:-}" ]; then
+    KEYFILE="/data/dbctld.key"
+    if [ -f "$KEYFILE" ]; then
+        DBCTL_ENCRYPTION_KEY="$(cat "$KEYFILE")"
+    else
+        DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+        echo "$DBCTL_ENCRYPTION_KEY" > "$KEYFILE"
+        chmod 600 "$KEYFILE"
+        echo "==> Generated new encryption key → ${KEYFILE}"
+    fi
+    export DBCTL_ENCRYPTION_KEY
+fi
+
+# JWT secret — persisted so user sessions survive restarts.
+if [ -z "${DBCTL_SERVER_JWT_SECRET:-}" ]; then
+    JWTFILE="/data/dbctld_jwt_secret"
+    if [ -f "$JWTFILE" ]; then
+        DBCTL_SERVER_JWT_SECRET="$(cat "$JWTFILE")"
+    else
+        DBCTL_SERVER_JWT_SECRET="$(openssl rand -base64 48)"
+        echo "$DBCTL_SERVER_JWT_SECRET" > "$JWTFILE"
+        chmod 600 "$JWTFILE"
+    fi
+    export DBCTL_SERVER_JWT_SECRET
+fi
+
+# Machine API key — printed to logs every boot (stateless; user reads via docker logs).
+if [ -z "${DBCTL_SERVER_API_KEY:-}" ]; then
+    DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+    export DBCTL_SERVER_API_KEY
+fi
+echo "==> Machine API key (X-API-Key header): ${DBCTL_SERVER_API_KEY}"
+
+# DB password — auto-generate if not set, persist for PG user creation.
+if [ -z "${DBCTL_DB_PASSWORD:-}" ]; then
+    PWFILE="/data/dbctld_db_password"
+    if [ -f "$PWFILE" ]; then
+        DBCTL_DB_PASSWORD="$(cat "$PWFILE")"
+    else
+        DBCTL_DB_PASSWORD="$(openssl rand -base64 24)"
+        echo "$DBCTL_DB_PASSWORD" > "$PWFILE"
+        chmod 600 "$PWFILE"
+        echo "==> Generated PostgreSQL password → ${PWFILE}"
+    fi
+    export DBCTL_DB_PASSWORD
+fi
+
+# ── 2. Bootstrap PostgreSQL + TimescaleDB on first boot ───────────────────────
+
+install -d -o postgres -g postgres "$PGDATA"
+
+if [ ! -f "${PGDATA}/PG_VERSION" ]; then
     echo "==> Initialising PostgreSQL data directory at ${PGDATA}..."
-    install -d -o postgres -g postgres "${PGDATA}"
-    su -s /bin/sh postgres -c \
-        "initdb -D ${PGDATA} --encoding=UTF8 --locale=C --username=${POSTGRES_USER}"
 
-    # Write pg_hba.conf to allow local connections without a password check.
+    gosu postgres "$PG_BIN/initdb" \
+        -D "$PGDATA" \
+        --encoding=UTF8 \
+        --locale=C \
+        --username="$DB_USER"
+
+    # Enable TimescaleDB before first start.
+    echo "shared_preload_libraries = 'timescaledb'" >> "${PGDATA}/postgresql.conf"
+
+    # Allow local connections without password during init, then switch to md5.
     cat > "${PGDATA}/pg_hba.conf" <<EOF
 local   all             all                                     trust
 host    all             all             127.0.0.1/32            md5
 host    all             all             ::1/128                 md5
 EOF
 
-    # Start Postgres briefly to create the database and set the password.
-    su -s /bin/sh postgres -c "pg_ctl -D ${PGDATA} -w start"
-    psql -U "${POSTGRES_USER}" -c \
-        "ALTER USER ${POSTGRES_USER} WITH PASSWORD '${POSTGRES_PASSWORD}';" || true
-    psql -U "${POSTGRES_USER}" -c \
-        "CREATE DATABASE ${POSTGRES_DB};" 2>/dev/null || true
-    su -s /bin/sh postgres -c "pg_ctl -D ${PGDATA} -w stop"
-    echo "==> PostgreSQL initialised."
+    echo "==> Starting PostgreSQL briefly for first-time setup..."
+    gosu postgres "$PG_BIN/pg_ctl" -D "$PGDATA" -w start
+
+    # Create database + extension.
+    gosu postgres psql -v ON_ERROR_STOP=1 <<-EOSQL
+        ALTER USER ${DB_USER} WITH PASSWORD '${DBCTL_DB_PASSWORD}';
+        CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};
+        \connect ${DB_NAME}
+        CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;
+EOSQL
+
+    # Switch to md5 auth now that the user has a password.
+    cat > "${PGDATA}/pg_hba.conf" <<EOF
+local   all             all                                     md5
+host    all             all             127.0.0.1/32            md5
+host    all             all             ::1/128                 md5
+EOF
+
+    gosu postgres "$PG_BIN/pg_ctl" -D "$PGDATA" -w stop
+    echo "==> PostgreSQL + TimescaleDB initialised."
+else
+    echo "==> PostgreSQL data directory exists — skipping init."
 fi
 
-# ── Start all services via supervisord ─────────────────────────────────────
-echo "==> Starting dbctld-omnibus (PostgreSQL + nginx + dbctld)..."
-exec /usr/bin/supervisord -c /etc/supervisord.conf
+# ── 3. Hand off to supervisord ─────────────────────────────────────────────────
+echo "==> Starting dbctld-omnibus (PostgreSQL + nginx + httpserver + scheduler + analyzer)..."
+exec /usr/bin/supervisord -c /etc/supervisor/supervisord.conf

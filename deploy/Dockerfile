@@ -1,18 +1,17 @@
-# All-in-one dbctld image — PostgreSQL + nginx + dbctld in a single container.
-# Designed for quick single-host deployments (like GitLab's Omnibus package).
-# For production scale-out use the multi-service docker-compose.yml at the repo root.
+# All-in-one dbctld image — PostgreSQL 16 + TimescaleDB 2 + nginx + dbctld.
+# Designed for single-host deployments (GitLab Omnibus style).
+# Zero required env vars — secrets are auto-generated on first boot and
+# persisted in the /data volume.
 #
-# Usage:
+# Build:
 #   docker build -t dbctld-omnibus -f deploy/Dockerfile .
-#   docker run -d \
-#     -p 80:80 -p 8081:8081 \
-#     -e DBCTL_DB_PASSWORD=changeme \
-#     -e DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
-#     -v dbctld-data:/var/lib/postgresql/data \
-#     dbctld-omnibus
+#
+# Run:
+#   docker run -d -p 80:80 -v dbctld-data:/data dbctld-omnibus
+#   docker logs dbctld 2>&1 | grep "INITIAL ADMIN"   # get first-boot password
 
-# ── Stage 1: Build React frontend ────────────────────────────────────────────
-FROM node:20-alpine AS frontend-builder
+# ── Stage 1: Build React frontend ─────────────────────────────────────────────
+FROM node:20 AS frontend-builder
 
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
@@ -20,83 +19,98 @@ RUN npm ci
 COPY frontend .
 RUN npm run build
 
-# ── Stage 2: Build Go binary ──────────────────────────────────────────────────
-FROM golang:1.23-alpine AS backend-builder
+# ── Stage 2: Build Go binary ───────────────────────────────────────────────────
+FROM golang:1.23 AS backend-builder
 
 WORKDIR /app
-RUN apk add --no-cache git
-
 COPY go.mod go.sum ./
 RUN go mod download
-
 COPY . .
 COPY --from=frontend-builder /app/frontend/dist ./web/static
 
+ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=linux go build \
-    -ldflags="-w -s -X main.version=${VERSION:-dev}" \
+    -ldflags="-w -s -X main.version=${VERSION}" \
     -o /app/dbctld \
     ./cmd/dbctld
 
-# ── Stage 3: All-in-one runtime ───────────────────────────────────────────────
-# Base: PostgreSQL 16 official image (Debian-slim) for a stable, well-supported pg.
-FROM postgres:16-alpine
+# ── Stage 3: Debian runtime with PostgreSQL 16 + TimescaleDB 2 + nginx ────────
+FROM debian:bookworm-slim
 
 LABEL org.opencontainers.image.title="dbctld-omnibus" \
-      org.opencontainers.image.description="dbctld all-in-one: PostgreSQL + nginx + httpserver + scheduler + analyzer" \
-      org.opencontainers.image.source="https://github.com/your-org/dbctl" \
+      org.opencontainers.image.description="dbctld: PostgreSQL 16 + TimescaleDB 2 + nginx — single container" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-# supervisord manages 5 processes:
-#   postgres    → PostgreSQL config store
-#   httpserver  → HTTP API + React UI (only HTTP-exposed component, port 8081)
-#   scheduler   → background data collection (no HTTP)
-#   analyzer    → performance recommendation engine (no HTTP)
-#   nginx       → serves React GUI + proxies /api to httpserver (port 80)
-RUN apk add --no-cache nginx supervisor ca-certificates tzdata wget curl && \
-    mkdir -p /run/nginx /etc/supervisor.d /var/log/supervisor \
-             /etc/dbctl /var/log/dbctl /var/log/nginx && \
-    mkdir -p /data/dbctl/tls && chmod 700 /data/dbctl/tls
+# Install PostgreSQL 16 (from PGDG apt) + TimescaleDB 2 (from TimescaleDB apt)
+# + nginx + supervisor in one layer.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        gnupg curl ca-certificates lsb-release gosu openssl tzdata \
+    && \
+    # PGDG apt repository
+    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+        | gpg --dearmor -o /usr/share/keyrings/postgresql.gpg && \
+    echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] \
+        https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
+        > /etc/apt/sources.list.d/pgdg.list && \
+    # TimescaleDB apt repository
+    curl -fsSL https://packagecloud.io/timescale/timescaledb/gpgkey \
+        | gpg --dearmor -o /usr/share/keyrings/timescaledb.gpg && \
+    echo "deb [signed-by=/usr/share/keyrings/timescaledb.gpg] \
+        https://packagecloud.io/timescale/timescaledb/debian/ bookworm main" \
+        > /etc/apt/sources.list.d/timescaledb.list && \
+    apt-get update && apt-get install -y --no-install-recommends \
+        postgresql-16 \
+        timescaledb-2-postgresql-16 \
+        nginx \
+        supervisor \
+    && \
+    # Clean up apt cache to keep image lean
+    apt-get clean && rm -rf /var/lib/apt/lists/* && \
+    # Runtime directories
+    mkdir -p \
+        /run/supervisor \
+        /var/log/supervisor \
+        /var/log/dbctl \
+        /var/log/nginx \
+        /etc/dbctl \
+        /data && \
+    chmod 700 /data
 
-# Copy compiled binary.
-COPY --from=backend-builder /app/dbctld /usr/local/bin/dbctld
+# ── Postgres user owns the data directory ─────────────────────────────────────
+RUN chown postgres:postgres /data
 
-# Copy config templates.
-COPY config/config.example.yaml /etc/dbctl/config.yaml.example
-COPY deploy/config.yaml         /etc/dbctl/config.yaml
-COPY deploy/nginx.conf          /etc/nginx/nginx.conf
-COPY deploy/supervisord.conf    /etc/supervisord.conf
-COPY deploy/entrypoint.sh       /entrypoint.sh
-COPY deploy/wait-for-pg.sh      /usr/local/bin/wait-for-pg.sh
-RUN chmod +x /entrypoint.sh /usr/local/bin/wait-for-pg.sh
+# ── Copy binary and config files ──────────────────────────────────────────────
+COPY --from=backend-builder /app/dbctld         /usr/local/bin/dbctld
+COPY config/config.example.yaml                 /etc/dbctl/config.yaml.example
+COPY deploy/config.yaml                         /etc/dbctl/config.yaml
+COPY deploy/nginx.conf                          /etc/nginx/nginx.conf
+COPY deploy/supervisord.conf                    /etc/supervisor/supervisord.conf
+COPY deploy/entrypoint.sh                       /entrypoint.sh
+RUN chmod +x /entrypoint.sh
 
-# ── PostgreSQL settings ───────────────────────────────────────────────────────
-ENV POSTGRES_DB=dbctld \
-    POSTGRES_USER=dbctld \
-    POSTGRES_PASSWORD=changeme \
-    PGDATA=/var/lib/postgresql/data
-
-# ── dbctld settings ───────────────────────────────────────────────────────────
-ENV DBCTL_DB_HOST=127.0.0.1 \
+# ── Environment defaults ───────────────────────────────────────────────────────
+# All secrets are auto-generated on first boot if not set here.
+# PGDATA under /data so a single volume mount covers both PG data and secrets.
+ENV PGDATA=/data/postgres \
+    DBCTL_DB_HOST=127.0.0.1 \
     DBCTL_DB_PORT=5432 \
     DBCTL_DB_NAME=dbctld \
-    DBCTL_DB_USER=dbctld \
-    DBCTL_DB_PASSWORD=changeme \
+    DBCTL_DB_USER=postgres \
+    DBCTL_DB_PASSWORD="" \
     DBCTL_ENCRYPTION_KEY="" \
-    # REQUIRED at runtime — no default intentionally.
-    # Pass: -e DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
     DBCTL_SERVER_API_KEY="" \
-    # TLS auto-cert dir: self-signed cert is stored here when tls_enabled=true
-    # and no cert/key paths are configured. Mount a volume to persist across restarts.
-    DBCTL_SERVER_TLS_AUTO_CERT_DIR=/data/dbctl/tls \
+    DBCTL_SERVER_JWT_SECRET="" \
     CONFIG_PATH=/etc/dbctl/config.yaml \
     LOG_LEVEL=info \
-    LOG_FORMAT=json
+    LOG_FORMAT=json \
+    TZ=UTC
 
-VOLUME ["/var/lib/postgresql/data", "/var/log/dbctl", "/var/log/nginx", "/data/dbctl/tls"]
+# Single volume covers PG data + auto-generated secrets + TLS certs
+VOLUME ["/data"]
 
-EXPOSE 80 8081 5432
+EXPOSE 80
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=5 \
-    CMD wget -qO- http://localhost:8081/api/v1/health || exit 1
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=5 \
+    CMD curl -sf http://localhost/api/v1/health | grep -q ok || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]

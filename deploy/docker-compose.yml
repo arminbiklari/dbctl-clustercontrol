@@ -1,6 +1,13 @@
-# Single-container deployment using the omnibus image.
-# All components (PostgreSQL, nginx, dbctld) run inside one container.
-# For multi-container production setup use the docker-compose.yml at the repo root.
+# Single-container omnibus deployment.
+# PostgreSQL 16 + TimescaleDB 2 + nginx + dbctld — all in one image.
+#
+# Quickstart (zero required env vars):
+#   docker compose up -d
+#   docker compose logs | grep "INITIAL ADMIN"   # first-boot admin password
+#   open http://localhost
+#
+# All secrets are auto-generated on first boot and persisted in the
+# dbctld-data volume. To use your own, set them in .env (copy from .env.example).
 
 services:
   dbctld:
@@ -8,26 +15,24 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
     image: dbctld-omnibus:latest
-    container_name: dbctld-omnibus
+    container_name: dbctld
     ports:
-      - "80:80"       # nginx reverse proxy (UI + API)
-      - "8081:8081"   # dbctld API direct access
+      - "80:80"
     env_file:
-      - .env
-    environment:
-      DBCTL_DB_HOST: "127.0.0.1"
-      PGDATA: /var/lib/postgresql/data
+      - path: .env
+        required: false   # optional — all vars have auto-generated defaults
     volumes:
-      - dbctld-pg:/var/lib/postgresql/data
-      - dbctld-logs:/var/log/dbctl
+      # Single volume: PostgreSQL data + auto-generated secrets + TLS certs.
+      - dbctld-data:/data
+      # Override config (optional):
+      # - ./config.yaml:/etc/dbctl/config.yaml:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8081/api/v1/health"]
+      test: ["CMD", "curl", "-sf", "http://localhost/api/v1/health"]
       interval: 30s
       timeout: 10s
-      start_period: 45s
+      start_period: 60s
       retries: 5
 
 volumes:
-  dbctld-pg:
-  dbctld-logs:
+  dbctld-data:
