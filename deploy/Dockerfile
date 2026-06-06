@@ -1,4 +1,4 @@
-# All-in-one dbctld image — PostgreSQL 16 + TimescaleDB 2 + nginx + dbctld.
+# All-in-one dbctld image — PostgreSQL 17 + TimescaleDB 2 + nginx + dbctld.
 # Designed for single-host deployments (GitLab Omnibus style).
 # Zero required env vars — secrets are auto-generated on first boot and
 # persisted in the /data volume.
@@ -26,7 +26,8 @@ WORKDIR /app
 
 # Use internal Go module proxy; fall back to direct if not found.
 ENV GOPROXY=https://artifact.ecoex.ir/repository/phinix-go-proxy/,direct \
-    GONOSUMDB=* \
+    GOSUMDB=off \
+    GOPRIVATE=gitlab.ecoex.ir/* \
     GOFLAGS=-mod=mod
 
 COPY go.mod go.sum ./
@@ -72,6 +73,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && \
     # Clean up apt cache to keep image lean
     apt-get clean && rm -rf /var/lib/apt/lists/* && \
+    # Unprivileged user for the Go components (httpserver/scheduler/analyzer).
+    adduser --system --no-create-home --uid 1000 --group dbctl && \
     # Runtime directories
     mkdir -p \
         /run/supervisor \
@@ -80,7 +83,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         /var/log/nginx \
         /etc/dbctl \
         /data && \
-    chmod 700 /data
+    chmod 700 /data && \
+    chown dbctl:dbctl /var/log/dbctl
 
 # ── Postgres user owns the data directory ─────────────────────────────────────
 RUN chown postgres:postgres /data
@@ -94,18 +98,17 @@ COPY deploy/supervisord.conf                    /etc/supervisor/supervisord.conf
 COPY deploy/entrypoint.sh                       /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# ── Environment defaults ───────────────────────────────────────────────────────
-# All secrets are auto-generated on first boot if not set here.
+# ── Environment defaults (non-secret only) ─────────────────────────────────────
+# Secrets are intentionally NOT declared here — declaring them (even empty) bakes
+# them into image metadata and trips BuildKit's SecretsUsedInArgOrEnv check.
+# entrypoint.sh auto-generates each secret on first boot and exports it into the
+# environment before exec'ing supervisord, which reads them via %(ENV_X)s.
 # PGDATA under /data so a single volume mount covers both PG data and secrets.
 ENV PGDATA=/data/postgres \
     DBCTL_DB_HOST=127.0.0.1 \
     DBCTL_DB_PORT=5432 \
     DBCTL_DB_NAME=dbctld \
     DBCTL_DB_USER=postgres \
-    DBCTL_DB_PASSWORD="" \
-    DBCTL_ENCRYPTION_KEY="" \
-    DBCTL_SERVER_API_KEY="" \
-    DBCTL_SERVER_JWT_SECRET="" \
     CONFIG_PATH=/etc/dbctl/config.yaml \
     LOG_LEVEL=info \
     LOG_FORMAT=json \

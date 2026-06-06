@@ -1,0 +1,48 @@
+# Keep the Docker build context lean and free of secrets / local artifacts.
+# The builder runs `COPY . .`, so anything not excluded here lands in the
+# builder image layer.
+
+# ── VCS / docs ──
+.git
+.gitignore
+*.md
+docs/
+
+# ── Secrets / local config (never copy into an image layer) ──
+# Root-only configs are anchored with a leading / so deploy/config.yaml
+# (which the Dockerfile COPYs) is NOT excluded.
+.env
+.env.*
+!deploy/.env.example
+/config.yaml
+/config.local.yaml
+*.key
+*.pem
+tls/
+.vault_password
+*.vault_pass
+
+# ── Local dev / personal ──
+/restart-backend.sh
+.claude/
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# ── Build artifacts ──
+/dbctl
+/dbctld
+/main
+dist/
+*.test
+*.out
+coverage.html
+coverage.out
+backups/
+
+# ── Node / frontend (reinstalled + rebuilt inside the build stage) ──
+frontend/node_modules
+frontend/dist
+frontend/*.tsbuildinfo

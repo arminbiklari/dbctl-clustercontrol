@@ -22,9 +22,9 @@ database:
 # VAULT_SECRET_ID for AppRole) when at least one cluster uses the
 # vault_db_engine credential backend.
 vault:
-  enabled: false
-  address: "https://127.0.0.1:8200"
-  tls_skip_verify: true          # never skip TLS verification in production
+  enabled: true
+  address: "https://vault-nginx"
+  tls_skip_verify: false         # never skip TLS verification in production; set true only for self-signed dev Vault
   auth:
     role_id_env_var: VAULT_ROLE_ID       # AppRole (preferred)
     secret_id_env_var: VAULT_SECRET_ID   # AppRole
