@@ -1,0 +1,96 @@
+# dbctld configuration for the all-in-one (omnibus) deployment.
+# Override any value with environment variables — see .env.example.
+
+database:
+  host: "127.0.0.1"
+  port: 5432
+  name: dbctld
+  user_env_var: DBCTL_DB_USER
+  pwd_env_var: DBCTL_DB_PASSWORD
+  ssl_mode: prefer
+
+# ── HashiCorp Vault (global server connection) ────────────────────────────────
+# This block configures how dbctld connects and authenticates TO Vault.
+# It is a single server-level connection shared by all clusters.
+#
+# Per-cluster Vault configuration (which Vault DB role each cluster uses) is
+# stored in PostgreSQL and managed through the GUI/API — NOT here.
+# Each cluster record has its own vault_db_repl_role and vault_db_mgmt_role
+# fields that point to the Vault Database Secret Engine roles for that cluster.
+#
+# Set vault.enabled: true and supply VAULT_TOKEN (or VAULT_ROLE_ID +
+# VAULT_SECRET_ID for AppRole) when at least one cluster uses the
+# vault_db_engine credential backend.
+vault:
+  enabled: true
+  address: "https://127.0.0.1:8200"
+  tls_skip_verify: true          # never skip TLS verification in production
+  auth:
+    role_id_env_var: VAULT_ROLE_ID       # AppRole (preferred)
+    secret_id_env_var: VAULT_SECRET_ID   # AppRole
+    token_env_var: VAULT_TOKEN           # static token fallback
+  database:
+    mount: database                      # Vault DB SE mount path (default: "database")
+
+credentials:
+  backend: store
+  encryption_key_env: DBCTL_ENCRYPTION_KEY
+
+mysql:
+  port: 3306
+  connect_timeout: 5
+  query_timeout: 30
+  tls_enabled: false
+
+server:
+  listen: "0.0.0.0:8082"
+  # REQUIRED — machine/automation API key (X-API-Key header). Set via the
+  # DBCTL_SERVER_API_KEY env var (never hardcode here). Interactive users log in
+  # with a username + password instead and receive a JWT (see below).
+  # docker run: -e DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+  api_key: ""
+
+  # ── User authentication (local accounts) ────────────────────────────────────
+  # Users log in at POST /api/v1/auth/login and receive a short-lived JWT access
+  # token plus an httpOnly refresh cookie. On first start, when the user table is
+  # empty, an initial admin account is created and its one-time password is
+  # printed ONCE to the server log — log in, then change it immediately.
+  #
+  # jwt_secret signs access tokens. Set DBCTL_SERVER_JWT_SECRET to a long random
+  # value so sessions survive restarts; if unset, an ephemeral key is generated
+  # each boot (every restart forces re-login). Generate: openssl rand -base64 48
+  # jwt_secret: ""   # set via DBCTL_SERVER_JWT_SECRET
+  bootstrap_admin_username: "admin"
+
+  # ── TLS (in-process HTTPS) ──────────────────────────────────────────────────
+  # tls_enabled: true → dbctld generates a self-signed ECDSA P-256 cert and
+  # stores it in tls_auto_cert_dir. The cert is reused across restarts and
+  # auto-renewed 30 days before expiry.
+  #
+  # For production supply a CA-signed cert instead:
+  #   tls_cert_file: /etc/dbctl/tls/server.crt
+  #   tls_key_file:  /etc/dbctl/tls/server.key
+  #
+  # Leave tls_enabled: false when TLS is terminated by nginx (default for
+  # the Docker Compose stack — nginx handles HTTPS on 443).
+  tls_enabled: false
+  # tls_auto_cert_dir is where the auto-generated cert is written.
+  # Docker default (DBCTL_SERVER_TLS_AUTO_CERT_DIR): /data/dbctl/tls
+  # Dev default: ./tls  (gitignored)
+  # tls_auto_cert_dir: ./tls
+
+  # Per-client-IP rate limiting (requests/s and burst size).
+  rate_limit_rps: 20
+  rate_limit_burst: 40
+
+log:
+  level: info
+  format: json
+  file: /tmp/dbctl.log
+
+collector:
+  enabled: true
+  poll_interval: 30s
+  interval: 5m
+  schema_interval: 24h
+  retention_days: 30

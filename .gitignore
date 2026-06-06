@@ -11,8 +11,9 @@ coverage.html
 coverage.out
 
 # ── Config with real credentials (never commit) ────────────────────────────────
-config.yaml
-config.local.yaml
+# Root-level only — deploy/config.yaml is intentionally tracked.
+/config.yaml
+/config.local.yaml
 .env
 
 # ── IDE / editor ───────────────────────────────────────────────────────────────
