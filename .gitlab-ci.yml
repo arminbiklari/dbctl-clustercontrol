@@ -43,11 +43,14 @@ test:migration:
     POSTGRES_DB: dbctld_test
     POSTGRES_USER: postgres
     POSTGRES_PASSWORD: ci_test_password
-    POSTGRES_HOST_AUTH_METHOD: md5
-    POSTGRES_INITDB_ARGS: "--auth-host=md5"
+    POSTGRES_HOST_AUTH_METHOD: trust
   script:
     - go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
     - DSN="postgres://postgres:ci_test_password@postgres:5432/dbctld_test?sslmode=disable"
+    - |
+      echo "Waiting for PostgreSQL to be ready..."
+      until (echo > /dev/tcp/postgres/5432) 2>/dev/null; do sleep 1; done
+      echo "PostgreSQL ready."
     - migrate -path internal/store/migrations/ -database "$DSN" up
     - migrate -path internal/store/migrations/ -database "$DSN" down -all
     - migrate -path internal/store/migrations/ -database "$DSN" up
