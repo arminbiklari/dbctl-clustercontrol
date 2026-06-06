@@ -9,6 +9,7 @@ variables:
   GOPROXY: "https://artifact.ecoex.ir/repository/phinix-go-proxy/,direct"
   GOSUMDB: "off"
   GOPRIVATE: "gitlab.ecoex.ir/*"
+  NPM_CONFIG_REGISTRY: "https://artifact.ecoex.ir/repository/phinix-npm-proxy/"
 
 # ─────────────────────────────── TEST STAGE ───────────────────────────────────
 
