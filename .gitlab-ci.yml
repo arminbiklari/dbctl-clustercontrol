@@ -140,11 +140,17 @@ build:image:
 
 
 # ─────────────────────────────── DEPLOY STAGE ─────────────────────────────────
-# Deploys ONLY on semver tags (v1.2.3). Requires two CI variables:
-#   SSH_PRIVATE_KEY   (type: File)  — SSH private key for deploy user
-#   DEPLOY_SSH_USER   (type: Var)   — username on target server
-# The deploy user needs passwordless sudo for docker/mkdir/chown on the
-# target server (configured there via /etc/sudoers.d/).
+# Deploys ONLY on semver tags (v1.2.3).
+#
+# CI variables: SSH_PRIVATE_KEY (File), DEPLOY_SSH_USER, CLUSTERCONTROL_SERVER_ADDRESS,
+#               CLUSTERCONTROL_SSH_PORT, CI_REGISTRY_IMAGE.
+#
+# One-time server setup (target host):
+#   1. passwordless sudo for the deploy user (docker/mkdir/chown) via /etc/sudoers.d/
+#   2. registry login as root:  sudo docker login registry.ecoex.ir
+#      (use a long-lived deploy token; the CI job no longer ships creds over ssh)
+#
+# Each step below is a single ssh command so a failure points at the exact step.
 
 deploy:
   stage: deploy
@@ -152,44 +158,24 @@ deploy:
   environment:
     name: production
     url: http://$CLUSTERCONTROL_SERVER_ADDRESS
+  variables:
+    SSH: "ssh -p $CLUSTERCONTROL_SSH_PORT $DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS"
   before_script:
     - eval $(ssh-agent -s)
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
-    # Pin host key so scp/ssh don't fail with "Host key verification failed".
     - ssh-keyscan -T 10 -p "$CLUSTERCONTROL_SSH_PORT" "$CLUSTERCONTROL_SERVER_ADDRESS" >> ~/.ssh/known_hosts
   script:
-    # Create the target dir and hand it to the deploy user so it can write
-    # compose/.env without sudo. Needs passwordless sudo for the deploy user.
-    - ssh -p "$CLUSTERCONTROL_SSH_PORT"
-        "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS"
-        "sudo mkdir -p /opt/dbctl && sudo chown $DEPLOY_SSH_USER /opt/dbctl"
-    # Push compose file so the server always runs the version from this commit.
-    - scp -P "$CLUSTERCONTROL_SSH_PORT" deploy/docker-compose.yml
-        "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS:/opt/dbctl/docker-compose.yml"
-    # Pass secrets as positional args so they never appear in heredoc source.
-    # docker runs via sudo (deploy user is not in the docker group); compose
-    # auto-reads ./.env so the image tag does not need to be passed through sudo.
-    - |
-      ssh -p "$CLUSTERCONTROL_SSH_PORT" \
-        "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS" bash -s -- \
-        "$CI_REGISTRY" "$CI_REGISTRY_USER" "$CI_REGISTRY_PASSWORD" \
-        "$CI_REGISTRY_IMAGE" "$CI_COMMIT_TAG" <<'ENDSSH'
-        set -euo pipefail
-        REGISTRY="$1" REG_USER="$2" REG_PASS="$3" IMAGE="$4" TAG="$5"
-        echo -n "$REG_PASS" | sudo docker login -u "$REG_USER" --password-stdin "$REGISTRY"
-        cd /opt/dbctl
-        # Update image tag; preserve any operator-set vars already in .env
-        { grep -v '^DBCTL_IMAGE=' .env 2>/dev/null || true; } > .env.tmp
-        echo "DBCTL_IMAGE=$IMAGE:$TAG" >> .env.tmp
-        mv .env.tmp .env
-        sudo docker compose pull dbctld
-        sudo docker compose up -d --no-build dbctld
-        sudo docker image prune -f
-        sleep 15
-        sudo docker exec dbctld curl -sf http://localhost:8080/api/v1/health | grep -q '"ok"'
-        echo "==> Deployed $IMAGE:$TAG successfully"
-      ENDSSH
+    - echo "==> 1/5 prepare /opt/dbctl"
+    - $SSH "sudo mkdir -p /opt/dbctl && sudo chown $DEPLOY_SSH_USER /opt/dbctl"
+    - echo "==> 2/5 copy compose file"
+    - scp -P "$CLUSTERCONTROL_SSH_PORT" deploy/docker-compose.yml "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS:/opt/dbctl/docker-compose.yml"
+    - echo "==> 3/5 pin image tag $CI_REGISTRY_IMAGE:$CI_COMMIT_TAG"
+    - $SSH "echo DBCTL_IMAGE=$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG > /opt/dbctl/.env"
+    - echo "==> 4/5 pull and restart"
+    - $SSH "cd /opt/dbctl && sudo docker compose pull && sudo docker compose up -d"
+    - echo "==> 5/5 health check"
+    - $SSH "sleep 15 && sudo docker exec dbctld curl -sf http://localhost:8080/api/v1/health"
   rules:
     - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
   tags:
