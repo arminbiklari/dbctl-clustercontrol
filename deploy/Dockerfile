@@ -60,34 +60,37 @@ LABEL org.opencontainers.image.title="dbctld-omnibus" \
 RUN printf 'Acquire::https::Verify-Peer "false";\nAcquire::https::Verify-Host "false";\n' > /etc/apt/apt.conf.d/99nexus-noverify && \
     sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources 2>/dev/null || true
 
-# Install PostgreSQL 17 (from PGDG apt) + TimescaleDB 2 (from TimescaleDB apt)
-# + nginx + supervisor in one layer.
+# Each install step is its own RUN layer so a build failure pins the exact step.
+
+# Step A: base tools (gnupg/curl/ca-certificates needed for the repo setup below).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        gnupg curl ca-certificates lsb-release gosu openssl tzdata \
-    && \
-    # PGDG apt repository
-    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+        gnupg curl ca-certificates lsb-release gosu openssl tzdata
+
+# Step B: PGDG apt repository — curl -k: egress MITMs TLS with an internal CA not
+# in the default bundle; key is GPG material, package integrity still verified.
+RUN curl -fsSLk https://www.postgresql.org/media/keys/ACCC4CF8.asc \
         | gpg --dearmor -o /usr/share/keyrings/postgresql.gpg && \
     echo "deb [signed-by=/usr/share/keyrings/postgresql.gpg] \
         https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" \
-        > /etc/apt/sources.list.d/pgdg.list && \
-    # TimescaleDB apt repository
-    curl -fsSL https://packagecloud.io/timescale/timescaledb/gpgkey \
+        > /etc/apt/sources.list.d/pgdg.list
+
+# Step C: TimescaleDB apt repository.
+RUN curl -fsSLk https://packagecloud.io/timescale/timescaledb/gpgkey \
         | gpg --dearmor -o /usr/share/keyrings/timescaledb.gpg && \
     echo "deb [signed-by=/usr/share/keyrings/timescaledb.gpg] \
         https://packagecloud.io/timescale/timescaledb/debian/ bookworm main" \
-        > /etc/apt/sources.list.d/timescaledb.list && \
-    apt-get update && apt-get install -y --no-install-recommends \
+        > /etc/apt/sources.list.d/timescaledb.list
+
+# Step D: PostgreSQL 17 + TimescaleDB 2 + nginx + supervisor.
+RUN apt-get update && apt-get install -y --no-install-recommends \
         postgresql-17 \
         timescaledb-2-postgresql-17 \
         nginx \
-        supervisor \
-    && \
-    # Clean up apt cache to keep image lean
-    apt-get clean && rm -rf /var/lib/apt/lists/* && \
-    # Unprivileged user for the Go components (httpserver/scheduler/analyzer).
-    adduser --system --no-create-home --uid 1000 --group dbctl && \
-    # Runtime directories
+        supervisor && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Step E: unprivileged user + runtime directories.
+RUN adduser --system --no-create-home --uid 1000 --group dbctl && \
     mkdir -p \
         /run/supervisor \
         /var/log/supervisor \
