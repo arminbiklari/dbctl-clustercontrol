@@ -15,7 +15,7 @@ FROM registry.ecoex.ir/docker-hub-proxy/node:20 AS frontend-builder
 
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
-RUN npm ci
+RUN npm ci --registry https://artifact.ecoex.ir/repository/phinix-npm-proxy/
 COPY frontend .
 RUN npm run build
 
@@ -47,6 +47,13 @@ FROM registry.ecoex.ir/docker-hub-proxy/debian:bookworm-slim
 LABEL org.opencontainers.image.title="dbctld-omnibus" \
       org.opencontainers.image.description="dbctld: PostgreSQL 17 + TimescaleDB 2 + nginx — single container" \
       org.opencontainers.image.licenses="Apache-2.0"
+
+# Point base Debian repos at the internal Nexus apt proxy.
+# PGDG and TimescaleDB keep their own external repo entries added below.
+RUN printf 'deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm main\n\
+deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-updates main\n\
+deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-security main\n' \
+    > /etc/apt/sources.list
 
 # Install PostgreSQL 17 (from PGDG apt) + TimescaleDB 2 (from TimescaleDB apt)
 # + nginx + supervisor in one layer.
