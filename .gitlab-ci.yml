@@ -143,8 +143,8 @@ build:image:
 # Deploys ONLY on semver tags (v1.2.3). Requires two CI variables:
 #   SSH_PRIVATE_KEY   (type: File)  — SSH private key for deploy user
 #   DEPLOY_SSH_USER   (type: Var)   — username on target server
-# The deploy user needs passwordless sudo for docker/mkdir/chown — install
-# deploy/sudoers.d/dbctl-runner to /etc/sudoers.d/ on the target server.
+# The deploy user needs passwordless sudo for docker/mkdir/chown on the
+# target server (configured there via /etc/sudoers.d/).
 
 deploy:
   stage: deploy
@@ -160,7 +160,7 @@ deploy:
     - ssh-keyscan -T 10 -p "$CLUSTERCONTROL_SSH_PORT" "$CLUSTERCONTROL_SERVER_ADDRESS" >> ~/.ssh/known_hosts
   script:
     # Create the target dir and hand it to the deploy user so it can write
-    # compose/.env without sudo. Needs the sudoers drop-in (deploy/sudoers.d).
+    # compose/.env without sudo. Needs passwordless sudo for the deploy user.
     - ssh -p "$CLUSTERCONTROL_SSH_PORT"
         "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS"
         "sudo mkdir -p /opt/dbctl && sudo chown $DEPLOY_SSH_USER /opt/dbctl"
