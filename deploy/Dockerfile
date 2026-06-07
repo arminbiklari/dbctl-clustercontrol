@@ -50,7 +50,8 @@ LABEL org.opencontainers.image.title="dbctld-omnibus" \
 
 # Point base Debian repos at the internal Nexus apt proxy.
 # PGDG and TimescaleDB keep their own external repo entries added below.
-RUN printf 'deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm main\n\
+RUN rm -f /etc/apt/sources.list.d/debian.sources && \
+    printf 'deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm main\n\
 deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-updates main\n\
 deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-security main\n' \
     > /etc/apt/sources.list
