@@ -2,7 +2,7 @@
 # Omnibus container entrypoint.
 # Runs once before supervisord takes over:
 #   1. Auto-generate secrets (encryption key, API key) — persisted in /var/lib/dbctl.
-#   2. Seed config to /var/lib/dbctl/config.yaml on first boot.
+#   2. Seed config to /etc/dbctl/config.yaml on first boot.
 #   3. Bootstrap PostgreSQL + TimescaleDB on first boot.
 #   4. Exec supervisord.
 
@@ -64,12 +64,15 @@ if [ -z "${DBCTL_DB_PASSWORD:-}" ]; then
     export DBCTL_DB_PASSWORD
 fi
 
-# ── 2. Config: seed to persistent volume on first boot ───────────────────────
-if [ ! -f /var/lib/dbctl/config.yaml ]; then
-    cp /etc/dbctl/config.yaml /var/lib/dbctl/config.yaml
-    echo "==> Config seeded to /var/lib/dbctl/config.yaml — edit and restart to apply changes"
+# ── 2. Config: seed to editable /etc/dbctl on first boot ─────────────────────
+# /etc/dbctl is bind-mounted to the host so operators can edit config.yaml
+# directly and restart. Baked default lives at /opt/dbctl/config.default.yaml.
+mkdir -p /etc/dbctl
+if [ ! -f /etc/dbctl/config.yaml ]; then
+    cp /opt/dbctl/config.default.yaml /etc/dbctl/config.yaml
+    echo "==> Config seeded to /etc/dbctl/config.yaml — edit on host and restart to apply changes"
 fi
-export CONFIG_PATH=/var/lib/dbctl/config.yaml
+export CONFIG_PATH=/etc/dbctl/config.yaml
 
 # Log dirs: bind mounts reset ownership — fix before supervisor starts
 mkdir -p /var/log/dbctl /var/log/nginx

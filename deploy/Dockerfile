@@ -50,13 +50,15 @@ LABEL org.opencontainers.image.title="dbctld-omnibus" \
 
 # Point base Debian repos at the internal Nexus apt proxy.
 # PGDG and TimescaleDB keep their own external repo entries added below.
-RUN rm -f /etc/apt/sources.list.d/debian.sources && \
-    printf 'deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm main\n\
-deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-updates main\n\
-deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-security main\n' \
-    > /etc/apt/sources.list && \
-    printf 'Acquire::https::Verify-Peer "false";\nAcquire::https::Verify-Host "false";\n' \
-    > /etc/apt/apt.conf.d/99nexus-noverify
+# RUN rm -f /etc/apt/sources.list.d/debian.sources && \
+#     printf 'deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm main\n\
+# deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-updates main\n\
+# deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-security main\n' \
+#     > /etc/apt/sources.list && \
+#     printf 'Acquire::https::Verify-Peer "false";\nAcquire::https::Verify-Host "false";\n' \
+#     > /etc/apt/apt.conf.d/99nexus-noverify
+RUN printf 'Acquire::https::Verify-Peer "false";\nAcquire::https::Verify-Host "false";\n' > /etc/apt/apt.conf.d/99nexus-noverify && \
+    sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources 2>/dev/null || true
 
 # Install PostgreSQL 17 (from PGDG apt) + TimescaleDB 2 (from TimescaleDB apt)
 # + nginx + supervisor in one layer.
@@ -101,8 +103,11 @@ RUN chown postgres:postgres /var/lib/dbctl
 
 # ── Copy binary and config files ──────────────────────────────────────────────
 COPY --from=backend-builder /app/dbctld         /usr/local/bin/dbctld
-COPY config/config.example.yaml                 /etc/dbctl/config.yaml.example
-COPY deploy/config.yaml                         /etc/dbctl/config.yaml
+# Baked config defaults live OUTSIDE /etc/dbctl so the host bind mount of
+# /etc/dbctl cannot hide them. entrypoint.sh seeds /etc/dbctl/config.yaml from
+# config.default.yaml on first boot.
+COPY config/config.example.yaml                 /opt/dbctl/config.yaml.example
+COPY deploy/config.yaml                         /opt/dbctl/config.default.yaml
 COPY deploy/nginx.conf                          /etc/nginx/nginx.conf
 COPY deploy/supervisord.conf                    /etc/supervisor/supervisord.conf
 COPY deploy/entrypoint.sh                       /entrypoint.sh
@@ -119,7 +124,7 @@ ENV PGDATA=/var/lib/dbctl/postgres \
     DBCTL_DB_PORT=5432 \
     DBCTL_DB_NAME=dbctld \
     DBCTL_DB_USER=postgres \
-    CONFIG_PATH=/var/lib/dbctl/config.yaml \
+    CONFIG_PATH=/etc/dbctl/config.yaml \
     LOG_LEVEL=info \
     LOG_FORMAT=json \
     TZ=UTC

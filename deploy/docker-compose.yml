@@ -9,8 +9,8 @@
 # All secrets are auto-generated on first boot and persisted in /var/lib/dbctl on the host.
 # To use your own, set them in .env (copy from .env.example).
 #
-# Config lives at /var/lib/dbctl/config.yaml on the HOST (seeded from image defaults on first boot).
-# To change at runtime: edit /var/lib/dbctl/config.yaml directly, then restart the container.
+# Config lives at /etc/dbctl/config.yaml on the HOST (seeded from image defaults on first boot).
+# To change at runtime: edit /etc/dbctl/config.yaml directly, then restart the container.
 
 services:
   dbctld:
@@ -22,8 +22,10 @@ services:
       - path: .env
         required: false   # optional — all vars have auto-generated defaults
     volumes:
-      # Persistent data: PostgreSQL + secrets + config — bind-mounted to host path
+      # Persistent data: PostgreSQL + secrets — postgres-owned, do not edit by hand
       - /var/lib/dbctl:/var/lib/dbctl
+      # Config: edit /etc/dbctl/config.yaml on the host, then restart to apply
+      - /etc/dbctl:/etc/dbctl
       # Logs: readable on host without docker exec
       - /var/log/dbctl:/var/log/dbctl
       - /var/log/nginx/dbctl:/var/log/nginx
