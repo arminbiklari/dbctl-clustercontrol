@@ -154,23 +154,14 @@ deploy:
     - eval $(ssh-agent -s)
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
-    # ── Troubleshooting: fail fast with a clear message if a var is missing ──────
-    - |
-      echo "==> Deploy target: ${DEPLOY_SSH_USER}@${CLUSTERCONTROL_SERVER_ADDRESS}:${CLUSTERCONTROL_SSH_PORT}"
-      : "${CLUSTERCONTROL_SERVER_ADDRESS:?CI var not set}" \
-        "${CLUSTERCONTROL_SSH_PORT:?CI var not set}" \
-        "${DEPLOY_SSH_USER:?CI var not set}"
-      echo "==> Loaded SSH identities:"; ssh-add -l || echo "  (none)"
-    # ── Pin the host key so scp/ssh don't fail with "Host key verification failed".
-    # Previous rework dropped this step; without it strict host checking aborts.
-    - |
-      echo "==> ssh-keyscan ${CLUSTERCONTROL_SERVER_ADDRESS}:${CLUSTERCONTROL_SSH_PORT}"
-      ssh-keyscan -T 10 -p "$CLUSTERCONTROL_SSH_PORT" "$CLUSTERCONTROL_SERVER_ADDRESS" \
-        | tee -a ~/.ssh/known_hosts
-      test -s ~/.ssh/known_hosts || { echo "ERROR: ssh-keyscan returned no host key — host unreachable or wrong port"; exit 1; }
+    # Pin host key so scp/ssh don't fail with "Host key verification failed".
+    - ssh-keyscan -T 10 -p "$CLUSTERCONTROL_SSH_PORT" "$CLUSTERCONTROL_SERVER_ADDRESS" >> ~/.ssh/known_hosts
   script:
+    # Ensure the target dir exists before copying — scp won't create parents.
+    - ssh -p "$CLUSTERCONTROL_SSH_PORT"
+        "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS" "mkdir -p /opt/dbctl"
     # Push compose file so the server always runs the version from this commit.
-    - scp -v -P "$CLUSTERCONTROL_SSH_PORT" deploy/docker-compose.yml
+    - scp -P "$CLUSTERCONTROL_SSH_PORT" deploy/docker-compose.yml
         "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS:/opt/dbctl/docker-compose.yml"
     # Pass secrets as positional args so they never appear in heredoc source.
     - |
