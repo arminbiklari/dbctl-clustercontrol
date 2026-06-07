@@ -143,6 +143,8 @@ build:image:
 # Deploys ONLY on semver tags (v1.2.3). Requires two CI variables:
 #   SSH_PRIVATE_KEY   (type: File)  — SSH private key for deploy user
 #   DEPLOY_SSH_USER   (type: Var)   — username on target server
+# The deploy user needs passwordless sudo for docker/mkdir/chown — install
+# deploy/sudoers.d/dbctl-runner to /etc/sudoers.d/ on the target server.
 
 deploy:
   stage: deploy
@@ -157,13 +159,17 @@ deploy:
     # Pin host key so scp/ssh don't fail with "Host key verification failed".
     - ssh-keyscan -T 10 -p "$CLUSTERCONTROL_SSH_PORT" "$CLUSTERCONTROL_SERVER_ADDRESS" >> ~/.ssh/known_hosts
   script:
-    # Ensure the target dir exists before copying — scp won't create parents.
+    # Create the target dir and hand it to the deploy user so it can write
+    # compose/.env without sudo. Needs the sudoers drop-in (deploy/sudoers.d).
     - ssh -p "$CLUSTERCONTROL_SSH_PORT"
-        "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS" "mkdir -p /opt/dbctl"
+        "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS"
+        "sudo mkdir -p /opt/dbctl && sudo chown $DEPLOY_SSH_USER /opt/dbctl"
     # Push compose file so the server always runs the version from this commit.
     - scp -P "$CLUSTERCONTROL_SSH_PORT" deploy/docker-compose.yml
         "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS:/opt/dbctl/docker-compose.yml"
     # Pass secrets as positional args so they never appear in heredoc source.
+    # docker runs via sudo (deploy user is not in the docker group); compose
+    # auto-reads ./.env so the image tag does not need to be passed through sudo.
     - |
       ssh -p "$CLUSTERCONTROL_SSH_PORT" \
         "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS" bash -s -- \
@@ -171,17 +177,17 @@ deploy:
         "$CI_REGISTRY_IMAGE" "$CI_COMMIT_TAG" <<'ENDSSH'
         set -euo pipefail
         REGISTRY="$1" REG_USER="$2" REG_PASS="$3" IMAGE="$4" TAG="$5"
-        echo -n "$REG_PASS" | docker login -u "$REG_USER" --password-stdin "$REGISTRY"
-        mkdir -p /opt/dbctl && cd /opt/dbctl
+        echo -n "$REG_PASS" | sudo docker login -u "$REG_USER" --password-stdin "$REGISTRY"
+        cd /opt/dbctl
         # Update image tag; preserve any operator-set vars already in .env
         { grep -v '^DBCTL_IMAGE=' .env 2>/dev/null || true; } > .env.tmp
         echo "DBCTL_IMAGE=$IMAGE:$TAG" >> .env.tmp
         mv .env.tmp .env
-        DBCTL_IMAGE="$IMAGE:$TAG" docker compose pull dbctld
-        DBCTL_IMAGE="$IMAGE:$TAG" docker compose up -d --no-build dbctld
-        docker image prune -f
+        sudo docker compose pull dbctld
+        sudo docker compose up -d --no-build dbctld
+        sudo docker image prune -f
         sleep 15
-        docker exec dbctld curl -sf http://localhost:8080/api/v1/health | grep -q '"ok"'
+        sudo docker exec dbctld curl -sf http://localhost:8080/api/v1/health | grep -q '"ok"'
         echo "==> Deployed $IMAGE:$TAG successfully"
       ENDSSH
   rules:
