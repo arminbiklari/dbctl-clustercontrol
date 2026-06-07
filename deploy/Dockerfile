@@ -54,7 +54,9 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources && \
     printf 'deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm main\n\
 deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-updates main\n\
 deb https://artifact.ecoex.ir/repository/apt-proxy-bookworm/ bookworm-security main\n' \
-    > /etc/apt/sources.list
+    > /etc/apt/sources.list && \
+    printf 'Acquire::https::Verify-Peer "false";\nAcquire::https::Verify-Host "false";\n' \
+    > /etc/apt/apt.conf.d/99nexus-noverify
 
 # Install PostgreSQL 17 (from PGDG apt) + TimescaleDB 2 (from TimescaleDB apt)
 # + nginx + supervisor in one layer.
