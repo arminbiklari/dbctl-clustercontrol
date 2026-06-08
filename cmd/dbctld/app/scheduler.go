@@ -67,6 +67,7 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 	repo := store.NewClusterRepo(pool)
 	credProvider, err := credentials.New(credentials.Config{
 		Backend:          cfg.Credentials.Backend,
+		EncryptionKey:    cfg.Credentials.EncryptionKey,
 		EncryptionKeyEnv: cfg.Credentials.EncryptionKeyEnv,
 	}, repo, vc)
 	if err != nil {
@@ -82,7 +83,7 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 		defer factory.Close()
 	}
 
-	cipher := loadCipher(cfg.Credentials.EncryptionKeyEnv, log)
+	cipher := loadCipher(cfg.Credentials.EncryptionKey, cfg.Credentials.EncryptionKeyEnv, log)
 
 	schemaInterval := parseDuration(cfg.Collector.SchemaInterval, 24*time.Hour)
 	cleanupInterval := parseDuration(cfg.Collector.CleanupInterval, 24*time.Hour)

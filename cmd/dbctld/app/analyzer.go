@@ -57,6 +57,7 @@ func runAnalyzer(ctx context.Context, cfg *config.Config, log *logger.Logger) er
 	repo := store.NewClusterRepo(pool)
 	credProvider, err := credentials.New(credentials.Config{
 		Backend:          cfg.Credentials.Backend,
+		EncryptionKey:    cfg.Credentials.EncryptionKey,
 		EncryptionKeyEnv: cfg.Credentials.EncryptionKeyEnv,
 	}, repo, vc)
 	if err != nil {
@@ -72,7 +73,7 @@ func runAnalyzer(ctx context.Context, cfg *config.Config, log *logger.Logger) er
 		defer factory.Close()
 	}
 
-	cipher := loadCipher(cfg.Credentials.EncryptionKeyEnv, log)
+	cipher := loadCipher(cfg.Credentials.EncryptionKey, cfg.Credentials.EncryptionKeyEnv, log)
 
 	anlz := analyzer.New(repo, factory, credProvider, cipher, log)
 

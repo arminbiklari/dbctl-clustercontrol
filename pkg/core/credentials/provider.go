@@ -34,7 +34,11 @@ type Config struct {
 	// Backend is the default provider: "store" | "vault_db_engine".
 	// Each cluster can override this with its own cred_backend field.
 	Backend string
+	// EncryptionKey is the 32-byte base64-encoded AES key as a direct value.
+	// When set, EncryptionKeyEnv is ignored.
+	EncryptionKey string
 	// EncryptionKeyEnv is the env var name holding the 32-byte base64 AES key.
+	// Used when EncryptionKey is empty. Default: DBCTL_ENCRYPTION_KEY
 	EncryptionKeyEnv string
 }
 

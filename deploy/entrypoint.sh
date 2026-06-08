@@ -77,6 +77,10 @@ if [ ! -f /etc/dbctl/config.yaml ]; then
     cp /opt/dbctl/config.default.yaml /etc/dbctl/config.yaml
     echo "==> Config seeded to /etc/dbctl/config.yaml — edit on host and restart to apply changes"
 fi
+# The config may hold direct secret values (database.password, encryption_key, etc.),
+# so restrict it to the reader. dbctl runs httpserver/scheduler/analyzer.
+chown dbctl:dbctl /etc/dbctl/config.yaml 2>/dev/null || true
+chmod 600 /etc/dbctl/config.yaml
 export CONFIG_PATH=/etc/dbctl/config.yaml
 
 # Log dirs: bind mounts reset ownership — fix before supervisor starts

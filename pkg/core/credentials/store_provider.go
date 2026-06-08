@@ -21,32 +21,36 @@ type storeProvider struct {
 }
 
 func newStoreProvider(cfg Config, repo store.ClusterRepo) (*storeProvider, error) {
-	envVar := cfg.EncryptionKeyEnv
-	if envVar == "" {
-		envVar = "DBCTL_ENCRYPTION_KEY"
-	}
-	raw := os.Getenv(envVar)
+	// Direct value takes precedence; fall back to env-var indirection.
+	raw := cfg.EncryptionKey
 	if raw == "" {
-		return nil, fmt.Errorf(
-			"store credential backend: %q env var is not set\n"+
-				"Generate one with: openssl rand -base64 32\n"+
-				"Then: export %s=\"<value>\"",
-			envVar, envVar,
-		)
+		envVar := cfg.EncryptionKeyEnv
+		if envVar == "" {
+			envVar = "DBCTL_ENCRYPTION_KEY"
+		}
+		raw = os.Getenv(envVar)
+		if raw == "" {
+			return nil, fmt.Errorf(
+				"store credential backend: encryption key not set\n"+
+					"Set credentials.encryption_key in config.yaml or export %s\n"+
+					"Generate one with: openssl rand -base64 32",
+				envVar,
+			)
+		}
 	}
 	// Require a valid base64-encoded key. Accepting the raw string as a fallback
 	// would let short/weak values masquerade as a 32-byte AES-256 key (CWE-321).
 	key, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
 		return nil, fmt.Errorf(
-			"store credential backend: %q must be base64-encoded (generate with: openssl rand -base64 32): %w",
-			envVar, err,
+			"store credential backend: encryption key must be base64-encoded (generate with: openssl rand -base64 32): %w",
+			err,
 		)
 	}
 	if len(key) != 32 {
 		return nil, fmt.Errorf(
-			"store credential backend: encryption key must be 32 bytes; got %d (base64-decode from %q)",
-			len(key), envVar,
+			"store credential backend: encryption key must be 32 bytes after base64-decode; got %d",
+			len(key),
 		)
 	}
 	return &storeProvider{repo: repo, key: key}, nil

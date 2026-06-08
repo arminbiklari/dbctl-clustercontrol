@@ -14,24 +14,29 @@ func secondsDuration(secs int) time.Duration {
 	return time.Duration(secs) * time.Second
 }
 
-// loadCipher builds an AES-256-GCM cipher from the named env var.
-// Returns nil when the key is absent or invalid — PMM password storage
-// is then unavailable but the daemon still starts.
-func loadCipher(envVar string, log *logger.Logger) *crypto.Cipher {
-	if envVar == "" {
-		envVar = "DBCTL_ENCRYPTION_KEY"
+// loadCipher builds an AES-256-GCM cipher. directKey (base64) takes precedence;
+// falls back to os.Getenv(envVar). Returns nil when absent or invalid — PMM
+// password storage is then unavailable but the daemon still starts.
+func loadCipher(directKey, envVar string, log *logger.Logger) *crypto.Cipher {
+	raw := directKey
+	source := "credentials.encryption_key"
+	if raw == "" {
+		if envVar == "" {
+			envVar = "DBCTL_ENCRYPTION_KEY"
+		}
+		source = "env:" + envVar
+		raw = os.Getenv(envVar)
 	}
-	raw := os.Getenv(envVar)
 	if raw == "" {
 		return nil
 	}
 	key, err := base64.StdEncoding.DecodeString(raw)
 	if err != nil {
-		log.Warn().Str("env", envVar).Msg("encryption key is not valid base64 — PMM password storage disabled")
+		log.Warn().Str("source", source).Msg("encryption key is not valid base64 — PMM password storage disabled")
 		return nil
 	}
 	if len(key) != 32 {
-		log.Warn().Str("env", envVar).Msg("encryption key not 32 bytes — PMM password storage disabled")
+		log.Warn().Str("source", source).Msg("encryption key not 32 bytes — PMM password storage disabled")
 		return nil
 	}
 	c, err := crypto.NewCipher(key)

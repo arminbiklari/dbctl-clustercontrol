@@ -1,98 +1,180 @@
-# dbctld configuration for the all-in-one (omnibus) deployment.
-# Override any value with environment variables — see .env.example.
+# dbctld configuration — omnibus (all-in-one) deployment.
+#
+# Tunables only. Override any value with a DBCTL_* environment variable.
+#
+# Secrets are NOT in this file — they are auto-generated and persisted by
+# entrypoint.sh on first boot, then supplied to the processes via env vars:
+#   • PostgreSQL user/password  → DBCTL_DB_USER / DBCTL_DB_PASSWORD
+#   • store encryption key      → DBCTL_ENCRYPTION_KEY  (/var/lib/dbctl/dbctld.key)
+#   • machine API key           → DBCTL_SERVER_API_KEY  (/var/lib/dbctl/dbctld_api_key)
+#   • JWT signing secret        → DBCTL_SERVER_JWT_SECRET
+# Do NOT add them here: overriding the auto-generated DB password or encryption
+# key causes auth failure / permanently undecryptable cluster credentials.
+# For EXTERNAL (non-omnibus) deployments that need direct credential values, see
+# the database.user/password and credentials.encryption_key fields documented in
+# config/config.go — set those on a host copy with 0600 perms, never in the repo.
+
+# ── PostgreSQL (internal store) ───────────────────────────────────────────────
 
 database:
   host: "127.0.0.1"
   port: 5432
   name: dbctld
-  user_env_var: DBCTL_DB_USER
-  pwd_env_var: DBCTL_DB_PASSWORD
-  ssl_mode: prefer
+  ssl_mode: prefer       # prefer|require|disable. "prefer" negotiates TLS when server supports it.
 
-# ── HashiCorp Vault (global server connection) ────────────────────────────────
-# This block configures how dbctld connects and authenticates TO Vault.
-# It is a single server-level connection shared by all clusters.
+  # Connection pool. Increase max_conns if many concurrent dashboard users cause
+  # "connection pool exhausted" errors.
+  max_conns: 25
+  min_conns: 2
+
+# ── HashiCorp Vault ───────────────────────────────────────────────────────────
+# Global Vault server connection (shared by all clusters). Per-cluster Vault
+# roles are stored in PostgreSQL and managed via the GUI — not here.
 #
-# Per-cluster Vault configuration (which Vault DB role each cluster uses) is
-# stored in PostgreSQL and managed through the GUI/API — NOT here.
-# Each cluster record has its own vault_db_repl_role and vault_db_mgmt_role
-# fields that point to the Vault Database Secret Engine roles for that cluster.
-#
-# Set vault.enabled: true and supply VAULT_TOKEN (or VAULT_ROLE_ID +
-# VAULT_SECRET_ID for AppRole) when at least one cluster uses the
-# vault_db_engine credential backend.
+# Enable when at least one cluster uses credentials.backend: vault_db_engine.
+
 vault:
   enabled: true
-  address: "https://vault-nginx"
-  tls_skip_verify: false         # never skip TLS verification in production; set true only for self-signed dev Vault
+  address: "https://vault.ecoex.ir"
+  tls_skip_verify: false # NEVER true in production — disabling verification allows MITM on
+                         # Vault traffic (which carries dynamic MySQL credentials). If Vault
+                         # uses a private CA, mount the CA bundle and verify instead.
+
   auth:
-    role_id_env_var: VAULT_ROLE_ID       # AppRole (preferred)
-    secret_id_env_var: VAULT_SECRET_ID   # AppRole
-    token_env_var: VAULT_TOKEN           # static token fallback
+    # AppRole (preferred for production)
+    role_id_env_var: VAULT_ROLE_ID
+    secret_id_env_var: VAULT_SECRET_ID
+    # Static token fallback (simpler for dev)
+    token_env_var: VAULT_TOKEN
+
   database:
-    mount: database                      # Vault DB SE mount path (default: "database")
+    mount: database      # Vault Database Secret Engine mount path
+
+# ── Credential backend (MySQL cluster passwords) ─────────────────────────────
+# "store":           AES-256-GCM encrypted in PostgreSQL. Requires encryption_key.
+# "vault_db_engine": Vault generates short-lived dynamic credentials per request.
 
 credentials:
   backend: store
-  encryption_key_env: DBCTL_ENCRYPTION_KEY
+  # AES-256-GCM key for the store backend is supplied via DBCTL_ENCRYPTION_KEY
+  # (auto-generated → /var/lib/dbctl/dbctld.key). Not configured here.
+
+# ── MySQL connections ─────────────────────────────────────────────────────────
+# Per-cluster credentials are stored in PostgreSQL, not here.
 
 mysql:
   port: 3306
-  connect_timeout: 5
-  query_timeout: 30
-  tls_enabled: false
+  connect_timeout: 5     # seconds
+  query_timeout: 30      # seconds
+  tls_enabled: false     # set true to require TLS to all managed MySQL nodes
+
+  # Per-node connection pool (caching factory). Caps total live connections per node.
+  max_open_conns: 10
+  max_idle_conns: 5
+  conn_max_lifetime_sec: 300
+
+# ── HTTP server ───────────────────────────────────────────────────────────────
 
 server:
   listen: "0.0.0.0:8082"
-  # REQUIRED — machine/automation API key (X-API-Key header). Set via the
-  # DBCTL_SERVER_API_KEY env var (never hardcode here). Interactive users log in
-  # with a username + password instead and receive a JWT (see below).
-  # docker run: -e DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
-  api_key: ""
 
-  # ── User authentication (local accounts) ────────────────────────────────────
-  # Users log in at POST /api/v1/auth/login and receive a short-lived JWT access
-  # token plus an httpOnly refresh cookie. On first start, when the user table is
-  # empty, an initial admin account is created and its one-time password is
-  # printed ONCE to the server log — log in, then change it immediately.
-  #
-  # jwt_secret signs access tokens. Set DBCTL_SERVER_JWT_SECRET to a long random
-  # value so sessions survive restarts; if unset, an ephemeral key is generated
-  # each boot (every restart forces re-login). Generate: openssl rand -base64 48
-  # jwt_secret: ""   # set via DBCTL_SERVER_JWT_SECRET
+  # api_key (X-API-Key) and jwt_secret are supplied via DBCTL_SERVER_API_KEY /
+  # DBCTL_SERVER_JWT_SECRET (auto-generated on first boot). Not configured here.
+
+  # Username for the auto-created initial admin account (first boot only).
+  # One-time password is printed to httpserver.log — change it immediately.
   bootstrap_admin_username: "admin"
 
-  # ── TLS (in-process HTTPS) ──────────────────────────────────────────────────
-  # tls_enabled: true → dbctld generates a self-signed ECDSA P-256 cert and
-  # stores it in tls_auto_cert_dir. The cert is reused across restarts and
-  # auto-renewed 30 days before expiry.
-  #
-  # For production supply a CA-signed cert instead:
-  #   tls_cert_file: /etc/dbctl/tls/server.crt
-  #   tls_key_file:  /etc/dbctl/tls/server.key
-  #
-  # In the omnibus image nginx proxies to httpserver over TLS (proxy_pass
-  # https://dbctld), so this MUST stay true — with it false httpserver serves
-  # plain HTTP on 8082 and nginx returns 502. The public edge (nginx :8080)
-  # is unaffected by this setting.
+  # ── TLS ────────────────────────────────────────────────────────────────────
+  # In the omnibus image, nginx proxies to httpserver over TLS (proxy_pass https://).
+  # tls_enabled MUST stay true — setting it false causes nginx to return 502.
+  # Overridden by DBCTL_SERVER_TLS_ENABLED=true baked into the Docker image.
   tls_enabled: true
-  # tls_auto_cert_dir is where the auto-generated cert is written. The omnibus
-  # image bakes DBCTL_SERVER_TLS_AUTO_CERT_DIR=/var/lib/dbctl/tls (a dbctl-owned,
-  # volume-persisted dir), which overrides the relative dev default of ./tls.
+
+  # Self-signed cert directory. Auto-created on first start; cert is reused across
+  # restarts and auto-renewed 30 days before expiry.
+  # Overridden by DBCTL_SERVER_TLS_AUTO_CERT_DIR=/var/lib/dbctl/tls (baked in image).
   # tls_auto_cert_dir: /var/lib/dbctl/tls
 
-  # Per-client-IP rate limiting (requests/s and burst size).
-  rate_limit_rps: 20
-  rate_limit_burst: 40
+  # Supply CA-signed cert instead of auto-generated self-signed:
+  # tls_cert_file: /etc/dbctl/tls/server.crt
+  # tls_key_file:  /etc/dbctl/tls/server.key
+
+  # ── Rate limiting ───────────────────────────────────────────────────────────
+  # Per-principal (username or client IP for anonymous) token-bucket limiter.
+  rate_limit_rps: 20     # sustained req/s
+  rate_limit_burst: 40   # burst headroom
+
+  # ── CORS ────────────────────────────────────────────────────────────────────
+  # allowed_origins: ["https://dashboard.example.com"]   # empty = same-origin only
+
+  # ── Go profiling (pprof) ────────────────────────────────────────────────────
+  # pprof_enabled: false
+  # pprof_listen: "127.0.0.1:6060"
+
+# ── Audit log ─────────────────────────────────────────────────────────────────
+
+audit:
+  enabled: true
+  log_reads: false       # set true to also audit GET/HEAD requests
+  retention_days: 90
+
+# ── Structured logging ────────────────────────────────────────────────────────
 
 log:
-  level: info
-  format: json
-  file: /var/log/dbctl/dbctl.log
+  level: info            # debug | info | warn | error
+  format: json           # json | console
+
+  # File-based logging. When set, output goes to BOTH stdout AND the file (dual-write).
+  # In the omnibus image this is intentionally absent — each process (httpserver,
+  # scheduler, analyzer) writes to stdout and supervisord routes to per-process
+  # log files in /var/log/dbctl/. A shared log.file would create a redundant
+  # combined log (dbctl.log) with mixed output from all three processes.
+  #
+  # Uncomment to enable a combined log file:
+  # file: /var/log/dbctl/dbctl.log
+
+# ── Background collectors (scheduler) ────────────────────────────────────────
+# The scheduler seeds each task's interval into PostgreSQL on first registration.
+# Subsequent changes must be made via the Tasks UI or API (the DB is source of
+# truth after the initial seed). These values are only applied once per task key.
 
 collector:
   enabled: true
-  poll_interval: 30s
-  interval: 5m
-  schema_interval: 24h
+
+  # Node-level probes (per-cluster MySQL collectors)
+  poll_interval: 30s                # cluster_poll: node status + basic metrics
+  innodb_interval: 30s              # innodb_health: InnoDB buffer pool + engine status
+  lock_monitor_interval: 30s        # lock_monitor: metadata + InnoDB lock waits
+  lag_interval: 15s                 # replication_lag: Seconds_Behind_Master / GTID delta
+  interval: 5m                      # slow_query: digest from performance_schema
+  long_query_interval: 1m           # long_running_queries: active queries > threshold
+  query_analytics_interval: 5m      # query_analytics: statement digest aggregates
+  pmm_interval: 5m                  # pmm_collector: PMM-compatible metrics endpoint
+
+  # Schema-level probes (heavier; daily by default)
+  schema_interval: 24h              # table_stat + index_usage (storage + row counts)
+
+  # Maintenance tasks (PostgreSQL cleanup + monthly report)
+  cleanup_interval: 24h             # all cleanup_* tasks (old samples, history)
+  report_interval: 720h             # monthly_report (30-day summary)
+
+  # Thresholds
+  lag_threshold_seconds: 30         # replication lag above this → WARN in cluster_poll
+  long_query_threshold_seconds: 10  # queries running longer than this → captured
+
+  # Data retention (days). Applied by cleanup tasks.
   retention_days: 30
+
+  # Per-metric-type retention overrides (optional). Keys match probe names.
+  # retention_per_type:
+  #   node_status: 7
+  #   innodb_health: 14
+  #   replication_lag: 14
+  #   slow_query: 30
+  #   lock_monitor: 7
+  #   long_running_queries: 7
+  #   query_analytics: 30
+  #   table_stat: 90
+  #   index_usage: 90
+  #   metrics: 30

@@ -84,6 +84,7 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 	repo := store.NewClusterRepo(pool)
 	credProvider, err := credentials.New(credentials.Config{
 		Backend:          cfg.Credentials.Backend,
+		EncryptionKey:    cfg.Credentials.EncryptionKey,
 		EncryptionKeyEnv: cfg.Credentials.EncryptionKeyEnv,
 	}, repo, vc)
 	if err != nil {
@@ -126,7 +127,7 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 	srvCfg.RateLimitRPS = cfg.Server.RateLimitRPS
 	srvCfg.RateLimitBurst = cfg.Server.RateLimitBurst
 
-	cipher := loadCipher(cfg.Credentials.EncryptionKeyEnv, log)
+	cipher := loadCipher(cfg.Credentials.EncryptionKey, cfg.Credentials.EncryptionKeyEnv, log)
 
 	jwtSecret, ephemeral := resolveJWTSecret(cfg.Server.JWTSecret)
 	if ephemeral {

@@ -12,7 +12,10 @@ import (
 )
 
 // Config is the top-level configuration for dbctld.
-// All secret values are read from environment variables at runtime — never stored here.
+// Secrets may be supplied directly (GitOps) or via env-var indirection. When a
+// direct value is set it takes precedence over its env-var fallback. Storing
+// secrets directly is only safe when the config file is access-restricted
+// (0600, owned by the reader) — never in a version-controlled file.
 type Config struct {
 	Database    DatabaseConfig   `mapstructure:"database"`
 	Vault       VaultConfig      `mapstructure:"vault"`
@@ -63,17 +66,21 @@ type CollectorConfig struct {
 }
 
 // DatabaseConfig controls how dbctld connects to its internal PostgreSQL store.
-// Credentials are read from env vars at call time via DSN().
 type DatabaseConfig struct {
-	Host       string `mapstructure:"host"`         // default: localhost
-	Port       int    `mapstructure:"port"`         // default: 5432
-	Name       string `mapstructure:"name"`         // default: dbctld
+	Host    string `mapstructure:"host"`     // default: localhost
+	Port    int    `mapstructure:"port"`     // default: 5432
+	Name    string `mapstructure:"name"`     // default: dbctld
+	SSLMode string `mapstructure:"ssl_mode"` // default: prefer
+
+	// Direct credential values (GitOps-friendly). When set, UserEnvVar/PwdEnvVar are ignored.
+	User     string `mapstructure:"user"`     // direct PostgreSQL user
+	Password string `mapstructure:"password"` // direct PostgreSQL password
+
+	// Env-var indirection (legacy / fallback). Names the env var holding the value.
 	UserEnvVar string `mapstructure:"user_env_var"` // default: DBCTL_DB_USER
 	PwdEnvVar  string `mapstructure:"pwd_env_var"`  // default: DBCTL_DB_PASSWORD
-	SSLMode    string `mapstructure:"ssl_mode"`     // default: disable
 
-	// Connection pool bounds for the internal PostgreSQL store. Raise MaxConns
-	// when many UI users hit the (PG-backed) dashboard endpoints concurrently.
+	// Connection pool bounds for the internal PostgreSQL store.
 	MaxConns int32 `mapstructure:"max_conns"` // default: 25
 	MinConns int32 `mapstructure:"min_conns"` // default: 2
 }
@@ -84,6 +91,8 @@ func (d DatabaseConfig) ToStoreConfig() store.DBConfig {
 		Host:       d.Host,
 		Port:       d.Port,
 		DBName:     d.Name,
+		User:       d.User,
+		Password:   d.Password,
 		UserEnvVar: d.UserEnvVar,
 		PwdEnvVar:  d.PwdEnvVar,
 		SSLMode:    d.SSLMode,
@@ -159,8 +168,13 @@ type CredentialConfig struct {
 	// Default: "store"
 	Backend string `mapstructure:"backend"`
 
-	// EncryptionKeyEnv names the env var with the 32-byte base64-encoded AES key.
-	// Required only for store backend. Default: DBCTL_ENCRYPTION_KEY
+	// EncryptionKey is the 32-byte base64-encoded AES-256 key as a direct config value.
+	// When set, EncryptionKeyEnv is ignored. Generate: openssl rand -base64 32
+	// Required only for the store backend.
+	EncryptionKey string `mapstructure:"encryption_key"`
+
+	// EncryptionKeyEnv names the env var holding the base64-encoded AES key.
+	// Used when EncryptionKey is empty. Default: DBCTL_ENCRYPTION_KEY
 	EncryptionKeyEnv string `mapstructure:"encryption_key_env"`
 }
 
@@ -234,7 +248,7 @@ func defaults() {
 	viper.SetDefault("database.name", "dbctld")
 	viper.SetDefault("database.user_env_var", "DBCTL_DB_USER")
 	viper.SetDefault("database.pwd_env_var", "DBCTL_DB_PASSWORD")
-	viper.SetDefault("database.ssl_mode", "disable")
+	viper.SetDefault("database.ssl_mode", "prefer")
 	viper.SetDefault("database.max_conns", 25)
 	viper.SetDefault("database.min_conns", 2)
 

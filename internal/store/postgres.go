@@ -22,6 +22,8 @@ type DBConfig struct {
 	Host       string
 	Port       int
 	DBName     string
+	User       string // direct value; takes precedence over UserEnvVar
+	Password   string // direct value; takes precedence over PwdEnvVar
 	UserEnvVar string
 	PwdEnvVar  string
 	SSLMode    string
@@ -29,24 +31,30 @@ type DBConfig struct {
 	MinConns   int32 // 0 → default (2)
 }
 
-// DSN builds the PostgreSQL connection string, reading credentials from env.
+// DSN builds the PostgreSQL connection string. Direct User/Password fields take
+// precedence; falls back to env-var indirection (UserEnvVar/PwdEnvVar) when empty.
 func (c *DBConfig) DSN() (string, error) {
-	userVar := c.UserEnvVar
-	if userVar == "" {
-		userVar = "DBCTL_DB_USER"
-	}
-	pwdVar := c.PwdEnvVar
-	if pwdVar == "" {
-		pwdVar = "DBCTL_DB_PASSWORD"
-	}
-
-	user := os.Getenv(userVar)
+	user := c.User
 	if user == "" {
-		return "", fmt.Errorf("PostgreSQL user not set: env var %q is empty", userVar)
+		userVar := c.UserEnvVar
+		if userVar == "" {
+			userVar = "DBCTL_DB_USER"
+		}
+		user = os.Getenv(userVar)
+		if user == "" {
+			return "", fmt.Errorf("PostgreSQL user not set: set database.user in config or export %s", userVar)
+		}
 	}
-	pwd := os.Getenv(pwdVar)
+	pwd := c.Password
 	if pwd == "" {
-		return "", fmt.Errorf("PostgreSQL password not set: env var %q is empty", pwdVar)
+		pwdVar := c.PwdEnvVar
+		if pwdVar == "" {
+			pwdVar = "DBCTL_DB_PASSWORD"
+		}
+		pwd = os.Getenv(pwdVar)
+		if pwd == "" {
+			return "", fmt.Errorf("PostgreSQL password not set: set database.password in config or export %s", pwdVar)
+		}
 	}
 
 	host := c.Host
