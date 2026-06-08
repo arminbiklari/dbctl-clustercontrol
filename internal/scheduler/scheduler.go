@@ -128,6 +128,7 @@ type Repo interface {
 	StartScheduledRun(ctx context.Context, probeKey string, startedAt time.Time) (int64, error)
 	FinishScheduledRun(ctx context.Context, id int64, status string, finishedAt time.Time, clusters, nodes int, rows int64, errMsg, logOutput string) error
 	ListScheduledRuns(ctx context.Context, limit int) ([]*store.ScheduledRun, error)
+	ListLatestScheduledRunsPerTask(ctx context.Context) ([]*store.ScheduledRun, error)
 
 	ListTaskDefinitions(ctx context.Context) ([]*store.ScheduledTaskDefinition, error)
 	GetTaskDefinition(ctx context.Context, key string) (*store.ScheduledTaskDefinition, error)
@@ -224,16 +225,19 @@ func (s *Scheduler) seed(ctx context.Context) {
 
 // hydrateLastRun seeds in-memory lastRun from the most recent persisted run per
 // task, so a restart does not immediately re-fire tasks that ran recently (e.g.
-// the monthly report).
+// the monthly report). Uses a per-probe-key query so high-frequency tasks cannot
+// push daily task records beyond a flat LIMIT.
 func (s *Scheduler) hydrateLastRun(ctx context.Context) {
-	runs, err := s.repo.ListScheduledRuns(ctx, 1000)
+	runs, err := s.repo.ListLatestScheduledRunsPerTask(ctx)
 	if err != nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range runs {
-		if _, seen := s.lastRun[r.ProbeKey]; !seen {
+		// Only seed from completed runs. A stuck "running" row (FinishedAt=nil)
+		// means the previous run didn't finish — the task should re-fire on restart.
+		if _, seen := s.lastRun[r.ProbeKey]; !seen && r.FinishedAt != nil {
 			s.lastRun[r.ProbeKey] = r.StartedAt
 		}
 	}
@@ -273,10 +277,14 @@ func (s *Scheduler) tick(ctx context.Context, defs map[string]*store.ScheduledTa
 	// dispatch above, so the cadence stays measured from dispatch time (matching
 	// the original scheduler), independent of how long a cycle takes.
 	if len(dueNode) > 0 {
+		for _, c := range dueNode {
+			s.log.Debug().Str("task", c.Key()).Msg("scheduler: dispatching")
+		}
 		s.runNodeCollectors(ctx, dueNode)
 		s.clearRunning(nodeKeys(dueNode)...)
 	}
 	for _, m := range dueMaint {
+		s.log.Debug().Str("task", m.Key()).Msg("scheduler: dispatching")
 		s.runMaintenance(ctx, m)
 		s.clearRunning(m.Key())
 	}
@@ -402,16 +410,19 @@ func (s *Scheduler) runNodeCollectors(ctx context.Context, collectors []NodeColl
 	}
 
 	fin := time.Now()
+	// Use context.Background() so FinishScheduledRun completes even when the
+	// parent ctx is cancelled (SIGTERM), preventing stuck "running" rows.
+	finCtx := context.Background()
 	for _, c := range collectors {
 		st := states[c.Key()]
 		status, emsg := "ok", ""
 		if st.err != nil {
 			status, emsg = "failed", st.err.Error()
 		}
-		if ferr := s.repo.FinishScheduledRun(ctx, st.id, status, fin, clusters, st.nodes, st.run.Rows(), emsg, st.run.LogOutput()); ferr != nil {
+		if ferr := s.repo.FinishScheduledRun(finCtx, st.id, status, fin, clusters, st.nodes, st.run.Rows(), emsg, st.run.LogOutput()); ferr != nil {
 			s.log.Debug().Err(ferr).Str("task", c.Key()).Msg("scheduler: finish run record failed")
 		}
-		s.log.Debug().Str("task", c.Key()).Int("nodes", st.nodes).Int64("rows", st.run.Rows()).Msg("scheduler: collector cycle complete")
+		s.log.Info().Str("task", c.Key()).Int("nodes", st.nodes).Int64("rows", st.run.Rows()).Msg("scheduler: collector cycle complete")
 	}
 }
 
@@ -427,8 +438,11 @@ func (s *Scheduler) runMaintenance(ctx context.Context, m Maintenance) {
 		status, emsg = "failed", err.Error()
 		s.log.Debug().Err(err).Str("task", m.Key()).Msg("scheduler: maintenance failed")
 	}
-	_ = s.repo.FinishScheduledRun(ctx, id, status, time.Now(), 0, 0, run.Rows(), emsg, run.LogOutput())
-	s.log.Debug().Str("task", m.Key()).Int64("rows", run.Rows()).Msg("scheduler: maintenance complete")
+	// context.Background() so the UPDATE completes even on SIGTERM.
+	if ferr := s.repo.FinishScheduledRun(context.Background(), id, status, time.Now(), 0, 0, run.Rows(), emsg, run.LogOutput()); ferr != nil {
+		s.log.Debug().Err(ferr).Str("task", m.Key()).Msg("scheduler: finish run record failed")
+	}
+	s.log.Info().Str("task", m.Key()).Int64("rows", run.Rows()).Msg("scheduler: maintenance complete")
 }
 
 // withNode opens a short-lived connection to a node and invokes fn. On connection

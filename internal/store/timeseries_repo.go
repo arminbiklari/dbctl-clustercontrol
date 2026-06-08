@@ -187,6 +187,25 @@ func (r *pgClusterRepo) ListScheduledRuns(ctx context.Context, limit int) ([]*Sc
 	return scanScheduledRuns(rows)
 }
 
+// ListLatestScheduledRunsPerTask returns the single most-recent run for every
+// probe_key that has ever executed. Unlike ListScheduledRuns with a flat LIMIT,
+// this query always returns one row per task regardless of how many total run
+// records exist — preventing high-frequency short-interval tasks from hiding
+// daily task records beyond the limit.
+func (r *pgClusterRepo) ListLatestScheduledRunsPerTask(ctx context.Context) ([]*ScheduledRun, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT DISTINCT ON (probe_key)
+		       id, probe_key, started_at, finished_at, status,
+		       clusters_seen, nodes_seen, rows_written, error_msg, log_output
+		FROM scheduled_job_runs
+		ORDER BY probe_key, started_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list latest scheduled runs per task: %w", err)
+	}
+	defer rows.Close()
+	return scanScheduledRuns(rows)
+}
+
 // scanScheduledRuns scans a pgx.Rows result of the 10-column scheduled_job_runs
 // SELECT (id, probe_key, started_at, finished_at, status, clusters_seen,
 // nodes_seen, rows_written, error_msg, log_output).

@@ -13,6 +13,7 @@ type TaskControlStore interface {
 	ListTaskDefinitions(ctx context.Context) ([]*store.ScheduledTaskDefinition, error)
 	GetTaskDefinition(ctx context.Context, key string) (*store.ScheduledTaskDefinition, error)
 	ListScheduledRuns(ctx context.Context, limit int) ([]*store.ScheduledRun, error)
+	ListLatestScheduledRunsPerTask(ctx context.Context) ([]*store.ScheduledRun, error)
 	UpdateTaskDefinition(ctx context.Context, key string, enabled *bool, intervalSeconds *int) error
 	RequestTaskTrigger(ctx context.Context, key string) error
 }
@@ -44,11 +45,9 @@ func (c *StoreController) ListTasks(ctx context.Context) ([]*store.ScheduledTask
 	}
 
 	latest := map[string]*store.ScheduledRun{}
-	if runs, err := c.repo.ListScheduledRuns(ctx, 1000); err == nil {
+	if runs, err := c.repo.ListLatestScheduledRunsPerTask(ctx); err == nil {
 		for _, r := range runs {
-			if _, seen := latest[r.ProbeKey]; !seen {
-				latest[r.ProbeKey] = r
-			}
+			latest[r.ProbeKey] = r
 		}
 	}
 

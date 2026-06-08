@@ -23,8 +23,7 @@ if [ -z "${DBCTL_ENCRYPTION_KEY:-}" ]; then
         DBCTL_ENCRYPTION_KEY="$(cat "$KEYFILE")"
     else
         DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
-        echo "$DBCTL_ENCRYPTION_KEY" > "$KEYFILE"
-        chmod 600 "$KEYFILE"
+        (umask 0077; echo "$DBCTL_ENCRYPTION_KEY" > "$KEYFILE")
         echo "==> Generated new encryption key → ${KEYFILE}"
     fi
     export DBCTL_ENCRYPTION_KEY
@@ -37,18 +36,25 @@ if [ -z "${DBCTL_SERVER_JWT_SECRET:-}" ]; then
         DBCTL_SERVER_JWT_SECRET="$(cat "$JWTFILE")"
     else
         DBCTL_SERVER_JWT_SECRET="$(openssl rand -base64 48)"
-        echo "$DBCTL_SERVER_JWT_SECRET" > "$JWTFILE"
-        chmod 600 "$JWTFILE"
+        (umask 0077; echo "$DBCTL_SERVER_JWT_SECRET" > "$JWTFILE")
     fi
     export DBCTL_SERVER_JWT_SECRET
 fi
 
-# Machine API key — printed to logs every boot (stateless; user reads via docker logs).
+# Machine API key — persisted in /var/lib/dbctl/dbctld_api_key so it stays stable
+# across restarts (automation clients keep working) and its value is never echoed
+# to the logs. The value is printed once, only on first generation.
 if [ -z "${DBCTL_SERVER_API_KEY:-}" ]; then
-    DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+    APIFILE="/var/lib/dbctl/dbctld_api_key"
+    if [ -f "$APIFILE" ]; then
+        DBCTL_SERVER_API_KEY="$(cat "$APIFILE")"
+    else
+        DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+        (umask 0077; echo "$DBCTL_SERVER_API_KEY" > "$APIFILE")
+        echo "==> Generated machine API key → ${APIFILE} (read it there; not printed again)"
+    fi
     export DBCTL_SERVER_API_KEY
 fi
-echo "==> Machine API key (X-API-Key header): ${DBCTL_SERVER_API_KEY}"
 
 # DB password — auto-generate if not set, persist for PG user creation.
 if [ -z "${DBCTL_DB_PASSWORD:-}" ]; then
@@ -57,8 +63,7 @@ if [ -z "${DBCTL_DB_PASSWORD:-}" ]; then
         DBCTL_DB_PASSWORD="$(cat "$PWFILE")"
     else
         DBCTL_DB_PASSWORD="$(openssl rand -base64 24)"
-        echo "$DBCTL_DB_PASSWORD" > "$PWFILE"
-        chmod 600 "$PWFILE"
+        (umask 0077; echo "$DBCTL_DB_PASSWORD" > "$PWFILE")
         echo "==> Generated PostgreSQL password → ${PWFILE}"
     fi
     export DBCTL_DB_PASSWORD
@@ -77,6 +82,17 @@ export CONFIG_PATH=/etc/dbctl/config.yaml
 # Log dirs: bind mounts reset ownership — fix before supervisor starts
 mkdir -p /var/log/dbctl /var/log/nginx
 chown dbctl:dbctl /var/log/dbctl
+
+# TLS cert dir: httpserver runs as the unprivileged dbctl user and auto-generates
+# its self-signed cert here on first boot (DBCTL_SERVER_TLS_AUTO_CERT_DIR). It must
+# own the dir to write the cert. /var/lib/dbctl itself is 0700 postgres:postgres,
+# which blocks dbctl entirely — widen it to 0711 (traverse-only, no listing) so
+# dbctl can reach its own subdir. postgres/ stays 0700 and the secret files stay
+# 0600, so nothing sensitive becomes readable.
+mkdir -p /var/lib/dbctl/tls
+chown dbctl:dbctl /var/lib/dbctl/tls
+chmod 700 /var/lib/dbctl/tls
+chmod 711 /var/lib/dbctl
 
 # ── 3. Bootstrap PostgreSQL + TimescaleDB on first boot ───────────────────────
 

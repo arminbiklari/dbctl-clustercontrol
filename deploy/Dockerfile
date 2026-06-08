@@ -128,6 +128,7 @@ ENV PGDATA=/var/lib/dbctl/postgres \
     DBCTL_DB_NAME=dbctld \
     DBCTL_DB_USER=postgres \
     CONFIG_PATH=/etc/dbctl/config.yaml \
+    DBCTL_SERVER_TLS_AUTO_CERT_DIR=/var/lib/dbctl/tls \
     LOG_LEVEL=info \
     LOG_FORMAT=json \
     TZ=UTC
