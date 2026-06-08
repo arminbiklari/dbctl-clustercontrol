@@ -70,6 +70,22 @@ func (f *fakeRepo) ListScheduledRuns(_ context.Context, limit int) ([]*store.Sch
 	return out, nil
 }
 
+func (f *fakeRepo) ListLatestScheduledRunsPerTask(_ context.Context) ([]*store.ScheduledRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	latest := map[string]*store.ScheduledRun{}
+	for _, r := range f.runs {
+		if existing, seen := latest[r.ProbeKey]; !seen || r.StartedAt.After(existing.StartedAt) {
+			latest[r.ProbeKey] = r
+		}
+	}
+	out := make([]*store.ScheduledRun, 0, len(latest))
+	for _, r := range latest {
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 func (f *fakeRepo) ListTaskDefinitions(context.Context) ([]*store.ScheduledTaskDefinition, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

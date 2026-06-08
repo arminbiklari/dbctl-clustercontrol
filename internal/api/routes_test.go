@@ -124,6 +124,9 @@ func (stubRepo) FinishScheduledRun(ctx context.Context, id int64, status string,
 func (stubRepo) ListScheduledRuns(ctx context.Context, limit int) ([]*store.ScheduledRun, error) {
 	return nil, nil
 }
+func (stubRepo) ListLatestScheduledRunsPerTask(ctx context.Context) ([]*store.ScheduledRun, error) {
+	return nil, nil
+}
 
 // TaskRepo methods.
 func (stubRepo) ListTaskDefinitions(ctx context.Context) ([]*store.ScheduledTaskDefinition, error) {
