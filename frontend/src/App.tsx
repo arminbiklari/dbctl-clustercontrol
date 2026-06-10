@@ -31,6 +31,7 @@ const SchemaExplorer    = lazy(() => import('./components/SchemaExplorer').then(
 const PerformanceAdvisor= lazy(() => import('./components/PerformanceAdvisor').then(m => ({ default: m.PerformanceAdvisor })));
 const UserManagement    = lazy(() => import('./components/UserManagement').then(m => ({ default: m.UserManagement })));
 const AccountManagement = lazy(() => import('./components/AccountManagement').then(m => ({ default: m.AccountManagement })));
+const TeamsAdmin = lazy(() => import('./components/TeamsAdmin').then(m => ({ default: m.TeamsAdmin })));
 const AuditLog          = lazy(() => import('./components/AuditLog').then(m => ({ default: m.AuditLog })));
 const SettingsPage      = lazy(() => import('./pages/SettingsPage'));
 
@@ -215,6 +216,11 @@ function AppShell() {
                 👤 Accounts
               </NavLink>
             )}
+            {hasRole(user?.role, 'admin') && (
+              <NavLink to="/teams" className={({ isActive }) => sidebarNavCls(isActive)}>
+                🏷 Teams
+              </NavLink>
+            )}
             <button
               onClick={() => logout().then(() => navigate('/login'))}
               className="w-full px-3 py-1 rounded text-xs font-medium bg-db-border text-db-text hover:bg-db-danger hover:text-white transition-colors"
@@ -310,6 +316,8 @@ export default function App() {
               <Route index element={<IndexRedirect />} />
               <Route path="settings" element={<AdminRoute><SettingsPage /></AdminRoute>} />
               <Route path="accounts" element={<AdminRoute><AccountManagement /></AdminRoute>} />
+              <Route path="teams" element={<AdminRoute><TeamsAdmin /></AdminRoute>} />
+              <Route path="teams/:id" element={<AdminRoute><TeamsAdmin /></AdminRoute>} />
 
               {/* Cluster-scoped routes */}
               <Route path=":cluster" element={<ClusterShell />}>

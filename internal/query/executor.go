@@ -166,6 +166,20 @@ func (e *Executor) GetWhitelist() []WhitelistQuery {
 	return e.whitelist
 }
 
+// IsWhitelisted reports whether query exactly matches a predefined whitelist
+// entry (after trimming surrounding whitespace). Used to enforce whitelist-only
+// execution for schema-restricted principals, where freeform SQL cannot be
+// reliably scoped to allowed schemas.
+func (e *Executor) IsWhitelisted(query string) bool {
+	q := strings.TrimSpace(query)
+	for _, w := range e.whitelist {
+		if strings.TrimSpace(w.Query) == q {
+			return true
+		}
+	}
+	return false
+}
+
 // getDefaultWhitelist returns default safe queries
 func getDefaultWhitelist() []WhitelistQuery {
 	return []WhitelistQuery{

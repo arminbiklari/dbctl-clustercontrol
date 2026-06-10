@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
@@ -83,6 +84,7 @@ func (h *QueryAnalyticsHandler) GetQueryAnalytics(w http.ResponseWriter, r *http
 		if rows == nil {
 			rows = []*store.QueryDBSummary{}
 		}
+		rows = filterQueryDBSummary(r, rows)
 		resp.Items = rows
 		resp.TotalQueryTimeMs = sumDBTime(rows)
 	case "user":
@@ -107,6 +109,7 @@ func (h *QueryAnalyticsHandler) GetQueryAnalytics(w http.ResponseWriter, r *http
 		if rows == nil {
 			rows = []*store.QueryDigestSummary{}
 		}
+		rows = filterQueryDigestSummary(r, rows)
 		resp.Items = rows
 		resp.TotalQueryTimeMs = sumDigestTime(rows)
 	}
@@ -151,4 +154,30 @@ func sumUserTime(rows []*store.QueryUserSummary) float64 {
 		t += r.QueryTimeMs
 	}
 	return t
+}
+
+func filterQueryDBSummary(r *http.Request, rows []*store.QueryDBSummary) []*store.QueryDBSummary {
+	if !apimiddleware.SchemaRestricted(r) {
+		return rows
+	}
+	out := rows[:0]
+	for _, row := range rows {
+		if apimiddleware.IsSchemaAllowed(r, row.SchemaName) {
+			out = append(out, row)
+		}
+	}
+	return out
+}
+
+func filterQueryDigestSummary(r *http.Request, rows []*store.QueryDigestSummary) []*store.QueryDigestSummary {
+	if !apimiddleware.SchemaRestricted(r) {
+		return rows
+	}
+	out := rows[:0]
+	for _, row := range rows {
+		if apimiddleware.IsSchemaAllowed(r, row.SchemaName) {
+			out = append(out, row)
+		}
+	}
+	return out
 }

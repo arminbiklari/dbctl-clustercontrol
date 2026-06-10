@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
+	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
@@ -63,6 +65,16 @@ func (h *AdvisorHandler) GetAdvice(w http.ResponseWriter, r *http.Request) {
 
 	dtos := make([]recommendationDTO, 0, len(recs))
 	for _, rec := range recs {
+		// Schema restriction: Object field may be "schema.table" — filter out
+		// recommendations whose schema part is not in the allowed list.
+		if apimiddleware.SchemaRestricted(r) {
+			if dotIdx := strings.Index(rec.Object, "."); dotIdx > 0 {
+				schema := rec.Object[:dotIdx]
+				if !apimiddleware.IsSchemaAllowed(r, schema) {
+					continue
+				}
+			}
+		}
 		dtos = append(dtos, recommendationDTO{
 			Severity:        rec.Severity,
 			Category:        rec.Category,

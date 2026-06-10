@@ -20,6 +20,7 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/team"
 )
 
 // runHTTPServer is the HTTP SERVER component wiring.
@@ -200,6 +201,8 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 		}()
 	}
 
+	teamSvc := team.NewService(team.NewStore(pool.Pool))
+
 	deps := &api.Dependencies{
 		Repo:        repo,
 		Pool:        pool,
@@ -219,6 +222,7 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 		// as a separate process: list/edit hit the shared task table the scheduler
 		// re-reads each loop, and "run now" records a trigger the scheduler claims.
 		Tasks: scheduler.NewStoreController(repo),
+		Teams: teamSvc,
 	}
 
 	go func() {

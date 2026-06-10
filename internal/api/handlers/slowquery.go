@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
@@ -153,7 +154,9 @@ func (h *SlowQueryHandler) GetSlowQueries(w http.ResponseWriter, r *http.Request
 			d.NoGoodIndexUsed = noGoodIndexUsed.Int64
 		}
 
-		digests = append(digests, d)
+		if apimiddleware.IsSchemaAllowed(r, d.SchemaName) {
+			digests = append(digests, d)
+		}
 	}
 
 	respondOK(w, digests)
@@ -288,6 +291,21 @@ func (h *SlowQueryHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	// Filter by schema restriction if set.
+	if apimiddleware.SchemaRestricted(r) {
+		filtered := snapshots[:0]
+		for _, s := range snapshots {
+			schema := ""
+			if s.SchemaName != nil {
+				schema = *s.SchemaName
+			}
+			if apimiddleware.IsSchemaAllowed(r, schema) {
+				filtered = append(filtered, s)
+			}
+		}
+		snapshots = filtered
 	}
 
 	respondOK(w, snapshots)

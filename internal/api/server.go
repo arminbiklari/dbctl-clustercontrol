@@ -23,6 +23,7 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/crypto"
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/jobs"
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/team"
 )
 
 // ServerConfig holds HTTP server settings.
@@ -88,6 +89,8 @@ type Dependencies struct {
 	// Tasks controls the scheduled-task definitions (list/edit/run-now). Nil when
 	// the collection scheduler is disabled.
 	Tasks handlers.TaskController
+	// Teams manages team-based cluster and schema access. Nil disables team RBAC.
+	Teams *team.Service
 }
 
 // Server is the dbctld HTTP server.
@@ -137,9 +140,10 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 	dbaUp := apimiddleware.RBACMiddleware(apimiddleware.RoleDBA, apimiddleware.RoleAdmin)
 	opUp := apimiddleware.RBACMiddleware(apimiddleware.RoleOperator, apimiddleware.RoleDBA, apimiddleware.RoleAdmin)
 
-	// clusterAccess enforces each user's per-cluster ACL on every /{cluster}/…
-	// route: a user may only act on clusters in their Clusters list (or "*").
-	clusterAccess := apimiddleware.ClusterAccessMiddleware(deps.Log)
+	// clusterAccess enforces per-cluster ACL from JWT claims and team grants.
+	clusterAccess := apimiddleware.ClusterAccessMiddleware(deps.Log, deps.Teams)
+	// schemaFilter injects the allowed-schema list for team-restricted users.
+	schemaFilter := apimiddleware.SchemaFilterMiddleware(deps.Teams)
 
 	r.Route("/api/v1", func(r chi.Router) {
 		if deps.AuditLog != nil {
@@ -179,6 +183,31 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 				r.Delete("/{id}", accountH.Delete)
 				r.Post("/{id}/reset-password", accountH.ResetPassword)
 			})
+
+			// ── Team administration (admin only) ──────────────────────────
+			if deps.Teams != nil {
+				teamH := handlers.NewTeamHandler(deps.Teams, deps.Log)
+				r.Get("/auth/me/teams", teamH.MyTeams)
+				r.Route("/admin/teams", func(r chi.Router) {
+					r.Use(adminOnly)
+					r.Get("/", teamH.List)
+					r.Post("/", teamH.Create)
+					r.Route("/{id}", func(r chi.Router) {
+						r.Get("/", teamH.Get)
+						r.Put("/", teamH.Update)
+						r.Delete("/", teamH.Delete)
+						r.Get("/members", teamH.ListMembers)
+						r.Post("/members", teamH.AddMember)
+						r.Delete("/members/{user_id}", teamH.RemoveMember)
+						r.Get("/cluster-access", teamH.ListClusterAccess)
+						r.Put("/cluster-access/{cluster_id}", teamH.SetClusterAccess)
+						r.Delete("/cluster-access/{cluster_id}", teamH.DeleteClusterAccess)
+						r.Get("/schema-access", teamH.ListSchemaAccess)
+						r.Put("/schema-access", teamH.SetSchemaAccess)
+						r.Delete("/schema-access/{cluster_id}/{schema}", teamH.DeleteSchemaAccess)
+					})
+				})
+			}
 		}
 
 		// ── Read handlers ──────────────────────────────────────────────────
@@ -204,6 +233,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 
 			r.Route("/{cluster}", func(r chi.Router) {
 				r.Use(clusterAccess)
+				r.Use(schemaFilter)
 				r.Get("/", clusterH.Get)
 				r.With(adminOnly).Put("/", adminClusterH.UpdateCluster)
 				r.With(adminOnly).Delete("/", adminClusterH.DeleteCluster)

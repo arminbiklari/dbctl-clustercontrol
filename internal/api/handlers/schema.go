@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
@@ -171,7 +172,9 @@ func (h *SchemaHandler) ListSchemas(w http.ResponseWriter, r *http.Request) {
 			h.log.Error().Err(err).Msg("scan error")
 			continue
 		}
-		schemas = append(schemas, SchemaInfo{Name: name})
+		if apimiddleware.IsSchemaAllowed(r, name) {
+			schemas = append(schemas, SchemaInfo{Name: name})
+		}
 	}
 
 	respondOK(w, schemas)
@@ -182,6 +185,11 @@ func (h *SchemaHandler) ListTables(w http.ResponseWriter, r *http.Request) {
 	clusterName := chi.URLParam(r, "cluster")
 	hostname := chi.URLParam(r, "hostname")
 	db := chi.URLParam(r, "db")
+
+	if !apimiddleware.IsSchemaAllowed(r, db) {
+		respondError(w, http.StatusForbidden, "access to this schema is not allowed")
+		return
+	}
 
 	c, err := h.repo.Get(r.Context(), clusterName)
 	if err != nil {
@@ -266,6 +274,11 @@ func (h *SchemaHandler) GetIndexes(w http.ResponseWriter, r *http.Request) {
 	hostname := chi.URLParam(r, "hostname")
 	db := chi.URLParam(r, "db")
 	table := chi.URLParam(r, "table")
+
+	if !apimiddleware.IsSchemaAllowed(r, db) {
+		respondError(w, http.StatusForbidden, "access to this schema is not allowed")
+		return
+	}
 
 	c, err := h.repo.Get(r.Context(), clusterName)
 	if err != nil {
@@ -365,6 +378,11 @@ func (h *SchemaHandler) GetTableDDL(w http.ResponseWriter, r *http.Request) {
 	db := chi.URLParam(r, "db")
 	table := chi.URLParam(r, "table")
 
+	if !apimiddleware.IsSchemaAllowed(r, db) {
+		respondError(w, http.StatusForbidden, "access to this schema is not allowed")
+		return
+	}
+
 	c, err := h.repo.Get(r.Context(), clusterName)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -449,6 +467,11 @@ func (h *SchemaHandler) SnapshotTables(w http.ResponseWriter, r *http.Request) {
 	hostname := chi.URLParam(r, "hostname")
 	db := chi.URLParam(r, "db")
 
+	if !apimiddleware.IsSchemaAllowed(r, db) {
+		respondError(w, http.StatusForbidden, "access to this schema is not allowed")
+		return
+	}
+
 	c, targetNode, ok := h.resolveNode(w, r, clusterName, hostname)
 	if !ok {
 		return
@@ -524,6 +547,11 @@ func (h *SchemaHandler) GetTableHistory(w http.ResponseWriter, r *http.Request) 
 	clusterName := chi.URLParam(r, "cluster")
 	hostname := chi.URLParam(r, "hostname")
 	db := chi.URLParam(r, "db")
+
+	if !apimiddleware.IsSchemaAllowed(r, db) {
+		respondError(w, http.StatusForbidden, "access to this schema is not allowed")
+		return
+	}
 
 	if _, _, ok := h.resolveNode(w, r, clusterName, hostname); !ok {
 		return

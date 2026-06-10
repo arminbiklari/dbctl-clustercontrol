@@ -102,6 +102,16 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 		timeout = time.Duration(req.Timeout) * time.Second
 	}
 
+	// Schema restriction enforcement: freeform SQL cannot be reliably scoped to a
+	// set of allowed schemas, so a schema-restricted principal is limited to the
+	// admin-curated whitelist (which targets server/replication state, not team
+	// data). Unrestricted principals keep full freeform access.
+	if apimiddleware.SchemaRestricted(r) && !h.executor.IsWhitelisted(req.Query) {
+		respondError(w, http.StatusForbidden,
+			"schema-restricted access: only whitelisted queries may be executed on this cluster")
+		return
+	}
+
 	// Enrich the middleware audit context with query details.
 	if ac := apimiddleware.GetAuditCtx(r.Context()); ac != nil {
 		ac.Set("query", req.Query)

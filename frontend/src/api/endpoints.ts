@@ -286,6 +286,78 @@ export const reportsAPI = {
   get: (id: number) => apiClient.get<Report>(`/reports/${id}`),
 };
 
+// ── Teams API ─────────────────────────────────────────────────────────────────
+
+export interface Team {
+  id: string;
+  name: string;
+  description: string;
+  parent_id?: string | null;
+  created_at: string;
+  updated_at: string;
+  sub_teams?: Team[];
+  members?: TeamMember[];
+}
+
+export interface TeamMember {
+  user_id: string;
+  username: string;
+  role: string;
+}
+
+export interface TeamClusterAccess {
+  team_id: string;
+  cluster_id: string;
+  cluster_name: string;
+  role: string;
+}
+
+export interface TeamSchemaAccess {
+  team_id: string;
+  cluster_id: string;
+  cluster_name: string;
+  schemas: string[];
+}
+
+export interface MyTeamsResponse {
+  memberships: Array<{ team_id: string; team_name: string; parent_id?: string | null }>;
+  cluster_roles: Record<string, string>;
+  allowed_schemas: Record<string, string[]>;
+}
+
+export const teamsAPI = {
+  list: () => apiClient.get<Team[]>('/admin/teams'),
+  get: (id: string) => apiClient.get<Team>(`/admin/teams/${id}`),
+  create: (body: { name: string; description: string; parent_id?: string | null }) =>
+    apiClient.post<Team>('/admin/teams', body),
+  update: (id: string, body: { name: string; description: string }) =>
+    apiClient.put<Team>(`/admin/teams/${id}`, body),
+  remove: (id: string) => apiClient.delete(`/admin/teams/${id}`),
+
+  listMembers: (teamId: string) =>
+    apiClient.get<TeamMember[]>(`/admin/teams/${teamId}/members`),
+  addMember: (teamId: string, userId: string) =>
+    apiClient.post(`/admin/teams/${teamId}/members`, { user_id: userId }),
+  removeMember: (teamId: string, userId: string) =>
+    apiClient.delete(`/admin/teams/${teamId}/members/${userId}`),
+
+  listClusterAccess: (teamId: string) =>
+    apiClient.get<TeamClusterAccess[]>(`/admin/teams/${teamId}/cluster-access`),
+  setClusterAccess: (teamId: string, clusterId: string, role: string) =>
+    apiClient.put(`/admin/teams/${teamId}/cluster-access/${clusterId}`, { role }),
+  deleteClusterAccess: (teamId: string, clusterId: string) =>
+    apiClient.delete(`/admin/teams/${teamId}/cluster-access/${clusterId}`),
+
+  listSchemaAccess: (teamId: string) =>
+    apiClient.get<TeamSchemaAccess[]>(`/admin/teams/${teamId}/schema-access`),
+  setSchemaAccess: (teamId: string, clusterId: string, schemas: string[]) =>
+    apiClient.put(`/admin/teams/${teamId}/schema-access`, { cluster_id: clusterId, schemas }),
+  deleteSchemaAccess: (teamId: string, clusterId: string, schema: string) =>
+    apiClient.delete(`/admin/teams/${teamId}/schema-access/${clusterId}/${encodeURIComponent(schema)}`),
+
+  myTeams: () => apiClient.get<MyTeamsResponse>('/auth/me/teams'),
+};
+
 // Audit API
 export const auditAPI = {
   list: (filters?: {
