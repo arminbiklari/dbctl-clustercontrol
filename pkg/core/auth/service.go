@@ -47,8 +47,10 @@ func (s *Service) Login(ctx context.Context, username, password string) (*Tokens
 		}
 		return nil, err
 	}
-	// OIDC-provisioned users have no local password; block local login.
-	if u.Provider != "" && u.Provider != ProviderLocal {
+	// OIDC-provisioned users, and password-less accounts (created for SSO-only
+	// access), have no usable local password; block local login. Spend a hash
+	// to keep timing similar to a wrong-password failure (no enumeration).
+	if (u.Provider != "" && u.Provider != ProviderLocal) || u.PasswordHash == "" {
 		_ = verifyPassword("$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinva", password)
 		return nil, ErrInvalidCredentials
 	}
@@ -73,10 +75,15 @@ func (s *Service) LoginOIDC(ctx context.Context, info OIDCUserInfo, autoProvisio
 	}
 
 	if errors.Is(err, ErrUserNotFound) {
-		// Username fallback: if admin pre-created a local account with the same
-		// username, claim it by linking the OIDC identity on first SSO login.
+		// Username fallback: claim a pre-created account on first SSO login.
+		//
+		// SECURITY: only link accounts that are explicitly password-less
+		// (PasswordHash == ""), i.e. created by an admin *for* SSO. A local
+		// account that has a real password is never auto-claimed — otherwise an
+		// attacker who can pick their Keycloak username (self-registration)
+		// could match an existing admin's username and hijack that account.
 		localUser, lookupErr := s.store.GetByUsername(ctx, info.Username)
-		if lookupErr == nil && localUser.Provider == ProviderLocal {
+		if lookupErr == nil && localUser.Provider == ProviderLocal && localUser.PasswordHash == "" {
 			if linkErr := s.store.LinkOIDCAccount(ctx, localUser.ID, info.ExternalID, string(ProviderOIDC)); linkErr != nil {
 				return nil, fmt.Errorf("linking oidc account: %w", linkErr)
 			}
@@ -215,7 +222,10 @@ type CreateUserInput struct {
 	MustChangePassword bool
 }
 
-// CreateUser provisions a new login account.
+// CreateUser provisions a new login account. An empty password creates an
+// SSO-only account: it has no local password (stored as NULL), so local login
+// always fails and the user can only authenticate via OIDC, which links the
+// account on first sign-in. A non-empty password is validated and hashed.
 func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (*User, error) {
 	if in.Username == "" {
 		return nil, fmt.Errorf("username is required")
@@ -223,12 +233,20 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (*User, er
 	if !ValidRole(in.Role) {
 		return nil, fmt.Errorf("invalid role %q", in.Role)
 	}
-	if err := validatePassword(in.Password); err != nil {
-		return nil, err
-	}
-	hash, err := hashPassword(in.Password)
-	if err != nil {
-		return nil, err
+	var hash string
+	mustChange := in.MustChangePassword
+	if in.Password == "" {
+		// SSO-only account: no local password, nothing to change on first login.
+		mustChange = false
+	} else {
+		if err := validatePassword(in.Password); err != nil {
+			return nil, err
+		}
+		h, err := hashPassword(in.Password)
+		if err != nil {
+			return nil, err
+		}
+		hash = h
 	}
 	clusters := in.Clusters
 	if clusters == nil {
@@ -239,7 +257,7 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (*User, er
 		PasswordHash:       hash,
 		Role:               in.Role,
 		Clusters:           clusters,
-		MustChangePassword: in.MustChangePassword,
+		MustChangePassword: mustChange,
 		IsActive:           true,
 	})
 }

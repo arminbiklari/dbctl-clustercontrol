@@ -479,14 +479,18 @@ const CreateAccountModal: React.FC<{
           />
         </ModalField>
 
-        <ModalField label="Temporary password (≥12 chars)">
+        <ModalField label="Temporary password (≥12 chars — leave blank for SSO-only)">
           <input
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             className={inputCls}
-            placeholder="User changes this on first login"
+            placeholder="Blank = user signs in via SSO only"
           />
+          <p className="mt-1 text-xs text-db-muted">
+            Leave empty to create an SSO-only account: local password login is
+            disabled and the user must sign in through SSO.
+          </p>
         </ModalField>
 
         <ModalField label="Role">

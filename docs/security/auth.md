@@ -83,6 +83,10 @@ After step 3 the OIDC user holds an ordinary dbctl session — the same HS256 ac
 
 **Auto-provisioning** (`oidc.auto_provision`): defaults to **false** (secure by default). When false, a dbctl account must be pre-created by an admin before SSO works — this prevents any member of the Keycloak realm from self-provisioning access. When true, the first SSO login creates an account with the mapped role (or `oidc.default_role`, default `viewer`) and an empty cluster ACL.
 
+**SSO-only accounts and account linking**: An admin creates an SSO-only account by leaving the password blank (`POST /admin/users` with empty `password`). Such an account is stored with a NULL password hash, so **local password login always fails** — the user can only enter via SSO. On the user's first OIDC login, the account is *linked*: matched by username, its Keycloak `sub` is recorded as `external_id` and `provider` flips to `oidc`; subsequent logins match directly on `sub`.
+
+Linking is deliberately restricted to **password-less** local accounts. A local account that has a real password is **never** auto-claimed by SSO, even on a username match. This closes an account-takeover vector: if Keycloak permits self-registration, an attacker could otherwise register a Keycloak username equal to an existing dbctl admin's and hijack that account on first SSO login. Requiring the target account to be explicitly password-less means linking only happens for accounts an admin provisioned *for* SSO.
+
 **Role sync**: On every OIDC login the role mapped from the freshly-verified ID token is re-applied to the existing dbctl account. An IdP-side role change (upgrade or downgrade) therefore propagates on the user's next login instead of being frozen at provisioning time. Cluster ACLs are **not** overwritten — the IdP supplies none, so they remain admin-managed in dbctl.
 
 **Deprovisioning caveat**: dbctl does not contact Keycloak on token refresh — `POST /auth/refresh` validates only against the local PostgreSQL token store and the `is_active` flag, re-issuing a fresh 7-day refresh token each time. Consequences when a user is removed in Keycloak:
