@@ -140,11 +140,12 @@ func (s *Store) GetByOIDCID(ctx context.Context, externalID, provider string) (*
 }
 
 // LinkOIDCAccount claims a local user account for an OIDC identity by setting
-// provider and external_id. Used on first SSO login when a matching local
-// account exists (pre-created by admin with the same username).
+// provider and external_id. Also clears password_hash and must_change_password
+// since OIDC users have no local password. Used on first SSO login when a
+// matching local account exists (pre-created by admin with the same username).
 func (s *Store) LinkOIDCAccount(ctx context.Context, userID uuid.UUID, externalID, provider string) error {
 	ct, err := s.pool.Exec(ctx,
-		`UPDATE dbctl_users SET provider=$1, external_id=$2, updated_at=NOW() WHERE id=$3`,
+		`UPDATE dbctl_users SET provider=$1, external_id=$2, password_hash=NULL, must_change_password=FALSE, updated_at=NOW() WHERE id=$3`,
 		provider, externalID, userID)
 	if err != nil {
 		return err
