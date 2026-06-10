@@ -25,7 +25,7 @@ func (f fakeVerifier) VerifyAccessToken(tok string) (string, []string, string, e
 var errInvalidTestToken = http.ErrNoCookie // any non-nil error
 
 func TestAuthenticatorRejectsBadKey(t *testing.T) {
-	h := Authenticator("correct-key", nil)(okHandler())
+	h := Authenticator("correct-key", "", nil, nil)(okHandler())
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/clusters", nil)
 	req.Header.Set("X-API-Key", "wrong-key")
 	rec := httptest.NewRecorder()
@@ -41,7 +41,7 @@ func TestAuthenticatorInjectsAdminForAPIKey(t *testing.T) {
 		gotUser = GetUser(r)
 		w.WriteHeader(http.StatusOK)
 	})
-	h := Authenticator("correct-key", nil)(next)
+	h := Authenticator("correct-key", "", nil, nil)(next)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/clusters", nil)
 	req.Header.Set("X-API-Key", "correct-key")
@@ -59,6 +59,31 @@ func TestAuthenticatorInjectsAdminForAPIKey(t *testing.T) {
 	}
 }
 
+func TestAuthenticatorScopesAPIKeyRole(t *testing.T) {
+	var gotUser *User
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUser = GetUser(r)
+		w.WriteHeader(http.StatusOK)
+	})
+	// A monitoring key scoped to viewer on a single cluster.
+	h := Authenticator("correct-key", RoleViewer, []string{"prod"}, nil)(next)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/clusters/prod/status", nil)
+	req.Header.Set("X-API-Key", "correct-key")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for valid scoped key, got %d", rec.Code)
+	}
+	if gotUser == nil || gotUser.Role != RoleViewer {
+		t.Fatalf("expected viewer role from scoped key, got %+v", gotUser)
+	}
+	if len(gotUser.Clusters) != 1 || gotUser.Clusters[0] != "prod" {
+		t.Errorf("expected cluster scope [prod], got %v", gotUser.Clusters)
+	}
+}
+
 func TestAuthenticatorAcceptsBearerJWT(t *testing.T) {
 	var gotUser *User
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +91,7 @@ func TestAuthenticatorAcceptsBearerJWT(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	})
 	v := fakeVerifier{token: "good.jwt.token", role: "dba", clusters: []string{"prod"}, subject: "alice"}
-	h := Authenticator("correct-key", v)(next)
+	h := Authenticator("correct-key", "", nil, v)(next)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/clusters/prod/nodes/db1/query", nil)
 	req.Header.Set("Authorization", "Bearer good.jwt.token")
@@ -83,7 +108,7 @@ func TestAuthenticatorAcceptsBearerJWT(t *testing.T) {
 
 func TestAuthenticatorRejectsBadBearerJWT(t *testing.T) {
 	v := fakeVerifier{token: "good.jwt.token"}
-	h := Authenticator("correct-key", v)(okHandler())
+	h := Authenticator("correct-key", "", nil, v)(okHandler())
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/clusters", nil)
 	req.Header.Set("Authorization", "Bearer forged.jwt.token")
 	rec := httptest.NewRecorder()
@@ -94,7 +119,7 @@ func TestAuthenticatorRejectsBadBearerJWT(t *testing.T) {
 }
 
 func TestAuthenticatorAllowsPublicPaths(t *testing.T) {
-	h := Authenticator("correct-key", nil)(okHandler())
+	h := Authenticator("correct-key", "", nil, nil)(okHandler())
 	for _, p := range []string{"/", "/api/v1/health", "/api/v1/auth/login", "/assets/app.js"} {
 		req := httptest.NewRequest(http.MethodGet, p, nil)
 		rec := httptest.NewRecorder()

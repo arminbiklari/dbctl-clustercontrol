@@ -18,12 +18,23 @@ type TokenVerifier interface {
 // either:
 //   - Authorization: Bearer <jwt>  — a logged-in dbctl user (role + clusters
 //     come from the verified token claims); or
-//   - X-API-Key: <key>             — a machine/automation principal that acts
-//     as admin over all clusters.
+//   - X-API-Key: <key>             — a machine/automation principal whose role
+//     and cluster scope are set by apiKeyRole/apiKeyClusters.
+//
+// apiKeyRole/apiKeyClusters let an operator scope the machine principal to least
+// privilege (e.g. a monitoring key limited to viewer on one cluster). When left
+// empty they default to admin over all clusters for backward compatibility, so
+// existing single-key deployments are unaffected.
 //
 // Authentication is mandatory and fails closed: the daemon refuses to start
 // without an API key (see cmd/dbctld/app), and unknown credentials get 401.
-func Authenticator(apiKey string, verifier TokenVerifier) func(http.Handler) http.Handler {
+func Authenticator(apiKey string, apiKeyRole Role, apiKeyClusters []string, verifier TokenVerifier) func(http.Handler) http.Handler {
+	if apiKeyRole == "" {
+		apiKeyRole = RoleAdmin
+	}
+	if len(apiKeyClusters) == 0 {
+		apiKeyClusters = []string{ClusterWildcard}
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Public paths: UI static assets, the health probe, and the auth
@@ -49,12 +60,12 @@ func Authenticator(apiKey string, verifier TokenVerifier) func(http.Handler) htt
 				return
 			}
 
-			// 2) Static API key (machine clients) → admin over all clusters.
+			// 2) Static API key (machine clients) → configured role + cluster scope.
 			if key := apiKeyHeader(r); key != "" && apiKey != "" && constantTimeCompare(key, apiKey) {
 				r = WithUser(r, &User{
 					Username: "api-key",
-					Role:     RoleAdmin,
-					Clusters: []string{ClusterWildcard},
+					Role:     apiKeyRole,
+					Clusters: apiKeyClusters,
 				})
 				next.ServeHTTP(w, r)
 				return
@@ -72,7 +83,9 @@ func isPublicPath(p string) bool {
 		"/api/v1/health",
 		"/api/v1/auth/login",
 		"/api/v1/auth/refresh",
-		"/api/v1/auth/logout":
+		"/api/v1/auth/logout",
+		"/api/v1/auth/oidc",        // OIDC callback receives the authorization code
+		"/api/v1/auth/oidc/begin":  // OIDC flow initiator redirects to Keycloak
 		return true
 	}
 	// Non-API paths are UI static assets served by the SPA handler.

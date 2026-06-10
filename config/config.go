@@ -25,6 +25,44 @@ type Config struct {
 	Log         LogConfig        `mapstructure:"log"`
 	Collector   CollectorConfig  `mapstructure:"collector"`
 	Audit       AuditConfig      `mapstructure:"audit"`
+	OIDC        OIDCConfig       `mapstructure:"oidc"`
+}
+
+// OIDCConfig configures Keycloak / OIDC SSO authentication.
+type OIDCConfig struct {
+	// Enabled activates the /auth/oidc/* endpoints and the SSO button in the UI.
+	Enabled bool `mapstructure:"enabled"`
+
+	// Issuer is the Keycloak realm URL.
+	// Example: https://keycloak.example.com/realms/wallex
+	Issuer string `mapstructure:"issuer"`
+
+	// ClientID and ClientSecret identify this application in Keycloak.
+	// ClientSecret may be a direct value (GitOps) or resolved from ClientSecretEnv.
+	ClientID        string `mapstructure:"client_id"`
+	ClientSecret    string `mapstructure:"client_secret"`
+	ClientSecretEnv string `mapstructure:"client_secret_env"` // default: DBCTL_OIDC_CLIENT_SECRET
+
+	// RedirectURI must exactly match the URI registered in Keycloak.
+	// Must end with /api/v1/auth/oidc.
+	RedirectURI string `mapstructure:"redirect_uri"`
+
+	// Scopes to request from Keycloak. Default: openid email profile.
+	Scopes []string `mapstructure:"scopes"`
+
+	// RoleMappings maps Keycloak role names → dbctl role names.
+	// Both realm roles and the client's resource roles are checked.
+	// Example: {"dbctl-admin": "admin", "dbctl-dba": "dba"}
+	RoleMappings map[string]string `mapstructure:"role_mappings"`
+
+	// DefaultRole is assigned to OIDC users with no matching Keycloak role.
+	// Default: viewer.
+	DefaultRole string `mapstructure:"default_role"`
+
+	// AutoProvision creates a dbctl account on first OIDC login.
+	// When false (the default), accounts must be pre-created by an admin before
+	// SSO works — this prevents any realm member from self-provisioning access.
+	AutoProvision bool `mapstructure:"auto_provision"`
 }
 
 // AuditConfig controls the audit logging behaviour.
@@ -199,6 +237,14 @@ type ServerConfig struct {
 	Listen string `mapstructure:"listen"`  // default: 0.0.0.0:8081
 	APIKey string `mapstructure:"api_key"` // REQUIRED machine API key (X-API-Key)
 
+	// APIKeyRole scopes the X-API-Key machine principal to a role. Default:
+	// "admin" (backward compatible). Narrow it to least privilege — e.g.
+	// "viewer" for a monitoring key — so a leaked key cannot mutate clusters.
+	APIKeyRole string `mapstructure:"api_key_role"`
+	// APIKeyClusters scopes the X-API-Key principal to named clusters.
+	// Default: ["*"] (all clusters). Set explicit cluster names to restrict.
+	APIKeyClusters []string `mapstructure:"api_key_clusters"`
+
 	// JWTSecret signs and verifies user access tokens (HS256). Set via
 	// DBCTL_SERVER_JWT_SECRET. When empty a random secret is generated at
 	// startup — interactive sessions then survive only until the next restart.
@@ -243,6 +289,13 @@ type LogConfig struct {
 }
 
 func defaults() {
+	viper.SetDefault("oidc.enabled", false)
+	viper.SetDefault("oidc.scopes", []string{"openid", "email", "profile"})
+	viper.SetDefault("oidc.default_role", "viewer")
+	// Secure by default: an admin must opt in to auto-provisioning. Otherwise any
+	// member of the Keycloak realm could mint a dbctl account on first SSO login.
+	viper.SetDefault("oidc.auto_provision", false)
+	viper.SetDefault("oidc.client_secret_env", "DBCTL_OIDC_CLIENT_SECRET")
 	viper.SetDefault("database.host", "localhost")
 	viper.SetDefault("database.port", 5432)
 	viper.SetDefault("database.name", "dbctld")
@@ -273,6 +326,8 @@ func defaults() {
 
 	viper.SetDefault("server.listen", "0.0.0.0:8081")
 	viper.SetDefault("server.api_key", "")
+	viper.SetDefault("server.api_key_role", "admin")
+	viper.SetDefault("server.api_key_clusters", []string{"*"})
 	viper.SetDefault("server.tls_enabled", false)
 	viper.SetDefault("server.tls_auto_cert_dir", "./tls")
 	viper.SetDefault("server.bootstrap_admin_username", "admin")
@@ -337,6 +392,23 @@ func validate(cfg *Config) error {
 	}
 	if cfg.Vault.Enabled && cfg.Vault.Address == "" {
 		return fmt.Errorf("vault.address must be set when vault.enabled = true")
+	}
+	switch cfg.Server.APIKeyRole {
+	case "", "viewer", "operator", "dba", "admin":
+		// ok ("" defaults to admin in the middleware)
+	default:
+		return fmt.Errorf("server.api_key_role must be one of viewer|operator|dba|admin, got %q", cfg.Server.APIKeyRole)
+	}
+	if cfg.OIDC.Enabled {
+		if cfg.OIDC.Issuer == "" {
+			return fmt.Errorf("oidc.issuer is required when oidc.enabled = true")
+		}
+		if cfg.OIDC.ClientID == "" {
+			return fmt.Errorf("oidc.client_id is required when oidc.enabled = true")
+		}
+		if cfg.OIDC.RedirectURI == "" {
+			return fmt.Errorf("oidc.redirect_uri is required when oidc.enabled = true")
+		}
 	}
 	return nil
 }

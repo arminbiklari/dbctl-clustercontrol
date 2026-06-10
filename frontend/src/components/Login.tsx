@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuthStore } from '@/stores/auth';
 import Logo from './Logo';
 
@@ -7,7 +7,27 @@ function Login() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [oidcEnabled, setOidcEnabled] = useState(false);
   const { login } = useAuthStore();
+
+  useEffect(() => {
+    // Surface SSO callback errors (e.g. cancelled login or disabled account).
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('sso_error')) {
+      setError('SSO login failed — please try again or use username/password');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    // Ask the backend whether Keycloak is configured.
+    fetch('/api/v1/health')
+      .then((r) => r.json())
+      .then((data) => setOidcEnabled(!!data.oidc_enabled))
+      .catch(() => {});
+  }, []);
+
+  const handleSSOLogin = () => {
+    window.location.href = '/api/v1/auth/oidc/begin';
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,6 +121,23 @@ function Login() {
               )}
             </button>
           </form>
+
+          {oidcEnabled && (
+            <>
+              <div className="mt-6 flex items-center gap-3">
+                <div className="flex-1 border-t border-db-border" />
+                <span className="text-db-muted text-xs">or</span>
+                <div className="flex-1 border-t border-db-border" />
+              </div>
+              <button
+                type="button"
+                onClick={handleSSOLogin}
+                className="mt-4 w-full px-4 py-2 rounded font-semibold border border-db-border text-db-text hover:bg-db-border transition-colors"
+              >
+                Login with SSO
+              </button>
+            </>
+          )}
 
           <div className="mt-8 pt-6 border-t border-db-border text-center text-xs text-db-muted">
             <p>🔒 Session secured with a short-lived token + httpOnly refresh cookie</p>

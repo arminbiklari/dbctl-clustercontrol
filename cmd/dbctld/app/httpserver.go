@@ -121,6 +121,12 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 	srvCfg := api.DefaultServerConfig()
 	srvCfg.ListenAddr = cfg.Server.Listen
 	srvCfg.APIKey = cfg.Server.APIKey
+	srvCfg.APIKeyRole = cfg.Server.APIKeyRole
+	srvCfg.APIKeyClusters = cfg.Server.APIKeyClusters
+	if cfg.Server.APIKeyRole == "" || cfg.Server.APIKeyRole == "admin" {
+		log.Warn().Msg("server.api_key_role is admin — the X-API-Key grants full cluster control; " +
+			"scope it down (e.g. api_key_role: viewer) if the key is only used for read/monitoring")
+	}
 	srvCfg.TLSCertFile = cfg.Server.TLSCertFile
 	srvCfg.TLSKeyFile = cfg.Server.TLSKeyFile
 	srvCfg.AllowedOrigins = cfg.Server.AllowedOrigins
@@ -134,6 +140,28 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 		log.Warn().Msg("server.jwt_secret not set — generated an ephemeral signing key; sessions will not survive a restart")
 	}
 	authSvc := auth.NewService(auth.NewStore(pool.Pool), jwtSecret)
+
+	var oidcProvider *auth.OIDCProvider
+	if cfg.OIDC.Enabled {
+		oidcProvider = auth.NewOIDCProvider(auth.OIDCConfig{
+			Enabled:         true,
+			Issuer:          cfg.OIDC.Issuer,
+			ClientID:        cfg.OIDC.ClientID,
+			ClientSecret:    cfg.OIDC.ClientSecret,
+			ClientSecretEnv: cfg.OIDC.ClientSecretEnv,
+			RedirectURI:     cfg.OIDC.RedirectURI,
+			Scopes:          cfg.OIDC.Scopes,
+			RoleMappings:    cfg.OIDC.RoleMappings,
+			DefaultRole:     cfg.OIDC.DefaultRole,
+			AutoProvision:   cfg.OIDC.AutoProvision,
+		})
+		if err := oidcProvider.Initialize(ctx); err != nil {
+			log.Warn().Err(err).Str("issuer", cfg.OIDC.Issuer).Msg("OIDC provider init failed — SSO login disabled")
+			oidcProvider = nil // degrade gracefully; local login still works
+		} else {
+			log.Info().Str("issuer", cfg.OIDC.Issuer).Msg("OIDC provider ready")
+		}
+	}
 
 	bootstrapUser := cfg.Server.BootstrapAdminUsername
 	if bootstrapUser == "" {
@@ -179,6 +207,8 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 		Executor:    query.NewExecutor(),
 		Cipher:      cipher,
 		Auth:        authSvc,
+		OIDC:              oidcProvider,
+		OIDCAutoProvision: cfg.OIDC.AutoProvision,
 		// Task control is store-backed so it works even though the scheduler runs
 		// as a separate process: list/edit hit the shared task table the scheduler
 		// re-reads each loop, and "run now" records a trigger the scheduler claims.

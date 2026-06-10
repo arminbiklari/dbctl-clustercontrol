@@ -27,11 +27,15 @@ import (
 
 // ServerConfig holds HTTP server settings.
 type ServerConfig struct {
-	ListenAddr   string
-	APIKey       string
-	ReadTimeout  time.Duration
-	WriteTimeout time.Duration
-	IdleTimeout  time.Duration
+	ListenAddr string
+	APIKey     string
+	// APIKeyRole and APIKeyClusters scope the static X-API-Key principal. Empty
+	// values default to admin over all clusters (backward compatible).
+	APIKeyRole     string
+	APIKeyClusters []string
+	ReadTimeout    time.Duration
+	WriteTimeout   time.Duration
+	IdleTimeout    time.Duration
 
 	// TLSCertFile/TLSKeyFile enable in-process HTTPS (TLS 1.3). When empty the
 	// server listens over plain HTTP, which is the expected mode when TLS is
@@ -77,6 +81,10 @@ type Dependencies struct {
 	Cipher *crypto.Cipher
 	// Auth provides local user authentication (login, JWT, refresh, user CRUD).
 	Auth *auth.Service
+	// OIDC is the Keycloak/OIDC provider. Nil when OIDC is disabled.
+	OIDC *auth.OIDCProvider
+	// OIDCAutoProvision mirrors config.oidc.auto_provision for the OIDC handler.
+	OIDCAutoProvision bool
 	// Tasks controls the scheduled-task definitions (list/edit/run-now). Nil when
 	// the collection scheduler is disabled.
 	Tasks handlers.TaskController
@@ -112,7 +120,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 	if deps.Auth != nil {
 		verifier = tokenVerifier{deps.Auth}
 	}
-	r.Use(apimiddleware.Authenticator(cfg.APIKey, verifier))
+	r.Use(apimiddleware.Authenticator(cfg.APIKey, apimiddleware.Role(cfg.APIKeyRole), cfg.APIKeyClusters, verifier))
 
 	// Rate limiting runs AFTER authentication so the bucket is keyed by the
 	// authenticated principal rather than the source IP — many corporate users
@@ -138,7 +146,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Use(apimiddleware.AuditMiddleware(deps.AuditLog, deps.AuditConfig.LogReads))
 		}
 
-		r.Get("/health", healthHandler)
+		r.Get("/health", makeHealthHandler(deps.OIDC != nil))
 
 		// ── Authentication ────────────────────────────────────────────────
 		// login/refresh/logout are public (see middleware isPublicPath); me and
@@ -151,6 +159,14 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 				r.Post("/logout", authH.Logout)
 				r.Get("/me", authH.Me)
 				r.Put("/me/password", authH.ChangePassword)
+
+				// ── OIDC / SSO ────────────────────────────────────────────
+				// Mounted only when Keycloak integration is configured.
+				if deps.OIDC != nil {
+					oidcH := handlers.NewOIDCHandler(deps.OIDC, deps.Auth, deps.OIDCAutoProvision, deps.Log)
+					r.Get("/oidc/begin", oidcH.Begin)
+					r.Get("/oidc", oidcH.Callback)
+				}
 			})
 
 			// ── Local user administration (admin only) ────────────────────
@@ -267,19 +283,24 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 
 		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo, deps.Tasks)
 		r.Route("/jobs", func(r chi.Router) {
+			// Reads are available to any authenticated principal; mutations
+			// (purge history, edit/trigger scheduled tasks, delete a job) are
+			// gated to operator and above so a low-privilege user — including a
+			// freshly self-provisioned SSO viewer — cannot disable monitoring or
+			// destroy job history.
 			r.Get("/", jobH.List)
-			r.Delete("/", jobH.PurgeJobs)
+			r.With(opUp).Delete("/", jobH.PurgeJobs)
 			r.Get("/scheduled", jobH.ListScheduled)
 			r.Route("/scheduled/tasks", func(r chi.Router) {
 				r.Get("/", jobH.ListTasks)
 				r.Route("/{key}", func(r chi.Router) {
-					r.Put("/", jobH.UpdateTask)
-					r.Post("/run", jobH.TriggerTask)
+					r.With(opUp).Put("/", jobH.UpdateTask)
+					r.With(opUp).Post("/run", jobH.TriggerTask)
 					r.Get("/runs", jobH.ListTaskRuns)
 				})
 			})
 			r.Get("/{id}", jobH.Get)
-			r.Delete("/{id}", jobH.DeleteJob)
+			r.With(opUp).Delete("/{id}", jobH.DeleteJob)
 		})
 
 		r.Route("/reports", func(r chi.Router) {
@@ -375,9 +396,15 @@ func (v tokenVerifier) VerifyAccessToken(token string) (role string, clusters []
 	return string(c.Role), c.Clusters, c.Subject, nil
 }
 
-func healthHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": "0.2.0"}) //nolint:errcheck
+func makeHealthHandler(oidcEnabled bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			"status":       "ok",
+			"version":      "0.2.0",
+			"oidc_enabled": oidcEnabled,
+		})
+	}
 }
 
 func loggingMiddleware(log *logger.Logger) func(http.Handler) http.Handler {

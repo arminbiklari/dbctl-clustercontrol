@@ -23,17 +23,26 @@ func NewStore(pool *pgxpool.Pool) *Store {
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
 	var lastLogin *time.Time
+	var pwdHash *string  // NULL for OIDC-provisioned users
+	var externalID *string
 	if err := row.Scan(
-		&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Clusters,
+		&u.ID, &u.Username, &pwdHash, &u.Role, &u.Clusters,
 		&u.MustChangePassword, &u.IsActive, &lastLogin, &u.CreatedAt, &u.UpdatedAt,
+		&u.Provider, &externalID,
 	); err != nil {
 		return nil, err
+	}
+	if pwdHash != nil {
+		u.PasswordHash = *pwdHash
+	}
+	if externalID != nil {
+		u.ExternalID = *externalID
 	}
 	u.LastLoginAt = lastLogin
 	return &u, nil
 }
 
-const userCols = `id, username, password_hash, role, clusters, must_change_password, is_active, last_login_at, created_at, updated_at`
+const userCols = `id, username, password_hash, role, clusters, must_change_password, is_active, last_login_at, created_at, updated_at, provider, external_id`
 
 // GetByUsername returns the user with the given username, or ErrUserNotFound.
 func (s *Store) GetByUsername(ctx context.Context, username string) (*User, error) {
@@ -91,17 +100,43 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 }
 
 // Insert creates a new user. Returns ErrUserExists on a username collision.
+// PasswordHash may be empty for OIDC-provisioned users (stored as NULL).
+// Provider defaults to ProviderLocal when not set.
 func (s *Store) Insert(ctx context.Context, u *User) (*User, error) {
+	provider := u.Provider
+	if provider == "" {
+		provider = ProviderLocal
+	}
+	var pwdHashArg interface{}
+	if u.PasswordHash != "" {
+		pwdHashArg = u.PasswordHash
+	}
+	var externalIDArg interface{}
+	if u.ExternalID != "" {
+		externalIDArg = u.ExternalID
+	}
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO dbctl_users (username, password_hash, role, clusters, must_change_password, is_active)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		`INSERT INTO dbctl_users (username, password_hash, role, clusters, must_change_password, is_active, provider, external_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 RETURNING `+userCols,
-		u.Username, u.PasswordHash, u.Role, u.Clusters, u.MustChangePassword, u.IsActive)
+		u.Username, pwdHashArg, u.Role, u.Clusters, u.MustChangePassword, u.IsActive, provider, externalIDArg)
 	created, err := scanUser(row)
 	if isUniqueViolation(err) {
 		return nil, ErrUserExists
 	}
 	return created, err
+}
+
+// GetByOIDCID finds a user by their OIDC provider and external subject ID.
+func (s *Store) GetByOIDCID(ctx context.Context, externalID, provider string) (*User, error) {
+	row := s.pool.QueryRow(ctx,
+		`SELECT `+userCols+` FROM dbctl_users WHERE external_id = $1 AND provider = $2`,
+		externalID, provider)
+	u, err := scanUser(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrUserNotFound
+	}
+	return u, err
 }
 
 // UpdateRoleAndClusters changes a user's role, cluster ACL, and active flag.

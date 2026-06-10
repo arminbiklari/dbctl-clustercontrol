@@ -33,29 +33,41 @@ func ValidRole(r Role) bool {
 	return false
 }
 
-// User is a dbctl login principal. PasswordHash is never serialised to JSON.
+// AuthProvider identifies how a dbctl account authenticates.
+type AuthProvider string
+
+const (
+	ProviderLocal AuthProvider = "local"
+	ProviderOIDC  AuthProvider = "oidc"
+)
+
+// User is a dbctl login principal. PasswordHash and ExternalID are never
+// serialised to JSON.
 type User struct {
-	ID                 uuid.UUID  `json:"id"`
-	Username           string     `json:"username"`
-	PasswordHash       string     `json:"-"`
-	Role               Role       `json:"role"`
-	Clusters           []string   `json:"clusters"`
-	MustChangePassword bool       `json:"must_change_password"`
-	IsActive           bool       `json:"is_active"`
-	LastLoginAt        *time.Time `json:"last_login_at,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+	ID                 uuid.UUID    `json:"id"`
+	Username           string       `json:"username"`
+	PasswordHash       string       `json:"-"`
+	Role               Role         `json:"role"`
+	Clusters           []string     `json:"clusters"`
+	MustChangePassword bool         `json:"must_change_password"`
+	IsActive           bool         `json:"is_active"`
+	LastLoginAt        *time.Time   `json:"last_login_at,omitempty"`
+	CreatedAt          time.Time    `json:"created_at"`
+	UpdatedAt          time.Time    `json:"updated_at"`
+	Provider           AuthProvider `json:"provider,omitempty"`
+	ExternalID         string       `json:"-"` // Keycloak sub; never in API responses
 }
 
 // Errors surfaced by the auth service. Handlers map these to HTTP statuses.
 var (
-	ErrInvalidCredentials = errors.New("invalid username or password")
-	ErrUserInactive       = errors.New("user account is disabled")
-	ErrUserNotFound       = errors.New("user not found")
-	ErrUserExists         = errors.New("user already exists")
-	ErrInvalidToken       = errors.New("invalid or expired token")
-	ErrWeakPassword       = errors.New("password must be at least 12 characters")
-	ErrLastAdmin          = errors.New("cannot remove or demote the last active admin")
+	ErrInvalidCredentials         = errors.New("invalid username or password")
+	ErrUserInactive               = errors.New("user account is disabled")
+	ErrUserNotFound               = errors.New("user not found")
+	ErrUserExists                 = errors.New("user already exists")
+	ErrInvalidToken               = errors.New("invalid or expired token")
+	ErrWeakPassword               = errors.New("password must be at least 12 characters")
+	ErrLastAdmin                  = errors.New("cannot remove or demote the last active admin")
+	ErrOIDCProvisioningDisabled   = errors.New("SSO user not found and auto-provisioning is disabled")
 )
 
 // MinPasswordLen is the minimum acceptable password length for local accounts.

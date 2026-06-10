@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"time"
 
@@ -46,6 +47,11 @@ func (s *Service) Login(ctx context.Context, username, password string) (*Tokens
 		}
 		return nil, err
 	}
+	// OIDC-provisioned users have no local password; block local login.
+	if u.Provider != "" && u.Provider != ProviderLocal {
+		_ = verifyPassword("$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinva", password)
+		return nil, ErrInvalidCredentials
+	}
 	if !verifyPassword(u.PasswordHash, password) {
 		return nil, ErrInvalidCredentials
 	}
@@ -53,6 +59,63 @@ func (s *Service) Login(ctx context.Context, username, password string) (*Tokens
 		return nil, ErrUserInactive
 	}
 
+	_ = s.store.TouchLogin(ctx, u.ID)
+	return s.issueTokens(ctx, u)
+}
+
+// LoginOIDC finds or provisions an OIDC-authenticated user and issues tokens.
+// When autoProvision is false and no matching dbctl account exists, it returns
+// ErrOIDCProvisioningDisabled.
+func (s *Service) LoginOIDC(ctx context.Context, info OIDCUserInfo, autoProvision bool) (*Tokens, error) {
+	u, err := s.store.GetByOIDCID(ctx, info.ExternalID, string(ProviderOIDC))
+	if err != nil && !errors.Is(err, ErrUserNotFound) {
+		return nil, err
+	}
+
+	if errors.Is(err, ErrUserNotFound) {
+		if !autoProvision {
+			return nil, ErrOIDCProvisioningDisabled
+		}
+		clusters := info.Clusters
+		if clusters == nil {
+			clusters = []string{}
+		}
+		u, err = s.store.Insert(ctx, &User{
+			Username:   info.Username,
+			Provider:   ProviderOIDC,
+			ExternalID: info.ExternalID,
+			Role:       info.Role,
+			Clusters:   clusters,
+			IsActive:   true,
+		})
+		if errors.Is(err, ErrUserExists) {
+			// Username taken by a local user; append suffix to avoid collision.
+			u, err = s.store.Insert(ctx, &User{
+				Username:   info.Username + "_sso",
+				Provider:   ProviderOIDC,
+				ExternalID: info.ExternalID,
+				Role:       info.Role,
+				Clusters:   clusters,
+				IsActive:   true,
+			})
+		}
+		if err != nil {
+			return nil, fmt.Errorf("provisioning oidc user: %w", err)
+		}
+	} else if info.Role != "" && info.Role != u.Role {
+		// Existing OIDC user: re-apply the role mapped from the freshly-verified
+		// ID token so an IdP-side role downgrade (or upgrade) propagates on the
+		// next login instead of being frozen at provisioning time. Clusters are
+		// managed in dbctl (the IdP supplies none), so the stored ACL is kept.
+		if err := s.store.UpdateRoleAndClusters(ctx, u.ID, info.Role, u.Clusters, u.IsActive); err != nil {
+			return nil, fmt.Errorf("syncing oidc role: %w", err)
+		}
+		u.Role = info.Role
+	}
+
+	if !u.IsActive {
+		return nil, ErrUserInactive
+	}
 	_ = s.store.TouchLogin(ctx, u.ID)
 	return s.issueTokens(ctx, u)
 }

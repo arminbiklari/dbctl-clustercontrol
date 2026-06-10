@@ -88,9 +88,16 @@ return !strings.HasPrefix(p, "/api/")
 
 ---
 
-### Layer 3 — Request Signing (`internal/api/middleware/signing.go`)
+### Layer 3 — Request Signing (`internal/api/middleware/signing.go`) — NOT CURRENTLY ENABLED
 
-`RequestSignerMiddleware(secret string)` validates HMAC-SHA256 signatures on write requests.
+> **Status: available but not wired into the router.** `RequestSignerMiddleware` is
+> implemented but is **not** registered in `internal/api/server.go`, so write
+> requests are **not** HMAC-signed today. Write authorization rests on Layers 1–2
+> (Bearer JWT / X-API-Key) plus Layer 4 (RBAC). Do not rely on request-signing or
+> replay protection until this middleware is mounted. The CORS allow-list still
+> advertises the `X-Signature` / `X-Timestamp` headers for when it is.
+
+The implemented (but inactive) middleware validates HMAC-SHA256 signatures on write requests:
 
 ```go
 const maxSignedBody = 10 << 20 // 10 MiB — CWE-770 body size cap
@@ -107,7 +114,7 @@ if !hmac.Equal([]byte(signature), []byte(expectedSig)) {
 }
 ```
 
-The ±30-second window means a captured request cannot be replayed after 30 seconds (CWE-294). Body is read with `io.LimitReader(r.Body, maxSignedBody)` to prevent memory exhaustion during signature computation.
+When enabled, the ±30-second window means a captured request cannot be replayed after 30 seconds (CWE-294), and the body is read with `io.LimitReader(r.Body, maxSignedBody)` to bound memory use during signature computation.
 
 ---
 
