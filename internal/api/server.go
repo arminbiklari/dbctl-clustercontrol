@@ -401,7 +401,7 @@ func makeHealthHandler(oidcEnabled bool) http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
 			"status":       "ok",
-			"version":      "0.2.0",
+			"version":      "0.2.4",
 			"oidc_enabled": oidcEnabled,
 		})
 	}
