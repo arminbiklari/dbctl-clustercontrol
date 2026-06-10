@@ -38,7 +38,7 @@ Per-route middleware (applied after the above):
 
 | Method | Path | Auth Required | RBAC Role | Description | Request Body | Response |
 |---|---|---|---|---|---|---|
-| GET | `/health` | No | — | Liveness probe | — | `{"status":"ok","version":"0.2.0"}` |
+| GET | `/health` | No | — | Liveness probe | — | `{"status":"ok","version":"0.2.3"}` |
 
 ---
 
