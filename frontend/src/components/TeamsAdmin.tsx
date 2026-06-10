@@ -154,30 +154,87 @@ export function TeamsAdmin() {
 // ── Team detail (3 tabs) ──────────────────────────────────────────────────────
 
 function TeamDetail({ team, allTeams, onDelete }: { team: Team; allTeams: Team[]; onDelete: (id: string) => void }) {
+  const qc = useQueryClient();
   const [tab, setTab] = useState<'members' | 'clusters' | 'schemas'>('members');
+  const [editing, setEditing] = useState(false);
+  const [editName, setEditName] = useState(team.name);
+  const [editDesc, setEditDesc] = useState(team.description ?? '');
+  const [editErr, setEditErr] = useState('');
   const tabCls = (t: string) =>
     `px-4 py-2 text-sm font-medium border-b-2 transition-colors ${tab === t ? 'border-db-accent text-db-accent' : 'border-transparent text-db-muted hover:text-db-text'}`;
 
   const parentTeam = team.parent_id ? allTeams.find((t) => t.id === team.parent_id) : null;
+  const subTeams = allTeams.filter((t) => t.parent_id === team.id);
+
+  const updateMut = useMutation({
+    mutationFn: () => teamsAPI.update(team.id, { name: editName.trim(), description: editDesc.trim() }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['teams'] });
+      setEditing(false);
+      setEditErr('');
+    },
+    onError: (e: any) => setEditErr(e?.message ?? 'Update failed'),
+  });
 
   return (
     <div className="space-y-4">
       <div className="flex items-start justify-between">
-        <div>
-          <h2 className="text-lg font-semibold text-db-text">{team.name}</h2>
-          {parentTeam && <div className="text-xs text-db-muted">Sub-team of {parentTeam.name}</div>}
-          {team.description && <div className="text-sm text-db-muted mt-1">{team.description}</div>}
+        <div className="flex-1 min-w-0">
+          {editing ? (
+            <div className="space-y-2 mr-4">
+              <input
+                className={inputCls}
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                placeholder="Team name"
+              />
+              <input
+                className={inputCls}
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                placeholder="Description (optional)"
+              />
+              {editErr && <div className="text-db-danger text-xs">{editErr}</div>}
+              <div className="flex gap-2">
+                <button className={primaryBtn} onClick={() => updateMut.mutate()} disabled={!editName.trim()}>Save</button>
+                <button className={secondaryBtn} onClick={() => { setEditing(false); setEditErr(''); setEditName(team.name); setEditDesc(team.description ?? ''); }}>Cancel</button>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <h2 className="text-lg font-semibold text-db-text">{team.name}</h2>
+              {parentTeam && (
+                <div className="text-xs text-db-muted">
+                  Sub-team of <span className="text-db-text">{parentTeam.name}</span>
+                  {' · '}
+                  <span className="text-blue-400">Grants visible to {parentTeam.name} members via inheritance</span>
+                </div>
+              )}
+              {subTeams.length > 0 && (
+                <div className="text-xs text-db-muted mt-0.5">
+                  <span className="text-blue-400">Members inherit grants from {subTeams.length} sub-team{subTeams.length > 1 ? 's' : ''}: </span>
+                  {subTeams.map((s) => s.name).join(', ')}
+                </div>
+              )}
+              {team.description && <div className="text-sm text-db-muted mt-1">{team.description}</div>}
+            </div>
+          )}
         </div>
-        <button
-          className={dangerBtn}
-          onClick={() => {
-            if (window.confirm(`Delete team "${team.name}"?`)) {
-              onDelete(team.id);
-            }
-          }}
-        >
-          Delete
-        </button>
+        {!editing && (
+          <div className="flex gap-2 flex-shrink-0">
+            <button className={secondaryBtn} onClick={() => setEditing(true)}>Edit</button>
+            <button
+              className={dangerBtn}
+              onClick={() => {
+                if (window.confirm(`Delete team "${team.name}"?`)) {
+                  onDelete(team.id);
+                }
+              }}
+            >
+              Delete
+            </button>
+          </div>
+        )}
       </div>
       <div className="flex border-b border-db-border">
         <button className={tabCls('members')} onClick={() => setTab('members')}>Members</button>
@@ -186,8 +243,8 @@ function TeamDetail({ team, allTeams, onDelete }: { team: Team; allTeams: Team[]
       </div>
 
       {tab === 'members' && <MemberTab teamId={team.id} />}
-      {tab === 'clusters' && <ClusterTab teamId={team.id} />}
-      {tab === 'schemas' && <SchemaTab teamId={team.id} />}
+      {tab === 'clusters' && <ClusterTab teamId={team.id} parentTeamId={team.parent_id ?? null} subTeams={subTeams} />}
+      {tab === 'schemas' && <SchemaTab teamId={team.id} parentTeamId={team.parent_id ?? null} subTeams={subTeams} />}
     </div>
   );
 }
@@ -265,7 +322,7 @@ function MemberTab({ teamId }: { teamId: string }) {
 
 // ── Cluster access tab ────────────────────────────────────────────────────────
 
-function ClusterTab({ teamId }: { teamId: string }) {
+function ClusterTab({ teamId, parentTeamId, subTeams }: { teamId: string; parentTeamId: string | null; subTeams: Team[] }) {
   const qc = useQueryClient();
   const [selectedCluster, setSelectedCluster] = useState('');
   const [selectedRole, setSelectedRole] = useState<'viewer' | 'operator' | 'dba' | 'admin'>('viewer');
@@ -335,13 +392,51 @@ function ClusterTab({ teamId }: { teamId: string }) {
           </div>
         ))}
       </div>
+
+      {/* Sub-team inherited grants — shown on parent teams */}
+      {subTeams.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-xs text-db-muted font-medium uppercase tracking-wide">
+            Inherited from sub-teams (visible to members of this team)
+          </div>
+          {subTeams.map((sub) => (
+            <SubTeamClusterGrants key={sub.id} subTeam={sub} />
+          ))}
+        </div>
+      )}
+
+      {/* Parent inheritance note — shown on sub-teams */}
+      {parentTeamId && (
+        <div className="text-xs text-blue-400 bg-blue-950 border border-blue-900 rounded px-3 py-2">
+          Members of the parent team also receive these cluster grants through inheritance.
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SubTeamClusterGrants({ subTeam }: { subTeam: Team }) {
+  const { data: grants = [] } = useQuery({
+    queryKey: ['team-cluster-access', subTeam.id],
+    queryFn: () => teamsAPI.listClusterAccess(subTeam.id),
+  });
+  if (grants.length === 0) return null;
+  return (
+    <div className="border border-db-border rounded px-3 py-2 space-y-1">
+      <div className="text-xs text-db-muted font-medium">{subTeam.name}</div>
+      {grants.map((g) => (
+        <div key={g.cluster_id} className="flex items-center gap-2">
+          <span className="text-xs text-db-text">{g.cluster_name}</span>
+          <span className="text-xs text-blue-400 bg-blue-950 px-1.5 py-0.5 rounded">inherited · {g.role}</span>
+        </div>
+      ))}
     </div>
   );
 }
 
 // ── Schema access tab ─────────────────────────────────────────────────────────
 
-function SchemaTab({ teamId }: { teamId: string }) {
+function SchemaTab({ teamId, parentTeamId, subTeams }: { teamId: string; parentTeamId: string | null; subTeams: Team[] }) {
   const qc = useQueryClient();
   const [selectedCluster, setSelectedCluster] = useState('');
   const [schemasInput, setSchemasInput] = useState('');
@@ -427,6 +522,48 @@ function SchemaTab({ teamId }: { teamId: string }) {
           </div>
         ))}
       </div>
+
+      {subTeams.length > 0 && (
+        <div className="space-y-1">
+          <div className="text-xs text-db-muted font-medium uppercase tracking-wide">
+            Inherited schema restrictions from sub-teams
+          </div>
+          {subTeams.map((sub) => (
+            <SubTeamSchemaGrants key={sub.id} subTeam={sub} />
+          ))}
+        </div>
+      )}
+
+      {parentTeamId && (
+        <div className="text-xs text-blue-400 bg-blue-950 border border-blue-900 rounded px-3 py-2">
+          Members of the parent team also receive these schema restrictions through inheritance.
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SubTeamSchemaGrants({ subTeam }: { subTeam: Team }) {
+  const { data: grants = [] } = useQuery({
+    queryKey: ['team-schema-access', subTeam.id],
+    queryFn: () => teamsAPI.listSchemaAccess(subTeam.id),
+  });
+  if (grants.length === 0) return null;
+  return (
+    <div className="border border-db-border rounded px-3 py-2 space-y-1">
+      <div className="text-xs text-db-muted font-medium">{subTeam.name}</div>
+      {grants.map((g) => (
+        <div key={g.cluster_id} className="space-y-0.5">
+          <div className="text-xs text-db-text">{g.cluster_name}</div>
+          <div className="flex flex-wrap gap-1">
+            {g.schemas.map((s) => (
+              <span key={s} className="px-1.5 py-0.5 rounded text-xs text-blue-200 bg-blue-950 border border-blue-900">
+                {s} <span className="text-blue-500">inherited</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

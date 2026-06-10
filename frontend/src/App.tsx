@@ -32,6 +32,7 @@ const PerformanceAdvisor= lazy(() => import('./components/PerformanceAdvisor').t
 const UserManagement    = lazy(() => import('./components/UserManagement').then(m => ({ default: m.UserManagement })));
 const AuditLog          = lazy(() => import('./components/AuditLog').then(m => ({ default: m.AuditLog })));
 const SettingsPage      = lazy(() => import('./pages/SettingsPage'));
+const ProfilePage       = lazy(() => import('./pages/ProfilePage'));
 
 // ─── QueryClient ─────────────────────────────────────────────────────────────
 const queryClient = new QueryClient({
@@ -204,6 +205,9 @@ function AppShell() {
             <div className="text-xs text-db-muted">
               {user?.username} • {user?.role}
             </div>
+            <NavLink to="/profile" className={({ isActive }) => sidebarNavCls(isActive)}>
+              👤 Profile
+            </NavLink>
             {hasRole(user?.role, 'admin') && (
               <NavLink to="/settings" className={({ isActive }) => sidebarNavCls(isActive)}>
                 ⚙ Settings
@@ -303,6 +307,7 @@ export default function App() {
             <Route element={<AppShell />}>
               <Route index element={<IndexRedirect />} />
               <Route path="settings" element={<AdminRoute><SettingsPage /></AdminRoute>} />
+              <Route path="profile" element={<ProfilePage />} />
               {/* Accounts & Teams are now tabs inside Settings. Redirect old paths. */}
               <Route path="accounts" element={<Navigate to="/settings" replace />} />
               <Route path="teams" element={<Navigate to="/settings" replace />} />
