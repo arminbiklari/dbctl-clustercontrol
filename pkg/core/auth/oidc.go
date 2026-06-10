@@ -173,7 +173,10 @@ func (p *OIDCProvider) Initialize(ctx context.Context) error {
 // authorization URL and a cookie value that encodes both (state:verifier).
 // The caller must set this as a short-lived, HttpOnly, SameSite=Lax cookie
 // scoped to the callback path.
-func (p *OIDCProvider) BeginFlow() (authURL, stateCookieValue string, err error) {
+// The prompt argument is forwarded to Keycloak only when it equals "login"
+// (forces a fresh login form, e.g. on retry after a failed SSO attempt); any
+// other value is ignored.
+func (p *OIDCProvider) BeginFlow(prompt string) (authURL, stateCookieValue string, err error) {
 	state, err := generateToken(16)
 	if err != nil {
 		return "", "", err
@@ -204,6 +207,9 @@ func (p *OIDCProvider) BeginFlow() (authURL, stateCookieValue string, err error)
 		"state":                 {state},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
+	}
+	if prompt == "login" { // whitelist — never forward arbitrary OIDC params
+		params.Set("prompt", "login")
 	}
 
 	return authEndpoint + "?" + params.Encode(), state + ":" + verifier, nil

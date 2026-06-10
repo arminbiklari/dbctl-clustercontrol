@@ -32,7 +32,13 @@ function Login() {
   }, []);
 
   const handleSSOLogin = () => {
-    window.location.href = '/api/v1/auth/oidc/begin';
+    // After a failed SSO attempt, force Keycloak to show its login form again
+    // (prompt=login) so the user can re-authenticate or switch account instead
+    // of being silently re-authed into the same failing identity.
+    const beginUrl = error
+      ? '/api/v1/auth/oidc/begin?prompt=login'
+      : '/api/v1/auth/oidc/begin';
+    window.location.href = beginUrl;
   };
 
   const handleLogin = async (e: React.FormEvent) => {

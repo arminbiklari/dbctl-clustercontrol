@@ -44,7 +44,14 @@ func NewOIDCHandler(provider *auth.OIDCProvider, svc *auth.Service, autoProvisio
 // Begin initiates the OIDC flow: generates PKCE + state, stores them in a
 // short-lived cookie, and redirects the browser to Keycloak.
 func (h *OIDCHandler) Begin(w http.ResponseWriter, r *http.Request) {
-	authURL, cookieVal, err := h.provider.BeginFlow()
+	// Whitelist the prompt param: only "login" is forwarded to Keycloak (forces a
+	// fresh login form on retry). Any other value is ignored to prevent OIDC
+	// authorize-parameter injection via the query string.
+	prompt := ""
+	if r.URL.Query().Get("prompt") == "login" {
+		prompt = "login"
+	}
+	authURL, cookieVal, err := h.provider.BeginFlow(prompt)
 	if err != nil {
 		h.log.Error().Err(err).Msg("oidc begin flow failed")
 		http.Error(w, "SSO temporarily unavailable", http.StatusServiceUnavailable)
@@ -87,7 +94,7 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	fail := func(reason, code string) {
 		h.log.Warn().Str("reason", reason).Msg("oidc callback rejected")
 		clearStateCookie()
-		http.Redirect(w, r, "/?sso_error="+code, http.StatusFound)
+		http.Redirect(w, r, "/login?sso_error="+code, http.StatusFound)
 	}
 
 	// OAuth2 error sent by Keycloak (e.g. user cancelled).
