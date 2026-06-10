@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { teamsAPI, accountsAPI, clustersAPI, Team } from '@/api/endpoints';
 
@@ -16,20 +15,20 @@ const secondaryBtn = `${btnCls} bg-db-border text-db-text hover:bg-db-accent hov
 // ── Team list panel ───────────────────────────────────────────────────────────
 
 export function TeamsAdmin() {
-  const { id } = useParams<{ id?: string }>();
-  const navigate = useNavigate();
   const qc = useQueryClient();
 
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newParentID, setNewParentID] = useState('');
   const [err, setErr] = useState('');
 
-  const { data: teams = [], isLoading } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['teams'],
     queryFn: () => teamsAPI.list(),
   });
+  const teams = data ?? [];
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -49,7 +48,7 @@ export function TeamsAdmin() {
     mutationFn: (tid: string) => teamsAPI.remove(tid),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['teams'] });
-      if (id) navigate('/teams');
+      setSelectedId(null);
     },
     onError: (e: any) => setErr(e?.message ?? 'Delete failed'),
   });
@@ -62,7 +61,7 @@ export function TeamsAdmin() {
     subTeamsByParent[pid] = [...(subTeamsByParent[pid] ?? []), t];
   });
 
-  const selectedTeam = id ? teams.find((t) => t.id === id) : null;
+  const selectedTeam = selectedId ? teams.find((t) => t.id === selectedId) : null;
 
   return (
     <div className="flex h-full">
@@ -114,16 +113,16 @@ export function TeamsAdmin() {
           {rootTeams.map((t) => (
             <div key={t.id}>
               <button
-                className={`w-full text-left px-2 py-1.5 rounded text-sm transition-colors ${id === t.id ? 'bg-db-accent text-white' : 'text-db-text hover:bg-db-border'}`}
-                onClick={() => navigate(`/teams/${t.id}`)}
+                className={`w-full text-left px-2 py-1.5 rounded text-sm transition-colors ${selectedId === t.id ? 'bg-db-accent text-white' : 'text-db-text hover:bg-db-border'}`}
+                onClick={() => setSelectedId(t.id)}
               >
                 {t.name}
               </button>
               {(subTeamsByParent[t.id] ?? []).map((sub) => (
                 <button
                   key={sub.id}
-                  className={`w-full text-left px-4 py-1 rounded text-xs transition-colors ${id === sub.id ? 'bg-db-accent text-white' : 'text-db-muted hover:bg-db-border'}`}
-                  onClick={() => navigate(`/teams/${sub.id}`)}
+                  className={`w-full text-left px-4 py-1 rounded text-xs transition-colors ${selectedId === sub.id ? 'bg-db-accent text-white' : 'text-db-muted hover:bg-db-border'}`}
+                  onClick={() => setSelectedId(sub.id)}
                 >
                   ↳ {sub.name}
                 </button>

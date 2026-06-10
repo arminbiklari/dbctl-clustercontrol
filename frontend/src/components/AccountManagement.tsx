@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useMutation } from '@tanstack/react-query';
-import { accountsAPI, DbctlAccount, clustersAPI } from '@/api/endpoints';
+import { accountsAPI, DbctlAccount, clustersAPI, teamsAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
 import RefreshButton from './RefreshButton';
 import { useConfirm } from './ui/ConfirmProvider';
@@ -448,16 +448,38 @@ const CreateAccountModal: React.FC<{
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<typeof ROLES[number]>('viewer');
   const [clusters, setClusters] = useState<string[]>(['*']);
+  const [teamIds, setTeamIds] = useState<string[]>([]);
   const [localError, setLocalError] = useState('');
 
+  // Teams to optionally assign the new account to on creation.
+  const { data: teams = [] } = useQuery({
+    queryKey: ['teams'],
+    queryFn: () => teamsAPI.list(),
+  });
+  const rootTeams = teams.filter((t) => !t.parent_id);
+  const subTeamsByParent = teams.reduce<Record<string, typeof teams>>((acc, t) => {
+    if (t.parent_id) (acc[t.parent_id] ||= []).push(t);
+    return acc;
+  }, {});
+
+  const toggleTeam = (id: string) =>
+    setTeamIds((prev) => (prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]));
+
   const mut = useMutation({
-    mutationFn: () =>
-      accountsAPI.create({
+    // Create the account, then assign it to any selected teams. The account id
+    // is required for membership, so these run sequentially.
+    mutationFn: async () => {
+      const acct = await accountsAPI.create({
         username: username.trim(),
         password,
         role,
         clusters,
-      }),
+      });
+      if (teamIds.length > 0) {
+        await Promise.all(teamIds.map((tid) => teamsAPI.addMember(tid, acct.id)));
+      }
+      return acct;
+    },
     onSuccess: onCreated,
     onError: (e: any) =>
       setLocalError(e?.response?.data?.error || 'Could not create account'),
@@ -513,6 +535,37 @@ const CreateAccountModal: React.FC<{
             onChange={setClusters}
             availableClusters={clusterNames}
           />
+        </ModalField>
+
+        <ModalField label="Teams (optional)">
+          {teams.length === 0 ? (
+            <p className="text-xs text-db-muted">No teams defined yet.</p>
+          ) : (
+            <div className="max-h-40 overflow-y-auto rounded border border-db-border divide-y divide-db-border">
+              {rootTeams.map((t) => (
+                <div key={t.id}>
+                  <CheckRow
+                    label={t.name}
+                    checked={teamIds.includes(t.id)}
+                    onChange={() => toggleTeam(t.id)}
+                    bold
+                  />
+                  {(subTeamsByParent[t.id] ?? []).map((sub) => (
+                    <div key={sub.id} className="pl-4">
+                      <CheckRow
+                        label={`↳ ${sub.name}`}
+                        checked={teamIds.includes(sub.id)}
+                        onChange={() => toggleTeam(sub.id)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="mt-1 text-xs text-db-muted">
+            Team membership grants cluster/schema access via the team's policy.
+          </p>
         </ModalField>
 
         <div className="flex gap-2 pt-2">

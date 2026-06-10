@@ -29,7 +29,7 @@ func (s *Store) ListTeams(ctx context.Context) ([]*Team, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []*Team
+	out := []*Team{}
 	for rows.Next() {
 		t, err := scanTeam(rows)
 		if err != nil {
@@ -118,7 +118,7 @@ func (s *Store) ListMembers(ctx context.Context, teamID uuid.UUID) ([]Member, er
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Member
+	out := []Member{}
 	for rows.Next() {
 		var m Member
 		if err := rows.Scan(&m.UserID, &m.Username, &m.Role); err != nil {
@@ -161,7 +161,7 @@ func (s *Store) ListClusterAccess(ctx context.Context, teamID uuid.UUID) ([]Clus
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ClusterAccess
+	out := []ClusterAccess{}
 	for rows.Next() {
 		var ca ClusterAccess
 		if err := rows.Scan(&ca.TeamID, &ca.ClusterID, &ca.ClusterName, &ca.Role); err != nil {
@@ -208,7 +208,7 @@ func (s *Store) ListSchemaAccess(ctx context.Context, teamID uuid.UUID) ([]Schem
 		return nil, err
 	}
 	defer rows.Close()
-	var out []SchemaAccess
+	out := []SchemaAccess{}
 	for rows.Next() {
 		var sa SchemaAccess
 		if err := rows.Scan(&sa.TeamID, &sa.ClusterID, &sa.ClusterName, &sa.Schemas); err != nil {

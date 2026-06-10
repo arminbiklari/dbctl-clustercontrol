@@ -19,27 +19,12 @@ func NewService(store *Store) *Service {
 
 // ── Team CRUD ─────────────────────────────────────────────────────────────────
 
+// ListTeams returns all teams as a flat list (roots and sub-teams together).
+// The frontend builds the tree from each team's parent_id, so the API stays
+// flat — returning only roots-with-nested-children would hide sub-teams from the
+// flat consumer.
 func (s *Service) ListTeams(ctx context.Context) ([]*Team, error) {
-	teams, err := s.store.ListTeams(ctx)
-	if err != nil {
-		return nil, err
-	}
-	// Build tree: attach sub-teams to parents.
-	byID := make(map[uuid.UUID]*Team, len(teams))
-	var roots []*Team
-	for _, t := range teams {
-		byID[t.ID] = t
-	}
-	for _, t := range teams {
-		if t.ParentID != nil {
-			if parent, ok := byID[*t.ParentID]; ok {
-				parent.SubTeams = append(parent.SubTeams, t)
-			}
-		} else {
-			roots = append(roots, t)
-		}
-	}
-	return roots, nil
+	return s.store.ListTeams(ctx)
 }
 
 func (s *Service) GetTeam(ctx context.Context, id uuid.UUID) (*Team, error) {
@@ -199,7 +184,7 @@ func (s *Service) UserTeams(ctx context.Context, username string) ([]TeamMembers
 		return nil, err
 	}
 	defer rows.Close()
-	var out []TeamMembership
+	out := []TeamMembership{}
 	for rows.Next() {
 		var tm TeamMembership
 		if err := rows.Scan(&tm.TeamID, &tm.TeamName, &tm.ParentID); err != nil {
