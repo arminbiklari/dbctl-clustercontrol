@@ -139,7 +139,13 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 	if ephemeral {
 		log.Warn().Msg("server.jwt_secret not set — generated an ephemeral signing key; sessions will not survive a restart")
 	}
-	authSvc := auth.NewService(auth.NewStore(pool.Pool), jwtSecret)
+	// Session idle timeout (refresh-token TTL). Validated in config; parse here
+	// and fall back to the default on any empty/bad value.
+	sessionIdleTTL, perr := time.ParseDuration(cfg.Server.SessionIdleTimeout)
+	if perr != nil || sessionIdleTTL <= 0 {
+		sessionIdleTTL = auth.DefaultRefreshTokenTTL
+	}
+	authSvc := auth.NewService(auth.NewStore(pool.Pool), jwtSecret, sessionIdleTTL)
 
 	var oidcProvider *auth.OIDCProvider
 	if cfg.OIDC.Enabled {

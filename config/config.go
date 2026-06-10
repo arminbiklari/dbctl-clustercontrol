@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 
@@ -254,6 +255,11 @@ type ServerConfig struct {
 	// when the user table is empty. Default: "admin".
 	BootstrapAdminUsername string `mapstructure:"bootstrap_admin_username"`
 
+	// SessionIdleTimeout is the session idle timeout (a Go duration string, e.g.
+	// "8h", "30m"). The refresh token is rotated with this TTL on every use, so a
+	// session expires after this much inactivity. Default: "8h".
+	SessionIdleTimeout string `mapstructure:"session_idle_timeout"`
+
 	// TLSEnabled activates in-process HTTPS (TLS 1.3 minimum). When true and
 	// TLSCertFile/TLSKeyFile are not set, a self-signed certificate is generated
 	// automatically and stored in TLSAutoCertDir. Leave false when TLS is
@@ -331,6 +337,7 @@ func defaults() {
 	viper.SetDefault("server.tls_enabled", false)
 	viper.SetDefault("server.tls_auto_cert_dir", "./tls")
 	viper.SetDefault("server.bootstrap_admin_username", "admin")
+	viper.SetDefault("server.session_idle_timeout", "8h")
 	viper.SetDefault("server.rate_limit_rps", 50)
 	viper.SetDefault("server.rate_limit_burst", 100)
 	viper.SetDefault("server.pprof_enabled", false)
@@ -398,6 +405,16 @@ func validate(cfg *Config) error {
 		// ok ("" defaults to admin in the middleware)
 	default:
 		return fmt.Errorf("server.api_key_role must be one of viewer|operator|dba|admin, got %q", cfg.Server.APIKeyRole)
+	}
+	if cfg.Server.SessionIdleTimeout != "" {
+		d, err := time.ParseDuration(cfg.Server.SessionIdleTimeout)
+		if err != nil {
+			return fmt.Errorf("server.session_idle_timeout %q is not a valid duration: %w", cfg.Server.SessionIdleTimeout, err)
+		}
+		// Must outlast the access token, otherwise the session can never refresh.
+		if d < 15*time.Minute {
+			return fmt.Errorf("server.session_idle_timeout must be at least 15m (the access-token lifetime), got %s", d)
+		}
 	}
 	if cfg.OIDC.Enabled {
 		if cfg.OIDC.Issuer == "" {

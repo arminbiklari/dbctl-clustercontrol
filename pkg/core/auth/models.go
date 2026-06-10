@@ -73,9 +73,12 @@ var (
 // MinPasswordLen is the minimum acceptable password length for local accounts.
 const MinPasswordLen = 12
 
-// Token lifetimes. Access tokens are short so a leaked token expires quickly;
-// refresh tokens live longer and are rotated on every use.
+// Token lifetimes. Access tokens are short so a leaked token expires quickly.
+// The refresh token TTL doubles as the session idle timeout: it is rotated on
+// every use with a fresh TTL, so a session survives only while the user stays
+// active within the window. DefaultRefreshTokenTTL is used when no idle timeout
+// is configured (see server.session_idle_timeout).
 const (
-	AccessTokenTTL  = 15 * time.Minute
-	RefreshTokenTTL = 7 * 24 * time.Hour
+	AccessTokenTTL         = 15 * time.Minute
+	DefaultRefreshTokenTTL = 8 * time.Hour
 )

@@ -110,7 +110,7 @@ describe('Login', () => {
       return { hrefs, restore: () => { if (original) Object.defineProperty(window, 'location', original); } };
     }
 
-    it('uses the seamless begin URL when there is no error', async () => {
+    it('always sends the SSO button to /begin (backend forces prompt=login)', async () => {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
         json: vi.fn().mockResolvedValue({ oidc_enabled: true }),
       }));
@@ -120,23 +120,6 @@ describe('Login', () => {
         render(<Login />);
         fireEvent.click(await screen.findByRole('button', { name: /login with sso/i }));
         expect(hrefs.at(-1)).toBe('/api/v1/auth/oidc/begin');
-      } finally {
-        restore();
-      }
-    });
-
-    it('forces prompt=login on the begin URL after an SSO error', async () => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
-        json: vi.fn().mockResolvedValue({ oidc_enabled: true }),
-      }));
-      window.history.replaceState({}, '', '/login?sso_error=not_provisioned');
-      const { hrefs, restore } = spyOnSSONav();
-      try {
-        render(<Login />);
-        // The error banner is set from the captured search, so the button switches.
-        await screen.findByText(/not authorized/i);
-        fireEvent.click(await screen.findByRole('button', { name: /login with sso/i }));
-        expect(hrefs.at(-1)).toBe('/api/v1/auth/oidc/begin?prompt=login');
       } finally {
         restore();
       }

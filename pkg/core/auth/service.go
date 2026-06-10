@@ -15,14 +15,19 @@ import (
 // Service is the authentication façade used by the HTTP handlers. It owns the
 // user store and the JWT signing secret.
 type Service struct {
-	store     *Store
-	jwtSecret []byte
+	store      *Store
+	jwtSecret  []byte
+	refreshTTL time.Duration // session idle timeout; refresh tokens rotate with this TTL
 }
 
 // NewService builds an auth service. jwtSecret signs and verifies access tokens;
-// it must be at least 32 bytes (enforced by the caller).
-func NewService(store *Store, jwtSecret []byte) *Service {
-	return &Service{store: store, jwtSecret: jwtSecret}
+// it must be at least 32 bytes (enforced by the caller). refreshTTL is the
+// session idle timeout; values <= 0 fall back to DefaultRefreshTokenTTL.
+func NewService(store *Store, jwtSecret []byte, refreshTTL time.Duration) *Service {
+	if refreshTTL <= 0 {
+		refreshTTL = DefaultRefreshTokenTTL
+	}
+	return &Service{store: store, jwtSecret: jwtSecret, refreshTTL: refreshTTL}
 }
 
 // Tokens is the result of a successful login or refresh.
@@ -392,7 +397,7 @@ func (s *Service) issueTokens(ctx context.Context, u *User) (*Tokens, error) {
 	if err != nil {
 		return nil, err
 	}
-	refreshExp := now.Add(RefreshTokenTTL)
+	refreshExp := now.Add(s.refreshTTL)
 	if err := s.store.InsertRefreshToken(ctx, u.ID, hashRefresh(rawRefresh), refreshExp); err != nil {
 		return nil, err
 	}

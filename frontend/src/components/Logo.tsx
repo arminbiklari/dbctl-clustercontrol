@@ -1,10 +1,13 @@
+import { APP_VERSION } from '@/constants/version';
+
 interface LogoProps {
   size?: number;
   variant?: 'full' | 'icon';
   className?: string;
+  showVersion?: boolean;
 }
 
-export default function Logo({ size = 32, variant = 'full', className = '' }: LogoProps) {
+export default function Logo({ size = 32, variant = 'full', className = '', showVersion = false }: LogoProps) {
   const iconSize = size;
 
   return (
@@ -40,29 +43,44 @@ export default function Logo({ size = 32, variant = 'full', className = '' }: Lo
       {/* Wordmark */}
       {variant === 'full' && (
         <div style={{ lineHeight: 1, userSelect: 'none' }}>
-          <span
-            style={{
-              fontSize: size * 0.56,
-              fontWeight: 800,
-              background: 'linear-gradient(135deg, #4f8ef7, #a78bfa)',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-              backgroundClip: 'text',
-              letterSpacing: '-0.02em',
-            }}
-          >
-            db
-          </span>
-          <span
-            style={{
-              fontSize: size * 0.56,
-              fontWeight: 400,
-              color: '#94a3b8',
-              letterSpacing: '0.02em',
-            }}
-          >
-            ctl
-          </span>
+          <div>
+            <span
+              style={{
+                fontSize: size * 0.56,
+                fontWeight: 800,
+                background: 'linear-gradient(135deg, #4f8ef7, #a78bfa)',
+                WebkitBackgroundClip: 'text',
+                WebkitTextFillColor: 'transparent',
+                backgroundClip: 'text',
+                letterSpacing: '-0.02em',
+              }}
+            >
+              db
+            </span>
+            <span
+              style={{
+                fontSize: size * 0.56,
+                fontWeight: 400,
+                color: '#94a3b8',
+                letterSpacing: '0.02em',
+              }}
+            >
+              ctl
+            </span>
+          </div>
+          {showVersion && (
+            <div
+              style={{
+                fontSize: size * 0.25,
+                color: '#64748b',
+                fontWeight: 400,
+                letterSpacing: '0.05em',
+                marginTop: '-2px',
+              }}
+            >
+              v{APP_VERSION}
+            </div>
+          )}
         </div>
       )}
     </div>

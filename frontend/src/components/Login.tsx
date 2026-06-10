@@ -32,13 +32,9 @@ function Login() {
   }, []);
 
   const handleSSOLogin = () => {
-    // After a failed SSO attempt, force Keycloak to show its login form again
-    // (prompt=login) so the user can re-authenticate or switch account instead
-    // of being silently re-authed into the same failing identity.
-    const beginUrl = error
-      ? '/api/v1/auth/oidc/begin?prompt=login'
-      : '/api/v1/auth/oidc/begin';
-    window.location.href = beginUrl;
+    // The backend always sends prompt=login to Keycloak, so SSO re-authenticates
+    // the user on every login (including right after a logout).
+    window.location.href = '/api/v1/auth/oidc/begin';
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -76,7 +72,7 @@ function Login() {
       <div className="w-full max-w-md">
         <div className="bg-db-surface border border-db-border rounded-lg shadow-lg p-8">
           <div className="flex flex-col items-center mb-8">
-            <Logo size={48} variant="full" />
+            <Logo size={48} variant="full" showVersion />
             <p className="text-db-muted text-sm mt-2">MySQL Cluster Control Panel</p>
           </div>
 
