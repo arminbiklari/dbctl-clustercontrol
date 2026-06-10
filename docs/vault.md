@@ -273,3 +273,21 @@ PostgreSQL. The provider routes per-cluster based on the cluster's stored value.
 > uses the global provider — mixed backends require the global backend to
 > support both types. For now, set the global to the most common backend
 > you use across clusters.)
+
+---
+
+## Scheduler & scaling note (Vault backend)
+
+The background scheduler reuses connection pools across cycles for the **store**
+backend (pools are cached per `host:port|username`). With the **vault_db_engine**
+backend the dynamic credentials rotate per request, so pools cannot be
+username-cached — the scheduler opens a fresh connection pool per node per cycle.
+
+The number of simultaneous node connections (and therefore simultaneous Vault
+lease requests) per cycle is bounded by `collector.node_concurrency` (default 8).
+Tune it down on Vault deployments with many clusters if you want to reduce lease
+churn, or up to keep high-frequency probes within their interval on large fleets.
+
+> A per-cluster lease-cache optimization (cache dynamic creds for a fraction of
+> the lease TTL, with `RenewLease`/`RevokeLease`) is tracked as a follow-up and is
+> not yet implemented.

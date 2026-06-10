@@ -85,6 +85,11 @@ type CollectorConfig struct {
 	SchemaInterval string `mapstructure:"schema_interval"` // table-stat / index-usage cadence, default: 24h
 	RetentionDays  int    `mapstructure:"retention_days"`  // default: 30
 
+	// NodeConcurrency caps how many node collections run in parallel per cycle so
+	// a slow/unreachable node only ties up one slot instead of stalling the whole
+	// cycle. default: 8
+	NodeConcurrency int `mapstructure:"node_concurrency"`
+
 	// Seed cadences for the newer focused tasks (DB is source of truth after the
 	// first seed; these only set the initial value).
 	InnoDBInterval         string `mapstructure:"innodb_interval"`          // innodb_health, default: 30s
@@ -231,6 +236,7 @@ type MySQLConnConfig struct {
 	MaxOpenConns       int `mapstructure:"max_open_conns"`        // default: 10
 	MaxIdleConns       int `mapstructure:"max_idle_conns"`        // default: 5
 	ConnMaxLifetimeSec int `mapstructure:"conn_max_lifetime_sec"` // default: 300
+	ConnMaxIdleTimeSec int `mapstructure:"conn_max_idle_time_sec"` // default: 90
 }
 
 // ServerConfig holds HTTP server settings.
@@ -329,6 +335,7 @@ func defaults() {
 	viper.SetDefault("mysql.max_open_conns", 10)
 	viper.SetDefault("mysql.max_idle_conns", 5)
 	viper.SetDefault("mysql.conn_max_lifetime_sec", 300)
+	viper.SetDefault("mysql.conn_max_idle_time_sec", 90)
 
 	viper.SetDefault("server.listen", "0.0.0.0:8081")
 	viper.SetDefault("server.api_key", "")
@@ -355,6 +362,7 @@ func defaults() {
 	viper.SetDefault("collector.interval", "5m")
 	viper.SetDefault("collector.schema_interval", "24h")
 	viper.SetDefault("collector.retention_days", 30)
+	viper.SetDefault("collector.node_concurrency", 8)
 }
 
 // Load reads config from the given YAML file (and DBCTL_* env overrides) and validates it.

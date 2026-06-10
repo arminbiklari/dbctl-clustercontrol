@@ -87,7 +87,8 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 
 	schemaInterval := parseDuration(cfg.Collector.SchemaInterval, 24*time.Hour)
 	cleanupInterval := parseDuration(cfg.Collector.CleanupInterval, 24*time.Hour)
-	sched := scheduler.New(repo, factory, credProvider, log)
+	sched := scheduler.New(repo, factory, credProvider, log).
+		WithNodeConcurrency(cfg.Collector.NodeConcurrency)
 
 	sched.Register(scheduler.NewClusterPollProbe(repo, parseDuration(cfg.Collector.PollInterval, 30*time.Second), log))
 	sched.Register(scheduler.NewInnoDBHealthProbe(repo, parseDuration(cfg.Collector.InnoDBInterval, 30*time.Second), log))

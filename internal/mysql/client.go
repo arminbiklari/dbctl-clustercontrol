@@ -18,10 +18,11 @@ type ClientOptions struct {
 	TLSEnabled     bool
 
 	// Per-node pool bounds. Zero values fall back to the defaults applied in
-	// Connect (10 / 5 / 5m).
+	// Connect (10 / 5 / 5m / 90s).
 	MaxOpenConns    int
 	MaxIdleConns    int
 	ConnMaxLifetime time.Duration
+	ConnMaxIdleTime time.Duration
 }
 
 // DefaultClientOptions returns sensible defaults.
@@ -32,6 +33,7 @@ func DefaultClientOptions() ClientOptions {
 		MaxOpenConns:    10,
 		MaxIdleConns:    5,
 		ConnMaxLifetime: 5 * time.Minute,
+		ConnMaxIdleTime: 90 * time.Second,
 	}
 }
 
@@ -136,9 +138,14 @@ func (f *NodeClientFactory) dial(
 	if connLife <= 0 {
 		connLife = 5 * time.Minute
 	}
+	idleTime := f.opts.ConnMaxIdleTime
+	if idleTime <= 0 {
+		idleTime = 90 * time.Second
+	}
 	db.SetMaxOpenConns(maxOpen)
 	db.SetMaxIdleConns(maxIdle)
 	db.SetConnMaxLifetime(connLife)
+	db.SetConnMaxIdleTime(idleTime)
 
 	return &NodeClient{addr: addr, db: db, opts: f.opts}, nil
 }

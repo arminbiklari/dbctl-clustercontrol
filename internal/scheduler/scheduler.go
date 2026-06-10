@@ -29,6 +29,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/credentials"
@@ -140,12 +142,27 @@ type Repo interface {
 	ClaimTriggeredTasks(ctx context.Context) ([]string, error)
 }
 
+// defaultNodeConcurrency bounds how many node collections run in parallel per
+// cycle when no explicit limit is configured.
+const defaultNodeConcurrency = 8
+
+// nodeConnector is the narrow connection dependency the scheduler needs. The
+// concrete *mysqlclient.NodeClientFactory satisfies it; tests inject a fake to
+// simulate slow/unreachable nodes and to count in-flight connections.
+type nodeConnector interface {
+	Connect(ctx context.Context, addr mysqlclient.NodeAddr, username string, password []byte) (*mysqlclient.NodeClient, error)
+}
+
 // Scheduler ticks registered tasks on their (DB-resolved) intervals.
 type Scheduler struct {
 	repo    Repo
-	factory *mysqlclient.NodeClientFactory
+	factory nodeConnector
 	creds   credentials.Provider
 	log     *logger.Logger
+
+	// nodeConcurrency caps parallel per-node collections within a cycle so a slow
+	// node only ties up one slot rather than serializing every other node.
+	nodeConcurrency int
 
 	tasks []Task
 	byKey map[string]Task
@@ -158,14 +175,25 @@ type Scheduler struct {
 // New builds a Scheduler. Register tasks before calling Run.
 func New(repo Repo, factory *mysqlclient.NodeClientFactory, creds credentials.Provider, log *logger.Logger) *Scheduler {
 	return &Scheduler{
-		repo:    repo,
-		factory: factory,
-		creds:   creds,
-		log:     log,
-		byKey:   map[string]Task{},
-		running: map[string]bool{},
-		lastRun: map[string]time.Time{},
+		repo:            repo,
+		factory:         factory,
+		creds:           creds,
+		log:             log,
+		nodeConcurrency: defaultNodeConcurrency,
+		byKey:           map[string]Task{},
+		running:         map[string]bool{},
+		lastRun:         map[string]time.Time{},
 	}
+}
+
+// WithNodeConcurrency sets the max number of node collections that run in
+// parallel per cycle. Values <= 0 keep the default. Returns the scheduler for
+// chaining at wiring time.
+func (s *Scheduler) WithNodeConcurrency(n int) *Scheduler {
+	if n > 0 {
+		s.nodeConcurrency = n
+	}
+	return s
 }
 
 // Register adds a task to the schedule. Duplicate keys are ignored (the first wins),
@@ -337,14 +365,43 @@ func (s *Scheduler) sleepUntilNext(defs map[string]*store.ScheduledTaskDefinitio
 // ── execution ─────────────────────────────────────────────────────────────────
 
 type runState struct {
-	id    int64
-	run   *Run
+	id  int64
+	run *Run
+
+	// mu guards nodes and err, which are merged from parallel node goroutines.
+	mu    sync.Mutex
 	nodes int
 	err   error
 }
 
-// runNodeCollectors executes all given collectors, opening one connection per
-// (node, credential-kind) and sharing it among collectors of that kind.
+// merge records one node's outcome for a collector under the runState lock.
+func (st *runState) merge(err error) {
+	st.mu.Lock()
+	st.nodes++
+	if err != nil && st.err == nil {
+		st.err = err // first error wins; order is nondeterministic under parallelism
+	}
+	st.mu.Unlock()
+}
+
+// nodeJob is one unit of parallel work: run every collector of a credential kind
+// against a single node, using a connection opened for that node. The password is
+// a per-job clone owned by the job and zeroed once the job completes.
+type nodeJob struct {
+	cluster    *store.Cluster
+	node       *store.Node
+	user       string
+	pwd        []byte
+	collectors []NodeCollector
+}
+
+// runNodeCollectors executes all given collectors across every cluster node.
+//
+// Phase A (sequential, on the caller goroutine) resolves clusters and credentials
+// and builds a flat list of per-node jobs — keeping the PostgreSQL/Vault calls
+// serial avoids an unbounded credential fan-out. Phase B runs the jobs with
+// bounded parallelism so a slow or unreachable node only ties up one of
+// nodeConcurrency slots instead of stalling every other node.
 func (s *Scheduler) runNodeCollectors(ctx context.Context, collectors []NodeCollector) {
 	start := time.Now()
 	states := make(map[string]*runState, len(collectors))
@@ -366,6 +423,8 @@ func (s *Scheduler) runNodeCollectors(ctx context.Context, collectors []NodeColl
 			byCred[c.Cred()] = append(byCred[c.Cred()], c)
 		}
 
+		// ── Phase A: build the per-node job list (sequential) ──────────────────
+		var jobs []nodeJob
 		for _, sum := range summaries {
 			if ctx.Err() != nil {
 				break
@@ -384,29 +443,55 @@ func (s *Scheduler) runNodeCollectors(ctx context.Context, collectors []NodeColl
 					continue
 				}
 				for _, node := range cl.Nodes {
-					if ctx.Err() != nil {
-						break
-					}
-					s.withNode(ctx, node, user, pwd, func(client *mysqlclient.NodeClient, connErr error) {
-						for _, c := range kcollectors {
-							st := states[c.Key()]
-							if connErr != nil {
-								st.run.Log(fmt.Sprintf("[%s/%s] connect failed: %s", cl.Name, node.Hostname, connErr))
-								_ = c.RunNode(ctx, st.run, cl.Name, node, client, connErr)
-							} else if e := c.RunNode(ctx, st.run, cl.Name, node, client, nil); e != nil {
-								s.log.Debug().Err(e).Str("task", c.Key()).Str("node", node.Hostname).Msg("scheduler: collector failed")
-								st.err = e
-								st.run.Log(fmt.Sprintf("[%s/%s] error: %s", cl.Name, node.Hostname, e))
-							} else {
-								st.run.Log(fmt.Sprintf("[%s/%s] ok", cl.Name, node.Hostname))
-							}
-							st.nodes++
-						}
+					// Clone the password per job so each goroutine owns its copy and
+					// can zero it on completion without racing other in-flight dials.
+					pcopy := append([]byte(nil), pwd...)
+					jobs = append(jobs, nodeJob{
+						cluster:    cl,
+						node:       node,
+						user:       user,
+						pwd:        pcopy,
+						collectors: kcollectors,
 					})
 				}
+				// The shared slice is no longer dialed with — each job holds its clone.
 				credentials.ZeroBytes(pwd)
 			}
 		}
+
+		// ── Phase B: run jobs with bounded parallelism ─────────────────────────
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(s.nodeConcurrency)
+		for _, j := range jobs {
+			j := j
+			g.Go(func() error {
+				defer credentials.ZeroBytes(j.pwd)
+				if gctx.Err() != nil {
+					return nil
+				}
+				s.withNode(gctx, j.node, j.user, j.pwd, func(client *mysqlclient.NodeClient, connErr error) {
+					for _, c := range j.collectors {
+						st := states[c.Key()]
+						if connErr != nil {
+							st.run.Log(fmt.Sprintf("[%s/%s] connect failed: %s", j.cluster.Name, j.node.Hostname, connErr))
+							_ = c.RunNode(gctx, st.run, j.cluster.Name, j.node, client, connErr)
+							st.merge(nil)
+						} else if e := c.RunNode(gctx, st.run, j.cluster.Name, j.node, client, nil); e != nil {
+							s.log.Debug().Err(e).Str("task", c.Key()).Str("node", j.node.Hostname).Msg("scheduler: collector failed")
+							st.run.Log(fmt.Sprintf("[%s/%s] error: %s", j.cluster.Name, j.node.Hostname, e))
+							st.merge(e)
+						} else {
+							st.run.Log(fmt.Sprintf("[%s/%s] ok", j.cluster.Name, j.node.Hostname))
+							st.merge(nil)
+						}
+					}
+				})
+				// Never return non-nil: a returned error cancels gctx and aborts
+				// sibling nodes. Collector errors are recorded in run state only.
+				return nil
+			})
+		}
+		_ = g.Wait()
 	}
 
 	fin := time.Now()

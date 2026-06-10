@@ -98,6 +98,9 @@ func buildMySQLClientOptions(cfg *config.Config) mysqlclient.ClientOptions {
 	if cfg.MySQL.ConnMaxLifetimeSec > 0 {
 		opts.ConnMaxLifetime = secondsDuration(cfg.MySQL.ConnMaxLifetimeSec)
 	}
+	if cfg.MySQL.ConnMaxIdleTimeSec > 0 {
+		opts.ConnMaxIdleTime = secondsDuration(cfg.MySQL.ConnMaxIdleTimeSec)
+	}
 	return opts
 }
 
