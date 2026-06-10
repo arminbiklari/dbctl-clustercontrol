@@ -73,34 +73,54 @@ func (s *Service) LoginOIDC(ctx context.Context, info OIDCUserInfo, autoProvisio
 	}
 
 	if errors.Is(err, ErrUserNotFound) {
-		if !autoProvision {
-			return nil, ErrOIDCProvisioningDisabled
-		}
-		clusters := info.Clusters
-		if clusters == nil {
-			clusters = []string{}
-		}
-		u, err = s.store.Insert(ctx, &User{
-			Username:   info.Username,
-			Provider:   ProviderOIDC,
-			ExternalID: info.ExternalID,
-			Role:       info.Role,
-			Clusters:   clusters,
-			IsActive:   true,
-		})
-		if errors.Is(err, ErrUserExists) {
-			// Username taken by a local user; append suffix to avoid collision.
+		// Username fallback: if admin pre-created a local account with the same
+		// username, claim it by linking the OIDC identity on first SSO login.
+		localUser, lookupErr := s.store.GetByUsername(ctx, info.Username)
+		if lookupErr == nil && localUser.Provider == ProviderLocal {
+			if linkErr := s.store.LinkOIDCAccount(ctx, localUser.ID, info.ExternalID, string(ProviderOIDC)); linkErr != nil {
+				return nil, fmt.Errorf("linking oidc account: %w", linkErr)
+			}
+			localUser.Provider = ProviderOIDC
+			localUser.ExternalID = info.ExternalID
+			if info.Role != "" && info.Role != localUser.Role {
+				if syncErr := s.store.UpdateRoleAndClusters(ctx, localUser.ID, info.Role, localUser.Clusters, localUser.IsActive); syncErr != nil {
+					return nil, fmt.Errorf("syncing oidc role on link: %w", syncErr)
+				}
+				localUser.Role = info.Role
+			}
+			u = localUser
+		} else if lookupErr != nil && !errors.Is(lookupErr, ErrUserNotFound) {
+			return nil, lookupErr
+		} else {
+			if !autoProvision {
+				return nil, ErrOIDCProvisioningDisabled
+			}
+			clusters := info.Clusters
+			if clusters == nil {
+				clusters = []string{}
+			}
 			u, err = s.store.Insert(ctx, &User{
-				Username:   info.Username + "_sso",
+				Username:   info.Username,
 				Provider:   ProviderOIDC,
 				ExternalID: info.ExternalID,
 				Role:       info.Role,
 				Clusters:   clusters,
 				IsActive:   true,
 			})
-		}
-		if err != nil {
-			return nil, fmt.Errorf("provisioning oidc user: %w", err)
+			if errors.Is(err, ErrUserExists) {
+				// Username taken by a different local user; append suffix to avoid collision.
+				u, err = s.store.Insert(ctx, &User{
+					Username:   info.Username + "_sso",
+					Provider:   ProviderOIDC,
+					ExternalID: info.ExternalID,
+					Role:       info.Role,
+					Clusters:   clusters,
+					IsActive:   true,
+				})
+			}
+			if err != nil {
+				return nil, fmt.Errorf("provisioning oidc user: %w", err)
+			}
 		}
 	} else if info.Role != "" && info.Role != u.Role {
 		// Existing OIDC user: re-apply the role mapped from the freshly-verified

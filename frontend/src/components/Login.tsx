@@ -11,10 +11,16 @@ function Login() {
   const { login } = useAuthStore();
 
   useEffect(() => {
-    // Surface SSO callback errors (e.g. cancelled login or disabled account).
+    // Surface SSO callback errors with specific messages per error code.
     const params = new URLSearchParams(window.location.search);
-    if (params.get('sso_error')) {
-      setError('SSO login failed — please try again or use username/password');
+    const ssoError = params.get('sso_error');
+    if (ssoError) {
+      const SSO_ERRORS: Record<string, string> = {
+        not_provisioned: 'Your SSO account is not authorized — ask an admin to create your account in dbctl',
+        invalid_token:   'SSO authentication failed — please try again',
+        internal:        'SSO login error — please try again or use username/password',
+      };
+      setError(SSO_ERRORS[ssoError] ?? 'SSO login failed — please try again');
       window.history.replaceState({}, '', window.location.pathname);
     }
 

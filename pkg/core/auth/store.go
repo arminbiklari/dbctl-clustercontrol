@@ -139,6 +139,22 @@ func (s *Store) GetByOIDCID(ctx context.Context, externalID, provider string) (*
 	return u, err
 }
 
+// LinkOIDCAccount claims a local user account for an OIDC identity by setting
+// provider and external_id. Used on first SSO login when a matching local
+// account exists (pre-created by admin with the same username).
+func (s *Store) LinkOIDCAccount(ctx context.Context, userID uuid.UUID, externalID, provider string) error {
+	ct, err := s.pool.Exec(ctx,
+		`UPDATE dbctl_users SET provider=$1, external_id=$2, updated_at=NOW() WHERE id=$3`,
+		provider, externalID, userID)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrUserNotFound
+	}
+	return nil
+}
+
 // UpdateRoleAndClusters changes a user's role, cluster ACL, and active flag.
 func (s *Store) UpdateRoleAndClusters(ctx context.Context, id uuid.UUID, role Role, clusters []string, isActive bool) error {
 	ct, err := s.pool.Exec(ctx,

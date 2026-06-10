@@ -13,6 +13,11 @@ const (
 	oidcStateCookieName   = "dbctl_oidc_state"
 	oidcStateCookiePath   = "/api/v1/auth/oidc"
 	oidcStateCookieMaxAge = 300 // 5 minutes for the user to complete Keycloak login
+
+	// SSO error codes passed as ?sso_error=<code> to the login page.
+	ssoErrNotProvisioned = "not_provisioned"
+	ssoErrInvalidToken   = "invalid_token"
+	ssoErrInternal       = "internal"
 )
 
 // OIDCHandler serves the OIDC authorization code flow:
@@ -79,35 +84,35 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	fail := func(reason string) {
+	fail := func(reason, code string) {
 		h.log.Warn().Str("reason", reason).Msg("oidc callback rejected")
 		clearStateCookie()
-		http.Redirect(w, r, "/?sso_error=1", http.StatusFound)
+		http.Redirect(w, r, "/?sso_error="+code, http.StatusFound)
 	}
 
 	// OAuth2 error sent by Keycloak (e.g. user cancelled).
 	if errParam := r.URL.Query().Get("error"); errParam != "" {
-		fail("keycloak error: " + errParam + ": " + r.URL.Query().Get("error_description"))
+		fail("keycloak error: "+errParam+": "+r.URL.Query().Get("error_description"), ssoErrInvalidToken)
 		return
 	}
 
 	code := r.URL.Query().Get("code")
 	state := r.URL.Query().Get("state")
 	if code == "" || state == "" {
-		fail("missing code or state query parameters")
+		fail("missing code or state query parameters", ssoErrInvalidToken)
 		return
 	}
 
 	stateCookie, err := r.Cookie(oidcStateCookieName)
 	if err != nil || stateCookie.Value == "" {
-		fail("missing or empty state cookie")
+		fail("missing or empty state cookie", ssoErrInvalidToken)
 		return
 	}
 
 	userInfo, err := h.provider.Exchange(r.Context(), code, state, stateCookie.Value)
 	if err != nil {
 		h.log.Warn().Err(err).Msg("oidc token exchange failed")
-		fail("token exchange failed")
+		fail("token exchange failed", ssoErrInvalidToken)
 		return
 	}
 
@@ -115,12 +120,12 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrUserInactive):
-			fail("account disabled")
+			fail("account disabled", ssoErrNotProvisioned)
 		case errors.Is(err, auth.ErrOIDCProvisioningDisabled):
-			fail("user not provisioned — contact an admin")
+			fail("user not provisioned — contact an admin", ssoErrNotProvisioned)
 		default:
 			h.log.Error().Err(err).Str("subject", userInfo.ExternalID).Msg("oidc login failed")
-			fail("internal login error")
+			fail("internal login error", ssoErrInternal)
 		}
 		return
 	}
