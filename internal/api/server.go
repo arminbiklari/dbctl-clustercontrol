@@ -240,8 +240,8 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 
 				r.Get("/status", clusterH.Status)
 				r.Get("/metrics", metricsH.GetMetrics)
-				r.Get("/binlog/status", binlogH.GetBinlogStatus)
-				r.Get("/binlog/events", binlogH.GetBinlogEvents)
+				r.With(dbaUp).Get("/binlog/status", binlogH.GetBinlogStatus)
+				r.With(dbaUp).Get("/binlog/events", binlogH.GetBinlogEvents)
 
 				r.Route("/nodes", func(r chi.Router) {
 					r.Get("/", clusterH.ListNodes)
@@ -260,7 +260,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 					r.Get("/{hostname}/innodb-status", metricsH.GetInnoDBStatus)
 					r.Get("/{hostname}/slow-queries", slowQueryH.GetSlowQueries)
 					r.With(opUp).Post("/{hostname}/slow-queries/snapshot", slowQueryH.TakeSnapshot)
-					r.Get("/{hostname}/advisor", advisorH.GetAdvice)
+					r.With(dbaUp).Get("/{hostname}/advisor", advisorH.GetAdvice)
 					r.Get("/{hostname}/query-analytics", queryAnalyticsH.GetQueryAnalytics)
 					r.Route("/{hostname}/schemas/{db}/tables", func(r chi.Router) {
 						r.Get("/", schemaH.ListTables)

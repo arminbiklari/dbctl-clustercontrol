@@ -126,11 +126,11 @@ function ClusterTopNav({ cluster }: { cluster: string }) {
   const tabs: { label: string; path: string; minRole: Role }[] = [
     { label: 'Dashboard',   path: `/${cluster}/dashboard`,   minRole: 'viewer' },
     { label: 'Nodes',       path: `/${cluster}/nodes`,       minRole: 'viewer' },
-    { label: 'Binlog',      path: `/${cluster}/binlog`,      minRole: 'viewer' },
+    { label: 'Binlog',      path: `/${cluster}/binlog`,      minRole: 'dba' },
     { label: 'Replication', path: `/${cluster}/replication`, minRole: 'operator' },
     { label: 'Tasks',       path: `/${cluster}/jobs`,        minRole: 'operator' },
     { label: 'Schema',      path: `/${cluster}/schema`,      minRole: 'viewer' },
-    { label: 'Advisor',     path: `/${cluster}/advisor`,     minRole: 'viewer' },
+    { label: 'Advisor',     path: `/${cluster}/advisor`,     minRole: 'dba' },
     { label: 'Users',       path: `/${cluster}/users`,       minRole: 'operator' },
     { label: 'Audit',       path: `/${cluster}/audit`,       minRole: 'admin' },
   ];

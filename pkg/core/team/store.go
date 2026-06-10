@@ -259,14 +259,25 @@ func (s *Store) DeleteSchemaAccess(ctx context.Context, teamID, clusterID uuid.U
 // GetEffectiveAccessByUsername computes the merged cluster+schema access for a user
 // across all their team memberships. Used by the cache to populate entries.
 func (s *Store) GetEffectiveAccessByUsername(ctx context.Context, username string) (*EffectiveAccess, error) {
-	// Get all cluster access grants for teams the user belongs to.
+	// Get all cluster access grants for teams the user belongs to, including
+	// sub-teams: membership in a parent team inherits grants from every team
+	// beneath it (parent → child propagation). team_tree walks parent_id down
+	// from each directly-joined team.
 	rows, err := s.pool.Query(ctx, `
+		WITH RECURSIVE team_tree AS (
+			SELECT tm.team_id
+			FROM dbctl_team_members tm
+			JOIN dbctl_users u ON u.id = tm.user_id
+			WHERE u.username = $1
+			UNION
+			SELECT t.id
+			FROM dbctl_teams t
+			JOIN team_tree tt ON t.parent_id = tt.team_id
+		)
 		SELECT c.name, tca.role
-		FROM dbctl_team_members tm
-		JOIN dbctl_users u ON u.id = tm.user_id
-		JOIN dbctl_team_cluster_access tca ON tca.team_id = tm.team_id
-		JOIN clusters c ON c.id = tca.cluster_id
-		WHERE u.username = $1`, username)
+		FROM team_tree tt
+		JOIN dbctl_team_cluster_access tca ON tca.team_id = tt.team_id
+		JOIN clusters c ON c.id = tca.cluster_id`, username)
 	if err != nil {
 		return nil, err
 	}
@@ -291,14 +302,22 @@ func (s *Store) GetEffectiveAccessByUsername(ctx context.Context, username strin
 		return nil, err
 	}
 
-	// Get schema access for the same teams.
+	// Get schema access for the same team tree (parent → child inheritance).
 	schemaRows, err := s.pool.Query(ctx, `
+		WITH RECURSIVE team_tree AS (
+			SELECT tm.team_id
+			FROM dbctl_team_members tm
+			JOIN dbctl_users u ON u.id = tm.user_id
+			WHERE u.username = $1
+			UNION
+			SELECT t.id
+			FROM dbctl_teams t
+			JOIN team_tree tt ON t.parent_id = tt.team_id
+		)
 		SELECT c.name, tsa.schema_name
-		FROM dbctl_team_members tm
-		JOIN dbctl_users u ON u.id = tm.user_id
-		JOIN dbctl_team_schema_access tsa ON tsa.team_id = tm.team_id
-		JOIN clusters c ON c.id = tsa.cluster_id
-		WHERE u.username = $1`, username)
+		FROM team_tree tt
+		JOIN dbctl_team_schema_access tsa ON tsa.team_id = tt.team_id
+		JOIN clusters c ON c.id = tsa.cluster_id`, username)
 	if err != nil {
 		return nil, err
 	}
