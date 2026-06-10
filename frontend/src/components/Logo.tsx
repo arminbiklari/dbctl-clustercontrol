@@ -71,11 +71,11 @@ export default function Logo({ size = 32, variant = 'full', className = '', show
           {showVersion && (
             <div
               style={{
-                fontSize: size * 0.25,
-                color: '#64748b',
-                fontWeight: 400,
-                letterSpacing: '0.05em',
-                marginTop: '-2px',
+                fontSize: size * 0.3,
+                color: '#94a3b8',
+                fontWeight: 500,
+                letterSpacing: '0.03em',
+                marginTop: '2px',
               }}
             >
               v{APP_VERSION}
