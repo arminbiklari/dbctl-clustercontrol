@@ -16,7 +16,7 @@ variables:
   GOSUMDB: 'off'
   GOPRIVATE: gitlab.ecoex.ir/*
   NPM_CONFIG_REGISTRY: https://artifact.ecoex.ir/repository/phinix-npm-proxy/
-  SECURE_ANALYZERS_PREFIX: "registry.ecoex.ir/infrastructure/security-products"
+  SECURE_ANALYZERS_PREFIX: "registry.ecoex.ir/gitlab-registry-proxy/security-products"
 
 test:go:
   stage: test
