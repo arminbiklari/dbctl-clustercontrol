@@ -30,8 +30,12 @@ coverage.out
 tls/
 
 # ── Local Claude Code settings (user-specific) ─────────────────────────────────
-.claude/
-.claude/** */
+.claude/settings.json
+.claude/settings.local.json
+.claude/memory/
+CLAUDE.md
+graphify-out
+
 # ── Local dev scripts (personal, not for CI) ──────────────────────────────────
 restart-backend.sh
 
