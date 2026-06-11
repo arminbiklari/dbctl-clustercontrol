@@ -1,182 +1,163 @@
+# You can override the included template(s) by including variable overrides
+# SAST customization: https://docs.gitlab.com/user/application_security/sast/#available-cicd-variables
+# Secret Detection customization: https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure/
+# Dependency Scanning customization: https://docs.gitlab.com/user/application_security/dependency_scanning/dependency_scanning_sbom/#customizing-analyzer-behavior
+# Container Scanning customization: https://docs.gitlab.com/user/application_security/container_scanning/#customizing-analyzer-behavior
+# Note that environment variables can be set in several places
+# See https://docs.gitlab.com/ci/variables/#cicd-variable-precedence
 stages:
-  - test
-  - build
-  - deploy
-
+- test
+- build
+- deploy
 variables:
-  DOCKER_BUILDKIT: "1"
+  DOCKER_BUILDKIT: '1'
   DOCKER_TLS_CERTDIR: "/certs"
-  GOPROXY: "https://artifact.ecoex.ir/repository/phinix-go-proxy/,direct"
-  GOSUMDB: "off"
-  GOPRIVATE: "gitlab.ecoex.ir/*"
-  NPM_CONFIG_REGISTRY: "https://artifact.ecoex.ir/repository/phinix-npm-proxy/"
-
-# ─────────────────────────────── TEST STAGE ───────────────────────────────────
-
+  GOPROXY: https://artifact.ecoex.ir/repository/phinix-go-proxy/,direct
+  GOSUMDB: 'off'
+  GOPRIVATE: gitlab.ecoex.ir/*
+  NPM_CONFIG_REGISTRY: https://artifact.ecoex.ir/repository/phinix-npm-proxy/
 test:go:
   stage: test
   image: registry.ecoex.ir/docker-hub-proxy/golang:1.26
   script:
-    - go test -race -coverprofile=coverage.out ./...
-    - go tool cover -func=coverage.out
-  coverage: '/total:\s+\(statements\)\s+(\d+\.\d+)%/'
+  - go test -race -coverprofile=coverage.out ./...
+  - go tool cover -func=coverage.out
+  coverage: "/total:\\s+\\(statements\\)\\s+(\\d+\\.\\d+)%/"
   artifacts:
-    paths: [coverage.out]
+    paths:
+    - coverage.out
     expire_in: 1 week
   rules:
-    # Hotfix bypass: SKIP_TESTS=true (pass via `git push -o ci.variable=...`)
-    - if: '$SKIP_TESTS == "true"'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-\d+)?$/'
+  - if: $SKIP_TESTS == "true"
+    when: never
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-    - asiatech
-
-
-# Runs all 13 migrations up → down → up against a real PostgreSQL 17.
-# Migrations use plain SQL only (no TimescaleDB-specific functions).
+  - asiatech
 test:migration:
   stage: test
   image: registry.ecoex.ir/docker-hub-proxy/golang:1.26
   services:
-    - name: registry.ecoex.ir/docker-hub-proxy/postgres:17-alpine
-      alias: postgres
+  - name: registry.ecoex.ir/docker-hub-proxy/postgres:17-alpine
+    alias: postgres
   variables:
     POSTGRES_DB: dbctld_test
     POSTGRES_USER: postgres
     POSTGRES_PASSWORD: ci_test_password
     POSTGRES_HOST_AUTH_METHOD: trust
   script:
-    - go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
-    - DSN="postgres://postgres:ci_test_password@postgres:5432/dbctld_test?sslmode=disable"
-    # /dev/tcp is a bash builtin; invoke bash explicitly (CI default shell is dash).
-    - |
-      bash -c 'echo "Waiting for PostgreSQL..."; \
-        for i in $(seq 1 60); do \
-          (echo > /dev/tcp/postgres/5432) 2>/dev/null && { echo "PostgreSQL ready."; exit 0; }; \
-          sleep 1; \
-        done; \
-        echo "PostgreSQL did not become ready in time"; exit 1'
-    - migrate -path internal/store/migrations/ -database "$DSN" up
-    - migrate -path internal/store/migrations/ -database "$DSN" down -all
-    - migrate -path internal/store/migrations/ -database "$DSN" up
+  - go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+  - DSN="postgres://postgres:ci_test_password@postgres:5432/dbctld_test?sslmode=disable"
+  - |
+    bash -c 'echo "Waiting for PostgreSQL..."; \
+      for i in $(seq 1 60); do \
+        (echo > /dev/tcp/postgres/5432) 2>/dev/null && { echo "PostgreSQL ready."; exit 0; }; \
+        sleep 1; \
+      done; \
+      echo "PostgreSQL did not become ready in time"; exit 1'
+  - migrate -path internal/store/migrations/ -database "$DSN" up
+  - migrate -path internal/store/migrations/ -database "$DSN" down -all
+  - migrate -path internal/store/migrations/ -database "$DSN" up
   rules:
-    # Hotfix bypass: SKIP_TESTS=true (pass via `git push -o ci.variable=...`)
-    - if: '$SKIP_TESTS == "true"'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-\d+)?$/'
+  - if: $SKIP_TESTS == "true"
+    when: never
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-    - asiatech
-
+  - asiatech
 test:frontend:
   stage: test
   image: registry.ecoex.ir/docker-hub-proxy/node:20-alpine
   cache:
     key: node-$CI_COMMIT_REF_SLUG
-    paths: [frontend/node_modules/]
+    paths:
+    - frontend/node_modules/
   script:
-    - cd frontend
-    - npm ci
-    - npm run type-check
-    - npm run lint
-    - npm run test:coverage
-  coverage: '/All files[^|]*\|[^|]*\s+([\d\.]+)/'
+  - cd frontend
+  - npm ci
+  - npm run type-check
+  - npm run lint
+  - npm run test:coverage
+  coverage: "/All files[^|]*\\|[^|]*\\s+([\\d\\.]+)/"
   rules:
-    # Hotfix bypass: SKIP_TESTS=true (pass via `git push -o ci.variable=...`)
-    - if: '$SKIP_TESTS == "true"'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == "main"'
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-\d+)?$/'
+  - if: $SKIP_TESTS == "true"
+    when: never
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-    - asiatech
-
-
-# ─────────────────────────────── BUILD STAGE ──────────────────────────────────
-# main branch: image tagged $CI_COMMIT_SHORT_SHA (no :latest update, no deploy)
-# semver tag:  image tagged $CI_COMMIT_TAG + :latest
-
+  - asiatech
 build:image:
   stage: build
   image: registry.ecoex.ir/docker-hub-proxy/docker:27.3.1
   services:
-    - registry.ecoex.ir/docker-hub-proxy/docker:27.3.1-dind
-  # optional: true so the build still runs when tests are skipped (SKIP_TESTS=true)
+  - registry.ecoex.ir/docker-hub-proxy/docker:27.3.1-dind
   needs:
-    - job: test:go
-      optional: true
-    - job: test:migration
-      optional: true
-    - job: test:frontend
-      optional: true
+  - job: test:go
+    optional: true
+  - job: test:migration
+    optional: true
+  - job: test:frontend
+    optional: true
   before_script:
-    - docker --version
-    - echo -n "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  - docker --version
+  - echo -n "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin
+    "$CI_REGISTRY"
   script:
-    - |
-      if [ -n "$CI_COMMIT_TAG" ]; then
-        VERSION="$CI_COMMIT_TAG"
-        EXTRA_TAG="-t $CI_REGISTRY_IMAGE:latest"
-      else
-        VERSION="$CI_COMMIT_SHORT_SHA"
-        EXTRA_TAG=""
-      fi
-      docker build -f deploy/Dockerfile \
-        --build-arg VERSION="$VERSION" \
-        -t "$CI_REGISTRY_IMAGE:$VERSION" $EXTRA_TAG \
-        .
-      docker push "$CI_REGISTRY_IMAGE:$VERSION"
-      if [ -n "$CI_COMMIT_TAG" ]; then
-        docker push "$CI_REGISTRY_IMAGE:latest"
-      fi
+  - |
+    if [ -n "$CI_COMMIT_TAG" ]; then
+      VERSION="$CI_COMMIT_TAG"
+      EXTRA_TAG="-t $CI_REGISTRY_IMAGE:latest"
+    else
+      VERSION="$CI_COMMIT_SHORT_SHA"
+      EXTRA_TAG=""
+    fi
+    docker build -f deploy/Dockerfile \
+      --build-arg VERSION="$VERSION" \
+      -t "$CI_REGISTRY_IMAGE:$VERSION" $EXTRA_TAG \
+      .
+    docker push "$CI_REGISTRY_IMAGE:$VERSION"
+    if [ -n "$CI_COMMIT_TAG" ]; then
+      docker push "$CI_REGISTRY_IMAGE:latest"
+    fi
   rules:
-    - if: '$CI_COMMIT_BRANCH == "main"'
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-\d+)?$/'
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-    - asiatech
-
-
-# ─────────────────────────────── DEPLOY STAGE ─────────────────────────────────
-# Deploys ONLY on semver tags (v1.2.3).
-#
-# CI variables: SSH_PRIVATE_KEY (File), DEPLOY_SSH_USER, CLUSTERCONTROL_SERVER_ADDRESS,
-#               CLUSTERCONTROL_SSH_PORT, CI_REGISTRY_IMAGE.
-#
-# One-time server setup (target host):
-#   1. passwordless sudo for the deploy user (docker/mkdir/chown) via /etc/sudoers.d/
-#   2. registry login as root:  sudo docker login registry.ecoex.ir
-#      (use a long-lived deploy token; the CI job no longer ships creds over ssh)
-#
-# Each step below is a single ssh command so a failure points at the exact step.
-
+  - asiatech
 deploy:
   stage: deploy
-  needs: [build:image]
+  needs:
+  - build:image
   environment:
     name: production
     url: http://$CLUSTERCONTROL_SERVER_ADDRESS
   variables:
-    SSH: "ssh -p $CLUSTERCONTROL_SSH_PORT $DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS"
+    SSH: ssh -p $CLUSTERCONTROL_SSH_PORT $DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS
   before_script:
-    - eval $(ssh-agent -s)
-    - mkdir -p ~/.ssh && chmod 700 ~/.ssh
-    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
-    - ssh-keyscan -T 10 -p "$CLUSTERCONTROL_SSH_PORT" "$CLUSTERCONTROL_SERVER_ADDRESS" >> ~/.ssh/known_hosts
+  - eval $(ssh-agent -s)
+  - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+  - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+  - ssh-keyscan -T 10 -p "$CLUSTERCONTROL_SSH_PORT" "$CLUSTERCONTROL_SERVER_ADDRESS"
+    >> ~/.ssh/known_hosts
   script:
-    - echo "==> 1/5 prepare /opt/dbctl"
-    - $SSH "sudo mkdir -p /opt/dbctl && sudo chown $DEPLOY_SSH_USER /opt/dbctl"
-    - echo "==> 2/5 copy compose file"
-    - scp -P "$CLUSTERCONTROL_SSH_PORT" deploy/docker-compose.yml "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS:/opt/dbctl/docker-compose.yml"
-    - echo "==> 3/5 pin image tag $CI_REGISTRY_IMAGE:$CI_COMMIT_TAG"
-    - $SSH "echo DBCTL_IMAGE=$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG > /opt/dbctl/.env"
-    - echo "==> 4/5 pull and restart"
-    - $SSH "cd /opt/dbctl && sudo docker compose pull && sudo docker compose up -d"
-    - echo "==> 5/5 health check"
-    - $SSH "sleep 15 && sudo docker exec dbctld curl -sf http://localhost:8080/api/v1/health"
+  - echo "==> 1/5 prepare /opt/dbctl"
+  - $SSH "sudo mkdir -p /opt/dbctl && sudo chown $DEPLOY_SSH_USER /opt/dbctl"
+  - echo "==> 2/5 copy compose file"
+  - scp -P "$CLUSTERCONTROL_SSH_PORT" deploy/docker-compose.yml "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS:/opt/dbctl/docker-compose.yml"
+  - echo "==> 3/5 pin image tag $CI_REGISTRY_IMAGE:$CI_COMMIT_TAG"
+  - $SSH "echo DBCTL_IMAGE=$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG > /opt/dbctl/.env"
+  - echo "==> 4/5 pull and restart"
+  - $SSH "cd /opt/dbctl && sudo docker compose pull && sudo docker compose up -d"
+  - echo "==> 5/5 health check"
+  - $SSH "sleep 15 && sudo docker exec dbctld curl -sf http://localhost:8080/api/v1/health"
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+(-\d+)?$/'
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-    - asiatech
+  - asiatech
+sast:
+  stage: test
+include:
+- template: Security/SAST.gitlab-ci.yml
