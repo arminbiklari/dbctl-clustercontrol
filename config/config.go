@@ -27,6 +27,87 @@ type Config struct {
 	Collector   CollectorConfig  `mapstructure:"collector"`
 	Audit       AuditConfig      `mapstructure:"audit"`
 	OIDC        OIDCConfig       `mapstructure:"oidc"`
+	AI          AIConfig         `mapstructure:"ai"`
+	Anomaly     AnomalyConfig    `mapstructure:"anomaly"`
+}
+
+// AnomalyConfig configures the Incident Radar: a statistical engine that learns a
+// per-node baseline from collected time-series and detects anomalies. Detection
+// is deterministic (no LLM cost); when AssessEnabled and AI.Enabled, the SCHEDULER
+// asks the model to interpret new critical anomalies into an incident prediction.
+type AnomalyConfig struct {
+	// Enabled registers the anomaly_scan SCHEDULER probe.
+	Enabled bool `mapstructure:"enabled"`
+	// ScanInterval is how often the engine re-scans every node. Default: 10m.
+	ScanInterval string `mapstructure:"scan_interval"`
+	// BaselineDays is how far back the learned baseline reaches. Default: 14.
+	BaselineDays int `mapstructure:"baseline_days"`
+	// AssessEnabled turns on the LLM incident assessment of new anomalies.
+	// Requires AI.Enabled. Default: true.
+	AssessEnabled bool `mapstructure:"assess_enabled"`
+	// AssessCooldown is the minimum gap between LLM assessments for one node,
+	// bounding token spend. Default: 30m.
+	AssessCooldown string `mapstructure:"assess_cooldown"`
+}
+
+// AIConfig configures the Smart Performance Advisor: an LLM that turns dbctl's
+// metrics and rule findings into natural-language advice. Supports multiple
+// provider backends (see Provider field). Disabled by default.
+type AIConfig struct {
+	// Provider selects the wire protocol for the LLM backend.
+	//   "openai-compat" (default) — /v1/chat/completions via the OpenAI SDK.
+	//     Works with OpenAI, freellmapi, and Ollama's built-in /v1 endpoint.
+	//     BaseURL must include the /v1 suffix (e.g. http://localhost:11434/v1).
+	//   "ollama" — Ollama native /api/chat. No /v1 suffix needed.
+	//     BaseURL is the Ollama root (e.g. http://localhost:11434).
+	Provider string `mapstructure:"provider"`
+
+	// Enabled activates the on-demand /ai-advice endpoint and (with ScoreEnabled)
+	// the background performance-score job.
+	Enabled bool `mapstructure:"enabled"`
+
+	// BaseURL is the LLM endpoint. Format depends on the Provider:
+	//   openai-compat: include /v1 suffix — http://localhost:3001/v1 (freellmapi),
+	//                  http://ollama:11434/v1 (Ollama OpenAI compat)
+	//   ollama:        Ollama root only — http://localhost:11434
+	BaseURL string `mapstructure:"base_url"`
+
+	// APIKey may be a direct value (only safe in an access-restricted config file)
+	// or resolved from APIKeyEnv. When APIKey is set it takes precedence.
+	APIKey    string `mapstructure:"api_key"`
+	APIKeyEnv string `mapstructure:"api_key_env"` // default: DBCTL_AI_API_KEY
+
+	// Model is the model name to request (e.g. "gemma3", "gpt-4o-mini").
+	Model string `mapstructure:"model"`
+
+	// MaxTokens caps the completion length (cost guard). Default: 4096.
+	// Reasoning models (e.g. gemini-2.5-flash) spend part of this budget on
+	// hidden thinking tokens, so a low cap silently truncates the visible reply.
+	MaxTokens int `mapstructure:"max_tokens"`
+	// Temperature controls determinism; advice wants low values. Default: 0.2.
+	Temperature float64 `mapstructure:"temperature"`
+	// Timeout bounds a single LLM call. Default: 60s.
+	Timeout string `mapstructure:"timeout"`
+
+	// ScoreEnabled turns on the scheduled performance-score job (SCHEDULER component).
+	ScoreEnabled bool `mapstructure:"score_enabled"`
+	// ScoreInterval is how often the score job re-scores each node. Default: 1h.
+	ScoreInterval string `mapstructure:"score_interval"`
+}
+
+// ResolveAPIKey returns the LLM API key, preferring the direct value and falling
+// back to the named env var (default DBCTL_AI_API_KEY). An empty result is valid:
+// some local providers (e.g. Ollama) ignore the key, so the caller decides whether
+// an empty key is acceptable.
+func (a AIConfig) ResolveAPIKey() string {
+	if a.APIKey != "" {
+		return a.APIKey
+	}
+	envVar := a.APIKeyEnv
+	if envVar == "" {
+		envVar = "DBCTL_AI_API_KEY"
+	}
+	return os.Getenv(envVar)
 }
 
 // OIDCConfig configures Keycloak / OIDC SSO authentication.
@@ -233,9 +314,9 @@ type MySQLConnConfig struct {
 	// Per-node connection pool bounds. With the connection-pool cache these caps
 	// bound total live connections to each managed MySQL node across all
 	// concurrent API requests (instead of one pool per request).
-	MaxOpenConns       int `mapstructure:"max_open_conns"`        // default: 10
-	MaxIdleConns       int `mapstructure:"max_idle_conns"`        // default: 5
-	ConnMaxLifetimeSec int `mapstructure:"conn_max_lifetime_sec"` // default: 300
+	MaxOpenConns       int `mapstructure:"max_open_conns"`         // default: 10
+	MaxIdleConns       int `mapstructure:"max_idle_conns"`         // default: 5
+	ConnMaxLifetimeSec int `mapstructure:"conn_max_lifetime_sec"`  // default: 300
 	ConnMaxIdleTimeSec int `mapstructure:"conn_max_idle_time_sec"` // default: 90
 }
 
@@ -363,6 +444,21 @@ func defaults() {
 	viper.SetDefault("collector.schema_interval", "24h")
 	viper.SetDefault("collector.retention_days", 30)
 	viper.SetDefault("collector.node_concurrency", 8)
+
+	viper.SetDefault("ai.provider", "openai-compat")
+	viper.SetDefault("ai.enabled", false)
+	viper.SetDefault("ai.api_key_env", "DBCTL_AI_API_KEY")
+	viper.SetDefault("ai.max_tokens", 4096)
+	viper.SetDefault("ai.temperature", 0.2)
+	viper.SetDefault("ai.timeout", "120s")
+	viper.SetDefault("ai.score_enabled", false)
+	viper.SetDefault("ai.score_interval", "1h")
+
+	viper.SetDefault("anomaly.enabled", true)
+	viper.SetDefault("anomaly.scan_interval", "10m")
+	viper.SetDefault("anomaly.baseline_days", 14)
+	viper.SetDefault("anomaly.assess_enabled", true)
+	viper.SetDefault("anomaly.assess_cooldown", "30m")
 }
 
 // Load reads config from the given YAML file (and DBCTL_* env overrides) and validates it.
@@ -433,6 +529,31 @@ func validate(cfg *Config) error {
 		}
 		if cfg.OIDC.RedirectURI == "" {
 			return fmt.Errorf("oidc.redirect_uri is required when oidc.enabled = true")
+		}
+	}
+	if cfg.AI.Enabled {
+		switch strings.ToLower(cfg.AI.Provider) {
+		case "", "openai-compat", "openai", "ollama":
+			// valid
+		default:
+			return fmt.Errorf("ai.provider %q is not supported — use openai-compat or ollama", cfg.AI.Provider)
+		}
+		if cfg.AI.BaseURL == "" {
+			hint := "http://localhost:3001/v1 (freellmapi) or http://localhost:11434/v1 (Ollama openai-compat) or http://localhost:11434 (ollama provider)"
+			return fmt.Errorf("ai.base_url is required when ai.enabled = true (e.g. %s)", hint)
+		}
+		if cfg.AI.Model == "" {
+			return fmt.Errorf("ai.model is required when ai.enabled = true")
+		}
+		if cfg.AI.Timeout != "" {
+			if _, err := time.ParseDuration(cfg.AI.Timeout); err != nil {
+				return fmt.Errorf("ai.timeout %q is not a valid duration: %w", cfg.AI.Timeout, err)
+			}
+		}
+		if cfg.AI.ScoreEnabled && cfg.AI.ScoreInterval != "" {
+			if _, err := time.ParseDuration(cfg.AI.ScoreInterval); err != nil {
+				return fmt.Errorf("ai.score_interval %q is not a valid duration: %w", cfg.AI.ScoreInterval, err)
+			}
 		}
 	}
 	return nil

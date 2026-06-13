@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/redact"
 )
 
 // Logger wraps zerolog.Logger and carries cluster/node context.
@@ -100,7 +102,7 @@ func maskError(err error) error {
 	if err == nil {
 		return nil
 	}
-	return &maskedError{original: err, safe: maskString(err.Error())}
+	return &maskedError{original: err, safe: redact.String(err.Error())}
 }
 
 type maskedError struct {
@@ -110,45 +112,3 @@ type maskedError struct {
 
 func (e *maskedError) Error() string { return e.safe }
 func (e *maskedError) Unwrap() error { return e.original }
-
-// maskString replaces password-like substrings in s with ***.
-// Patterns cover DSNs, SET ... password=, (SOURCE|MASTER)_PASSWORD=, and
-// IDENTIFIED BY (CREATE/ALTER USER) so credentials never reach log output.
-func maskString(s string) string {
-	s = maskPattern(s, "password=", " ")
-	s = maskPattern(s, "PASSWORD='", "'")
-	s = maskPattern(s, "PASSWORD=\"", "\"")
-	// CREATE USER / ALTER USER ... IDENTIFIED BY 'secret'
-	s = maskPattern(s, "IDENTIFIED BY '", "'")
-	s = maskPattern(s, "IDENTIFIED BY \"", "\"")
-	// DSN: user:password@host — mask the password portion
-	s = maskDSN(s)
-	return s
-}
-
-func maskPattern(s, prefix, suffix string) string {
-	idx := strings.Index(strings.ToLower(s), strings.ToLower(prefix))
-	if idx == -1 {
-		return s
-	}
-	start := idx + len(prefix)
-	end := strings.Index(s[start:], suffix)
-	if end == -1 {
-		return s[:start] + "***"
-	}
-	return s[:start] + "***" + s[start+end:]
-}
-
-func maskDSN(s string) string {
-	// mysql DSN format: user:password@protocol(host:port)/db
-	// find :...@ pattern
-	atIdx := strings.Index(s, "@")
-	if atIdx == -1 {
-		return s
-	}
-	colonIdx := strings.LastIndex(s[:atIdx], ":")
-	if colonIdx == -1 {
-		return s
-	}
-	return s[:colonIdx+1] + "***" + s[atIdx:]
-}

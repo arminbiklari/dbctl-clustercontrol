@@ -519,6 +519,54 @@ export interface AdvisorResponse {
   pmm: PMMStatus | null;
 }
 
+// Smart Performance Advisor (AI-powered, phase 2).
+export type AITopic = 'slow_query' | 'index' | 'security' | 'innodb' | 'metrics' | 'config' | 'all';
+
+export interface AIAdviceResponse {
+  topic: string;
+  advice: string;
+  model: string;
+  tokens_used: number;
+  redacted_count: number;
+  redacted_kinds: string[];
+}
+
+export interface AIScorePoint {
+  score: number;
+  computed_at: string;
+}
+
+export interface AIScoreResponse {
+  score: number;
+  subscores?: Record<string, number>;
+  rationale: string;
+  model: string;
+  computed_at: string;
+  history?: AIScorePoint[];
+}
+
+// Incident Radar (anomaly detection).
+export interface AnomalyEvent {
+  metric: string;
+  kind: 'spike' | 'drop' | 'trend' | 'saturation' | 'flap';
+  severity: 'critical' | 'warning' | 'info';
+  score: number;
+  observed?: number;
+  baseline?: number;
+  unit?: string;
+  description: string;
+  started_at: string;
+  last_seen_at: string;
+  active: boolean;
+  assessment?: string;
+  assessment_model?: string;
+  assessed_at?: string;
+}
+
+export interface AnomaliesResponse {
+  anomalies: AnomalyEvent[];
+}
+
 export interface IndexUsageSnapshot {
   id: number;
   cluster_name: string;

@@ -161,5 +161,25 @@ deploy:
   - asiatech
 sast:
   stage: test
+
+dast:
+  stage: test
+  variables:
+    DAST_WEBSITE: "https://dbctl.wallex.dev"
+    DAST_AUTH_URL: "https://dbctl.wallex.dev/login"
+    DAST_USERNAME: "admin"
+    DAST_PASSWORD: $DAST_PASSWORD
+    DAST_AUTH_USERNAME_FIELD: "css:input[autocomplete='username']"
+    DAST_AUTH_PASSWORD_FIELD: "css:input[autocomplete='current-password']"
+    DAST_AUTH_SUBMIT_FIELD: "css:button[type='submit']"
+    DAST_EXCLUDE_URLS: "https://dbctl.wallex.dev/api/v1/auth/logout,https://dbctl.wallex.dev/api/v1/clusters,https://dbctl.wallex.dev/api/v1/replication"
+    DAST_BROWSER_SCAN: "true"
+  rules:
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - asiatech
+
 include:
 - template: Security/SAST.gitlab-ci.yml
+- template: DAST.gitlab-ci.yml

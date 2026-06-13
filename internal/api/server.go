@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/ai"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api/handlers"
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
@@ -91,6 +92,9 @@ type Dependencies struct {
 	Tasks handlers.TaskController
 	// Teams manages team-based cluster and schema access. Nil disables team RBAC.
 	Teams *team.Service
+	// AI is the Smart Performance Advisor (phase 2). Nil when ai.enabled is false —
+	// the on-demand /ai-advice route is then not mounted.
+	AI *ai.Advisor
 }
 
 // Server is the dbctld HTTP server.
@@ -220,6 +224,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		schemaH := handlers.NewSchemaHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		slowQueryH := handlers.NewSlowQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		advisorH := handlers.NewAdvisorHandler(deps.Repo, deps.Log)
+		aiAdvisorH := handlers.NewAIAdvisorHandler(deps.AI, deps.Repo, deps.Log)
 		queryAnalyticsH := handlers.NewQueryAnalyticsHandler(deps.Repo, deps.Log)
 
 		// ── Admin (CRUD + credentials) handler ────────────────────────────
@@ -261,6 +266,9 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 					r.Get("/{hostname}/slow-queries", slowQueryH.GetSlowQueries)
 					r.With(opUp).Post("/{hostname}/slow-queries/snapshot", slowQueryH.TakeSnapshot)
 					r.With(dbaUp).Get("/{hostname}/advisor", advisorH.GetAdvice)
+					r.With(dbaUp).Post("/{hostname}/ai-advice", aiAdvisorH.GetAdvice)
+					r.Get("/{hostname}/ai-score", aiAdvisorH.GetScore)
+					r.Get("/{hostname}/anomalies", aiAdvisorH.GetAnomalies)
 					r.Get("/{hostname}/query-analytics", queryAnalyticsH.GetQueryAnalytics)
 					r.Route("/{hostname}/schemas/{db}/tables", func(r chi.Router) {
 						r.Get("/", schemaH.ListTables)

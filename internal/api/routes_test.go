@@ -229,6 +229,47 @@ func (stubRepo) UpsertAdvisorMeta(ctx context.Context, clusterName, nodeHostname
 func (stubRepo) GetAdvisorMeta(ctx context.Context, clusterName, nodeHostname string) ([]byte, []byte, error) {
 	return nil, nil, nil
 }
+func (stubRepo) UpsertServerConfig(ctx context.Context, clusterName, nodeHostname string, serverConfig []byte) error {
+	return nil
+}
+func (stubRepo) GetServerConfig(ctx context.Context, clusterName, nodeHostname string) ([]byte, error) {
+	return nil, nil
+}
+func (stubRepo) InsertAIScore(ctx context.Context, s *store.AIPerformanceScore) error { return nil }
+func (stubRepo) GetLatestAIScore(ctx context.Context, clusterName, nodeHostname string) (*store.AIPerformanceScore, error) {
+	return nil, store.ErrNotFound
+}
+func (stubRepo) ListAIScores(ctx context.Context, clusterName, nodeHostname string, limit int) ([]*store.AIPerformanceScore, error) {
+	return nil, nil
+}
+func (stubRepo) UpsertAnomalyEvent(ctx context.Context, e *store.AnomalyEvent) error { return nil }
+func (stubRepo) ResolveAnomalyEventsExcept(ctx context.Context, clusterName, nodeHostname string, keep []string) error {
+	return nil
+}
+func (stubRepo) SetAnomalyAssessmentForNode(ctx context.Context, clusterName, nodeHostname, assessment, model string, at time.Time) error {
+	return nil
+}
+func (stubRepo) ListAnomalyEvents(ctx context.Context, clusterName, nodeHostname string, since time.Time, activeOnly bool) ([]*store.AnomalyEvent, error) {
+	return nil, nil
+}
+func (stubRepo) DeleteAnomalyEventsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
+func (stubRepo) ListMetricsSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*store.MetricsSample, error) {
+	return nil, nil
+}
+func (stubRepo) ListNodeStatusSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*store.NodeStatusSample, error) {
+	return nil, nil
+}
+func (stubRepo) ListInnoDBSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*store.InnoDBSample, error) {
+	return nil, nil
+}
+func (stubRepo) ListMetricsHourly(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*store.MetricsHourlyBucket, error) {
+	return nil, nil
+}
+func (stubRepo) DeleteAIScoresBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	return 0, nil
+}
 func (stubRepo) RequestTaskTrigger(ctx context.Context, key string) error  { return nil }
 func (stubRepo) ClaimTriggeredTasks(ctx context.Context) ([]string, error) { return nil, nil }
 
