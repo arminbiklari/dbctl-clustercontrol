@@ -17,9 +17,10 @@ export default function QueryExecutor({ cluster, initialHostname }: Props) {
   const { user } = useAuthStore();
 
   // Load nodes for the current cluster → dropdown
-  const { data: nodes = [] } = useQuery({
+  const { data: nodes = [], isError: nodesError, error: nodesErrorObj } = useQuery({
     queryKey: ['cluster-nodes', cluster],
     queryFn: () => nodesAPI.list(cluster) as Promise<any[]>,
+    retry: false,
   });
 
   // Whitelist queries
@@ -75,6 +76,18 @@ export default function QueryExecutor({ cluster, initialHostname }: Props) {
 
   return (
     <div className="space-y-4">
+
+      {/* Cluster/node load error */}
+      {nodesError && (
+        <div className="p-4 rounded-lg bg-db-surface border border-db-danger text-sm">
+          <strong className="text-db-danger">
+            {(nodesErrorObj as any)?.response?.status === 503 ? 'Connection Error' : 'Error'}
+          </strong>
+          <p className="mt-1 text-db-muted font-mono text-xs break-all">
+            {(nodesErrorObj as any)?.response?.data?.error ?? String(nodesErrorObj)}
+          </p>
+        </div>
+      )}
 
       {/* Node selector */}
       <div className="bg-db-surface border border-db-border rounded-lg p-4">

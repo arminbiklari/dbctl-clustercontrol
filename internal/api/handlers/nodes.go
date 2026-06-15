@@ -598,6 +598,72 @@ func (h *NodeHandler) GetVariableHistory(w http.ResponseWriter, r *http.Request)
 	respondOK(w, changes)
 }
 
+// PingNode checks TCP+MySQL reachability of a node using management credentials.
+func (h *NodeHandler) PingNode(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	hostname := chi.URLParam(r, "hostname")
+
+	c, err := h.repo.Get(r.Context(), clusterName)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "cluster not found")
+			return
+		}
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var targetNode *store.Node
+	for _, n := range c.Nodes {
+		if n.Hostname == hostname {
+			targetNode = n
+			break
+		}
+	}
+	if targetNode == nil {
+		respondError(w, http.StatusNotFound, "node not found")
+		return
+	}
+
+	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+		return
+	}
+	defer credentials.ZeroBytes(mgmtPwd)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
+		Hostname: targetNode.Hostname,
+		Host:     targetNode.Host,
+		Port:     targetNode.Port,
+	}, mgmtUser, mgmtPwd)
+	if err != nil {
+		respondOK(w, map[string]interface{}{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+	defer client.Close()
+
+	if err := client.Ping(ctx); err != nil {
+		respondOK(w, map[string]interface{}{
+			"ok":    false,
+			"error": err.Error(),
+		})
+		return
+	}
+
+	respondOK(w, map[string]interface{}{
+		"ok":         true,
+		"latency_ms": time.Since(start).Milliseconds(),
+	})
+}
+
 // Helper: convert sql.NullString to *string
 func getOptionalString(ns sql.NullString) *string {
 	if ns.Valid {

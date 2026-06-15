@@ -137,6 +137,10 @@ export const nodesAPI = {
     apiClient.get<VariableChange[]>(
       `/clusters/${cluster}/nodes/${hostname}/variables/history?limit=${limit}`
     ),
+  ping: (cluster: string, hostname: string) =>
+    apiClient.get<{ ok: boolean; latency_ms?: number; error?: string }>(
+      `/clusters/${cluster}/nodes/${hostname}/ping`
+    ),
 };
 
 // Binlog API

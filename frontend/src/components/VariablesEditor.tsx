@@ -41,10 +41,11 @@ export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster, initi
   const nodes = clusterStatus?.nodes || [];
   const selectedHostname = hostname || nodes[0]?.hostname || '';
 
-  const { data: variablesData, refetch: refetchVariables, isFetching: variablesFetching } = useQuery({
+  const { data: variablesData, refetch: refetchVariables, isFetching: variablesFetching, isError: varsError, error: varsErrorObj } = useQuery({
     queryKey: ['variables', cluster, selectedHostname],
     queryFn: () => nodesAPI.getVariables(cluster, selectedHostname),
     enabled: !!cluster && !!selectedHostname,
+    retry: false,
   });
 
   const { data: historyData } = useQuery({
@@ -91,6 +92,17 @@ export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster, initi
 
   return (
     <div className="space-y-4 p-4">
+      {varsError && (
+        <div className="p-4 rounded-lg bg-db-surface border border-db-danger text-sm">
+          <strong className="text-db-danger">
+            {(varsErrorObj as any)?.response?.status === 503 ? 'Connection Error' : 'Error'}
+          </strong>
+          <p className="mt-1 text-db-muted font-mono text-xs break-all">
+            {(varsErrorObj as any)?.response?.data?.error ?? String(varsErrorObj)}
+          </p>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex items-center justify-between">
         <h2 className="text-xl font-bold text-gray-100">MySQL Global Variables</h2>

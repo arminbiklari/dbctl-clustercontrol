@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { NodeRecord, NodeInput } from '../../types';
 import apiClient from '../../api/client';
+import { nodesAPI } from '../../api/endpoints';
 import { DataTable, type ColumnDef } from '../ui/DataTable';
 import { useConfirm } from '../ui/ConfirmProvider';
 
@@ -20,6 +21,12 @@ interface NodeForm {
   is_data_node: boolean;
 }
 
+interface PingResult {
+  ok: boolean;
+  latency_ms?: number;
+  error?: string;
+}
+
 const defaultForm = (): NodeForm => ({
   hostname: '',
   host: '',
@@ -37,6 +44,7 @@ export default function NodeEditor({ clusterName, nodes, onChanged }: Props) {
   const [saving, setSaving] = useState(false);
   const [deletingHostname, setDeletingHostname] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [pingState, setPingState] = useState<Record<string, { loading: boolean; result?: PingResult }>>({});
 
   const handleAdd = async () => {
     if (!form.hostname || !form.host) {
@@ -85,12 +93,50 @@ export default function NodeEditor({ clusterName, nodes, onChanged }: Props) {
     }
   };
 
+  const handlePing = async (hostname: string) => {
+    setPingState(prev => ({ ...prev, [hostname]: { loading: true } }));
+    try {
+      const result = await nodesAPI.ping(clusterName, hostname) as PingResult;
+      setPingState(prev => ({ ...prev, [hostname]: { loading: false, result } }));
+    } catch (e: any) {
+      setPingState(prev => ({
+        ...prev,
+        [hostname]: {
+          loading: false,
+          result: { ok: false, error: e?.response?.data?.error || e.message || 'ping failed' },
+        },
+      }));
+    }
+  };
+
   const nodeColumns: ColumnDef<NodeRecord>[] = [
     { key: 'hostname', label: 'Hostname', render: (n) => <span className="font-mono text-db-text">{n.hostname}</span> },
     { key: 'host', label: 'Host', tdClassName: 'text-db-muted' },
     { key: 'port', label: 'Port', tdClassName: 'text-db-muted' },
     { key: 'proxysql_reader_weight', label: 'Weight', tdClassName: 'text-db-muted' },
     { key: 'is_backup_node', label: 'Backup', render: (n) => <span className="text-db-muted">{n.is_backup_node ? '✓' : ''}</span> },
+    {
+      key: 'ping', label: 'Connection',
+      render: (n) => {
+        const ps = pingState[n.hostname];
+        return (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => handlePing(n.hostname)}
+              disabled={ps?.loading}
+              className="text-xs text-db-accent hover:underline disabled:opacity-50"
+            >
+              {ps?.loading ? '…' : 'Test'}
+            </button>
+            {ps?.result && (
+              ps.result.ok
+                ? <span className="text-xs text-green-400 font-mono">{ps.result.latency_ms}ms</span>
+                : <span className="text-xs text-red-400 font-mono truncate max-w-[200px]" title={ps.result.error}>{ps.result.error}</span>
+            )}
+          </div>
+        );
+      },
+    },
     {
       key: 'remove', label: '',
       render: (n) => (

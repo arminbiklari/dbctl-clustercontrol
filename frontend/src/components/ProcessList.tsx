@@ -28,11 +28,12 @@ export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
   const nodes = clusterStatus?.nodes || [];
   const selectedHostname = hostname || nodes[0]?.hostname || '';
 
-  const { data: processData, refetch, isLoading } = useQuery({
+  const { data: processData, refetch, isLoading, isError, error } = useQuery({
     queryKey: ['processlist', cluster, selectedHostname],
     queryFn: () => processlistAPI.list(cluster, selectedHostname),
     enabled: !!cluster && !!selectedHostname,
     refetchInterval: autoRefresh ? 2000 : false,
+    retry: false,
   });
 
   const killMutation = useMutation({
@@ -94,6 +95,17 @@ export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
 
   return (
     <div className="space-y-4 p-4">
+      {isError && (
+        <div className="p-4 rounded-lg bg-db-surface border border-db-danger text-sm">
+          <strong className="text-db-danger">
+            {(error as any)?.response?.status === 503 ? 'Connection Error' : 'Error'}
+          </strong>
+          <p className="mt-1 text-db-muted font-mono text-xs break-all">
+            {(error as any)?.response?.data?.error ?? String(error)}
+          </p>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex items-center justify-between">
         <h2 className="text-xl font-bold text-gray-100">Process List</h2>
