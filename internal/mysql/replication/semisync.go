@@ -103,15 +103,8 @@ func detectSemiSyncReplicaNames(ctx context.Context, client *mysqlclient.NodeCli
 		return slaveNaming
 	}
 
-	// Neither active — try MariaDB/MySQL 8.0.26+ naming first.
-	client.ExecContext(ctx, `INSTALL PLUGIN rpl_semi_sync_replica SONAME 'semisync_replica.so'`) //nolint:errcheck
-	if isSemiSyncPluginActive(ctx, client, "rpl_semi_sync_replica") {
-		return replicaNaming
-	}
-
-	// Install may have failed silently (insufficient privilege, SO already registered,
-	// or different SO path). Use server version to choose naming before giving up:
-	// MariaDB and MySQL ≥ 8.0.26 both ship semisync_replica.so / rpl_semi_sync_replica.
+	// Neither active — use server version to decide naming (read-only probe, no install).
+	// MariaDB and MySQL ≥ 8.0.26 both use semisync_replica.so / rpl_semi_sync_replica.
 	if useReplicaNaming(ctx, client) {
 		return replicaNaming
 	}
@@ -176,6 +169,32 @@ func EnableSemiSyncMaster(ctx context.Context, client *mysqlclient.NodeClient, w
 	return nil
 }
 
+// temporarilyLiftReadOnly disables read_only and super_read_only on the node so that
+// INSTALL PLUGIN can write to mysql.plugin, then returns a restore func. Replicas run
+// with super_read_only=ON which silently blocks INSTALL PLUGIN even for SUPER users.
+// SET GLOBAL and replication control statements (STOP/START REPLICA) are not blocked.
+func temporarilyLiftReadOnly(ctx context.Context, client *mysqlclient.NodeClient) func() {
+	var superRO, ro int
+	client.QueryRowContext(ctx, `SELECT @@super_read_only`).Scan(&superRO) //nolint:errcheck
+	client.QueryRowContext(ctx, `SELECT @@read_only`).Scan(&ro)            //nolint:errcheck
+
+	if superRO == 1 {
+		client.ExecContext(ctx, `SET GLOBAL super_read_only = OFF`) //nolint:errcheck
+	}
+	if ro == 1 || superRO == 1 {
+		client.ExecContext(ctx, `SET GLOBAL read_only = OFF`) //nolint:errcheck
+	}
+
+	return func() {
+		if ro == 1 || superRO == 1 {
+			client.ExecContext(ctx, `SET GLOBAL read_only = ON`) //nolint:errcheck
+		}
+		if superRO == 1 {
+			client.ExecContext(ctx, `SET GLOBAL super_read_only = ON`) //nolint:errcheck
+		}
+	}
+}
+
 // EnableSemiSyncSlave installs the replica semi-sync plugin (idempotent) and enables it.
 // Handles both old MySQL slave naming and new MariaDB/MySQL 8.0.26+ replica naming.
 // Restarts the IO thread after enabling so the replica reconnects in semi-sync mode.
@@ -184,8 +203,13 @@ func EnableSemiSyncMaster(ctx context.Context, client *mysqlclient.NodeClient, w
 func EnableSemiSyncSlave(ctx context.Context, client *mysqlclient.NodeClient) error {
 	names := detectSemiSyncReplicaNames(ctx, client)
 
-	// Install if not already active (idempotent; "already exists" error is expected).
-	client.ExecContext(ctx, `INSTALL PLUGIN `+names.pluginName+` SONAME '`+names.soName+`'`) //nolint:errcheck
+	// Install only if not already active. Replicas run with super_read_only=ON which
+	// blocks INSTALL PLUGIN — lift it for the install, then restore.
+	if !isSemiSyncPluginActive(ctx, client, names.pluginName) {
+		restore := temporarilyLiftReadOnly(ctx, client)
+		client.ExecContext(ctx, `INSTALL PLUGIN `+names.pluginName+` SONAME '`+names.soName+`'`) //nolint:errcheck
+		restore()
+	}
 
 	if !isSemiSyncPluginActive(ctx, client, names.pluginName) {
 		return fmt.Errorf("semi-sync replica plugin could not be loaded (tried %s / %s) — ensure the plugin SO is installed on this node", names.pluginName, names.soName)
