@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation } from '@tanstack/react-query';
-import { clustersAPI, nodesAPI } from '@/api/endpoints';
+import { clustersAPI, nodesAPI, semiSyncAPI } from '@/api/endpoints';
 import type { InstanceStatus } from '@/types';
 import Search from '@mui/icons-material/Search';
 import MoreVert from '@mui/icons-material/MoreVert';
@@ -25,6 +25,16 @@ function NodeManagement({ cluster }: NodeManagementProps) {
   const [openMenuHostname, setOpenMenuHostname] = useState<string | null>(null);
   const [menuPos, setMenuPos] = useState<{ top: number; right: number } | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const { data: semiSyncNodes } = useQuery({
+    queryKey: ['semi-sync-status', cluster],
+    queryFn: () => semiSyncAPI.status(cluster),
+    refetchInterval: 60_000,
+    retry: false,
+  });
+  const semiSyncMap = Object.fromEntries(
+    (semiSyncNodes ?? []).map((n) => [n.hostname, n.status])
+  );
 
   const { data: status, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['cluster-status', cluster],
@@ -108,11 +118,22 @@ function NodeManagement({ cluster }: NodeManagementProps) {
     },
     {
       key: 'role', label: 'Role',
-      render: (n) => (
-        <span className={`px-2 py-1 rounded text-xs font-semibold ${n.is_master ? 'bg-db-accent bg-opacity-20 text-db-accent' : 'bg-db-muted bg-opacity-20 text-db-muted'}`}>
-          {n.is_master ? 'Master' : 'Replica'}
-        </span>
-      ),
+      render: (n) => {
+        const ss = semiSyncMap[n.hostname];
+        const semiSyncActive = ss && (ss.master_clients > 0 || ss.slave_enabled);
+        return (
+          <div className="flex items-center gap-1.5">
+            <span className={`px-2 py-1 rounded text-xs font-semibold ${n.is_master ? 'bg-db-accent bg-opacity-20 text-db-accent' : 'bg-db-muted bg-opacity-20 text-db-muted'}`}>
+              {n.is_master ? 'Master' : 'Replica'}
+            </span>
+            {semiSyncActive && (
+              <span className="px-1.5 py-0.5 rounded text-xs font-semibold bg-green-900 text-green-300" title="Semi-sync replication active">
+                SEMI-SYNC
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'status', label: 'Status',

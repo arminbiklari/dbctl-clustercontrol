@@ -1,6 +1,9 @@
 package queries
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Replication status queries — compatible with both MySQL 5.7 and 8.0.
 // The 8.0+ syntax uses REPLICA; the 5.7 syntax uses SLAVE.
@@ -73,6 +76,11 @@ const (
 	// WaitForReplication waits until the replica has applied all relay logs up to the given GTID.
 	// Use with Sprintf to fill in the GTID set.
 	WaitForReplicationFmt = `SELECT WAIT_FOR_EXECUTED_GTID_SET(%s, %d)`
+
+	// GTIDSubtract computes the set of transactions present in the first GTID set
+	// but absent from the second. Used for GTID gap analysis during emergency failover.
+	// Bind params: (master_gtid, replica_gtid).
+	GTIDSubtract = `SELECT GTID_SUBTRACT(?, ?)`
 )
 
 // ChangeReplicationSourceParams holds all parameters for a CHANGE REPLICATION SOURCE TO statement.
@@ -163,5 +171,8 @@ func BuildChangeMasterTo(p ChangeReplicationSourceParams) string {
 
 // WaitForReplication returns the SQL to wait for GTID set execution.
 func WaitForReplication(gtidSet string, timeoutSeconds int) string {
-	return fmt.Sprintf(WaitForReplicationFmt, fmt.Sprintf("%q", gtidSet), timeoutSeconds)
+	// Single-quote the GTID literal so it is not parsed as an identifier under
+	// sql_mode=ANSI_QUOTES; double any embedded single quote defensively.
+	escaped := strings.ReplaceAll(gtidSet, "'", "''")
+	return fmt.Sprintf(WaitForReplicationFmt, "'"+escaped+"'", timeoutSeconds)
 }

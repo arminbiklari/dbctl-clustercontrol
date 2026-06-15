@@ -149,6 +149,50 @@ export interface UserAccount {
   max_user_connections: number;
 }
 
+// Binlog checkpoints and GTID gap (replication improvement, phase 2)
+export interface BinlogCheckpoint {
+  id: number;
+  cluster_name: string;
+  node_hostname: string;
+  checkpoint_at: string;
+  gtid_executed: string;
+  binlog_file: string;
+  binlog_pos: number;
+}
+
+export interface GTIDGapResult {
+  candidate: string;
+  master_checkpoint_at?: string;
+  master_gtid: string;
+  candidate_gtid: string;
+  gap_gtids: string;
+  has_gap: boolean;
+}
+
+export interface SemiSyncStatus {
+  master_enabled: boolean;
+  slave_enabled: boolean;
+  master_clients: number;
+  wait_no_slave: boolean;
+  plugin_loaded: boolean;
+}
+
+export interface SemiSyncNodeStatus {
+  hostname: string;
+  status?: SemiSyncStatus;
+  error?: string;
+}
+
+export interface ChangeMasterRequest {
+  new_master?: string;
+  mode?: 'planned' | 'emergency';
+  skip_master_check?: boolean;
+  allow_backup_node?: boolean;
+  allow_data_node?: boolean;
+  wait_timeout?: number;
+  read_only_timeout_secs?: number;
+}
+
 // Replication
 export interface ReplicationCandidate {
   node_status?: InstanceStatus;

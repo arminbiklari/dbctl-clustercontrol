@@ -27,8 +27,9 @@ type Config struct {
 	Collector   CollectorConfig  `mapstructure:"collector"`
 	Audit       AuditConfig      `mapstructure:"audit"`
 	OIDC        OIDCConfig       `mapstructure:"oidc"`
-	AI          AIConfig         `mapstructure:"ai"`
-	Anomaly     AnomalyConfig    `mapstructure:"anomaly"`
+	AI          AIConfig          `mapstructure:"ai"`
+	Anomaly     AnomalyConfig     `mapstructure:"anomaly"`
+	Replication ReplicationConfig `mapstructure:"replication"`
 }
 
 // AnomalyConfig configures the Incident Radar: a statistical engine that learns a
@@ -155,6 +156,18 @@ type AuditConfig struct {
 	LogReads bool `mapstructure:"log_reads"`
 	// RetentionDays is how long audit entries are kept in PostgreSQL (default: 90).
 	RetentionDays int `mapstructure:"retention_days"`
+}
+
+// ReplicationConfig controls replication-management features.
+type ReplicationConfig struct {
+	// CheckpointEnabled registers the binlog_checkpoint SCHEDULER probe which
+	// snapshots the master's GTID position every CheckpointInterval. Used for
+	// GTID gap analysis during emergency failover. Default: true.
+	CheckpointEnabled bool `mapstructure:"checkpoint_enabled"`
+
+	// CheckpointInterval is how often the probe snapshots the master GTID.
+	// Default: 60s. History is retained for 2 hours.
+	CheckpointInterval string `mapstructure:"checkpoint_interval"`
 }
 
 // CollectorConfig configures the background metrics collector that snapshots

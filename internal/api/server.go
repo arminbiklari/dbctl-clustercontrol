@@ -218,6 +218,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		clusterH := handlers.NewClusterHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		metricsH := handlers.NewMetricsHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		binlogH := handlers.NewBinlogHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
+			semiSyncH := handlers.NewSemiSyncHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		nodeH := handlers.NewNodeHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
 		queryH := handlers.NewQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.Executor, deps.Log)
 		processlistH := handlers.NewProcessListHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
@@ -247,6 +248,10 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 				r.Get("/metrics", metricsH.GetMetrics)
 				r.With(dbaUp).Get("/binlog/status", binlogH.GetBinlogStatus)
 				r.With(dbaUp).Get("/binlog/events", binlogH.GetBinlogEvents)
+				r.With(dbaUp).Get("/binlog/checkpoints", binlogH.GetCheckpoints)
+				r.With(dbaUp).Get("/binlog/gtid-gap", binlogH.GetGTIDGap)
+				r.Get("/semi-sync/status", semiSyncH.GetStatus)
+				r.With(dbaUp).Post("/semi-sync/configure", semiSyncH.Configure)
 
 				r.Route("/nodes", func(r chi.Router) {
 					r.Get("/", clusterH.ListNodes)

@@ -6,6 +6,10 @@ import {
   ClusterMetrics,
   BinlogStatus,
   BinlogEvent,
+  BinlogCheckpoint,
+  GTIDGapResult,
+  SemiSyncNodeStatus,
+  ChangeMasterRequest,
   NodeDetail,
   NodeAction,
   UserAccount,
@@ -142,6 +146,22 @@ export const binlogAPI = {
     apiClient.get<{ events: BinlogEvent[]; total_count: number }>(
       `/clusters/${cluster}/binlog/events?limit=${limit}&offset=${offset}`
     ),
+  checkpoints: (cluster: string, hours: number = 2) =>
+    apiClient.get<BinlogCheckpoint[]>(`/clusters/${cluster}/binlog/checkpoints?hours=${hours}`),
+  gtidGap: (cluster: string, candidate: string) =>
+    apiClient.get<GTIDGapResult>(`/clusters/${cluster}/binlog/gtid-gap?candidate=${encodeURIComponent(candidate)}`),
+};
+
+// Semi-sync API
+export const semiSyncAPI = {
+  status: (cluster: string) =>
+    apiClient.get<SemiSyncNodeStatus[]>(`/clusters/${cluster}/semi-sync/status`),
+  configure: (cluster: string, masterHost: string, replicaHost: string, enabled: boolean) =>
+    apiClient.post(`/clusters/${cluster}/semi-sync/configure`, {
+      master_host: masterHost,
+      replica_host: replicaHost,
+      enabled,
+    }),
 };
 
 // Query Execution API
@@ -165,9 +185,9 @@ export const replicationAPI = {
     const raw = await apiClient.get<any[]>(`/clusters/${cluster}/replication/candidates`);
     return (raw ?? []).map(normalizeCandidate);
   },
-  changeMaster: (cluster: string, data: any) =>
+  changeMaster: (cluster: string, data: ChangeMasterRequest) =>
     apiClient.post<Job>(`/clusters/${cluster}/replication/change-master`, data),
-  changeMasterDryRun: (cluster: string, data: any) =>
+  changeMasterDryRun: (cluster: string, data: ChangeMasterRequest) =>
     apiClient.post<Job>(`/clusters/${cluster}/replication/change-master/dry-run`, data),
 };
 

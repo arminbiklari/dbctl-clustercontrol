@@ -19,7 +19,17 @@ type Manager struct {
 	factory  *mysqlclient.NodeClientFactory
 	replUser string
 	replPwd  []byte // replication user password — caller must zero after Manager use
+	mgmtUser string // management user for write-path ops (STOP/START REPLICA, SET GLOBAL)
+	mgmtPwd  []byte // falls back to replUser/replPwd when empty
+	ckpts    CheckpointReader // optional: last-master GTID history for emergency gap analysis
 	log      *logger.Logger
+}
+
+// CheckpointReader exposes the last recorded master GTID checkpoint for a cluster.
+// Implemented by store.ClusterRepo; kept minimal here to avoid pulling the full
+// repository interface into the cluster package.
+type CheckpointReader interface {
+	LatestBinlogCheckpoint(ctx context.Context, clusterName string) (*store.BinlogCheckpoint, error)
 }
 
 // NewManager creates a Manager for the given cluster.
@@ -37,6 +47,23 @@ func NewManager(
 		replPwd:  replPwd,
 		log:      log.WithCluster(cluster.Name),
 	}
+}
+
+// WithManagement sets management credentials used for write-path operations
+// (STOP REPLICA, RESET REPLICA ALL, SET GLOBAL, CHANGE REPLICATION SOURCE TO).
+// The management user must hold REPLICATION_SLAVE_ADMIN (MySQL 8.0+) or SUPER (5.7).
+func (m *Manager) WithManagement(user string, pwd []byte) *Manager {
+	m.mgmtUser = user
+	m.mgmtPwd = pwd
+	return m
+}
+
+// WithCheckpointStore wires the binlog-checkpoint reader used by emergency
+// failover to detect transactions that committed on the (now-dead) master but
+// never reached the promotion candidate. Optional — gap analysis is skipped when unset.
+func (m *Manager) WithCheckpointStore(r CheckpointReader) *Manager {
+	m.ckpts = r
+	return m
 }
 
 // InspectResult holds the collected status from all cluster nodes.
@@ -136,6 +163,26 @@ func (m *Manager) nodeByHostname(name string) (*store.Node, error) {
 // connectNode opens a fresh connection to a node using replication credentials.
 func (m *Manager) connectNode(ctx context.Context, node *store.Node) (*mysqlclient.NodeClient, error) {
 	return m.factory.Connect(ctx, nodeAddr(node), m.replUser, m.replPwd)
+}
+
+// connectNodeMgmt opens a connection using management credentials.
+// Falls back to replication credentials when WithManagement has not been called,
+// in which case the caller must ensure the replication user holds
+// REPLICATION_SLAVE_ADMIN (MySQL 8.0+) or SUPER (5.7).
+func (m *Manager) connectNodeMgmt(ctx context.Context, node *store.Node) (*mysqlclient.NodeClient, error) {
+	if m.mgmtUser != "" {
+		return m.factory.Connect(ctx, nodeAddr(node), m.mgmtUser, m.mgmtPwd)
+	}
+	return m.factory.Connect(ctx, nodeAddr(node), m.replUser, m.replPwd)
+}
+
+// mgmtWarning returns a non-empty detail string when management credentials
+// are absent, prompting operators to check the replication user's privileges.
+func (m *Manager) mgmtWarning() string {
+	if m.mgmtUser == "" {
+		return "management_user not set — falling back to replication_user; ensure REPLICATION_SLAVE_ADMIN privilege"
+	}
+	return ""
 }
 
 // nodeAddr converts a store.Node to a mysql.NodeAddr.

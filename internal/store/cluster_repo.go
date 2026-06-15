@@ -97,6 +97,14 @@ type ClusterRepo interface {
 	ListInnoDBSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*InnoDBSample, error)
 	ListMetricsHourly(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*MetricsHourlyBucket, error)
 
+	// Binlog checkpoints: master GTID state snapshots written by the
+	// binlog_checkpoint SCHEDULER probe (every 60s). Read by HTTP SERVER for
+	// GTID gap analysis during emergency failover planning.
+	InsertBinlogCheckpoint(ctx context.Context, cp *BinlogCheckpoint) error
+	LatestBinlogCheckpoint(ctx context.Context, clusterName string) (*BinlogCheckpoint, error)
+	ListBinlogCheckpoints(ctx context.Context, clusterName string, since time.Time) ([]*BinlogCheckpoint, error)
+	PruneBinlogCheckpoints(ctx context.Context, before time.Time) error
+
 	// Cross-process task trigger: HTTP SERVER requests, SCHEDULER claims.
 	RequestTaskTrigger(ctx context.Context, key string) error
 	ClaimTriggeredTasks(ctx context.Context) ([]string, error)

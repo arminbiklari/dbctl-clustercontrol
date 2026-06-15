@@ -95,6 +95,7 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 	sched.Register(scheduler.NewInnoDBHealthProbe(repo, parseDuration(cfg.Collector.InnoDBInterval, 30*time.Second), log))
 	sched.Register(scheduler.NewLockMonitorProbe(repo, parseDuration(cfg.Collector.LockMonitorInterval, 30*time.Second), log))
 	sched.Register(scheduler.NewReplicationLagProbe(repo, parseDuration(cfg.Collector.LagInterval, 15*time.Second), lagThreshold(cfg.Collector.LagThresholdSeconds), log))
+	sched.Register(scheduler.NewBinlogCheckpointProbe(repo, factory, credProvider, parseDuration(cfg.Replication.CheckpointInterval, 60*time.Second), log))
 	sched.Register(scheduler.NewSlowQueryProbe(repo, parseDuration(cfg.Collector.Interval, 5*time.Minute)))
 	sched.Register(scheduler.NewLongRunningQueryProbe(repo, parseDuration(cfg.Collector.LongQueryInterval, time.Minute), cfg.Collector.LongQueryThresholdSeconds))
 	sched.Register(scheduler.NewTableStatProbe(repo, schemaInterval))
