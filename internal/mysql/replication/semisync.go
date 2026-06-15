@@ -19,11 +19,13 @@ type SemiSyncStatus struct {
 }
 
 // GetSemiSyncStatus reads semi-sync variables and plugin state from the node.
+// Handles both old MySQL slave naming and new MariaDB/MySQL 8.0.26+ replica naming.
 func GetSemiSyncStatus(ctx context.Context, client *mysqlclient.NodeClient) (*SemiSyncStatus, error) {
 	rows, err := client.QueryContext(ctx, `
 		SHOW GLOBAL VARIABLES WHERE Variable_name IN (
 			'rpl_semi_sync_master_enabled',
 			'rpl_semi_sync_slave_enabled',
+			'rpl_semi_sync_replica_enabled',
 			'rpl_semi_sync_master_wait_no_slave',
 			'rpl_semi_sync_master_clients'
 		)`)
@@ -32,7 +34,7 @@ func GetSemiSyncStatus(ctx context.Context, client *mysqlclient.NodeClient) (*Se
 	}
 	defer rows.Close()
 
-	vars := make(map[string]string, 4)
+	vars := make(map[string]string, 5)
 	for rows.Next() {
 		var name, value string
 		if err := rows.Scan(&name, &value); err != nil {
@@ -46,18 +48,18 @@ func GetSemiSyncStatus(ctx context.Context, client *mysqlclient.NodeClient) (*Se
 
 	s := &SemiSyncStatus{
 		MasterEnabled: vars["rpl_semi_sync_master_enabled"] == "ON",
-		SlaveEnabled:  vars["rpl_semi_sync_slave_enabled"] == "ON",
+		SlaveEnabled:  vars["rpl_semi_sync_slave_enabled"] == "ON" || vars["rpl_semi_sync_replica_enabled"] == "ON",
 		WaitNoSlave:   vars["rpl_semi_sync_master_wait_no_slave"] == "ON",
 	}
 	if n, err := strconv.Atoi(vars["rpl_semi_sync_master_clients"]); err == nil {
 		s.MasterClients = n
 	}
 
-	// Check whether the plugin is active in information_schema.PLUGINS.
+	// Check whether any semi-sync plugin is active.
 	var pluginCount int
 	row := client.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM information_schema.PLUGINS
-		 WHERE PLUGIN_NAME IN ('rpl_semi_sync_master','rpl_semi_sync_slave')
+		 WHERE PLUGIN_NAME IN ('rpl_semi_sync_master','rpl_semi_sync_slave','rpl_semi_sync_replica')
 		   AND PLUGIN_STATUS = 'ACTIVE'`)
 	if err := row.Scan(&pluginCount); err == nil {
 		s.PluginLoaded = pluginCount > 0
@@ -77,6 +79,39 @@ func isSemiSyncPluginActive(ctx context.Context, client *mysqlclient.NodeClient,
 	return status == "ACTIVE"
 }
 
+// semiSyncReplicaNames holds the naming convention for the replica semi-sync plugin.
+// MariaDB and MySQL ≥8.0.26 use 'rpl_semi_sync_replica' / 'semisync_replica.so'.
+// MySQL ≤8.0.25 uses 'rpl_semi_sync_slave' / 'semisync_slave.so'.
+type semiSyncReplicaNames struct {
+	pluginName string
+	soName     string
+	enabledVar string
+}
+
+// detectSemiSyncReplicaNames probes the node to determine which semi-sync replica
+// plugin naming convention is in use. Returns the correct plugin/SO/variable names.
+func detectSemiSyncReplicaNames(ctx context.Context, client *mysqlclient.NodeClient) semiSyncReplicaNames {
+	replicaNaming := semiSyncReplicaNames{"rpl_semi_sync_replica", "semisync_replica.so", "rpl_semi_sync_replica_enabled"}
+	slaveNaming := semiSyncReplicaNames{"rpl_semi_sync_slave", "semisync_slave.so", "rpl_semi_sync_slave_enabled"}
+
+	// If already active, use that naming without attempting install.
+	if isSemiSyncPluginActive(ctx, client, "rpl_semi_sync_replica") {
+		return replicaNaming
+	}
+	if isSemiSyncPluginActive(ctx, client, "rpl_semi_sync_slave") {
+		return slaveNaming
+	}
+
+	// Neither active — try MariaDB/MySQL 8.0.26+ naming first.
+	client.ExecContext(ctx, `INSTALL PLUGIN rpl_semi_sync_replica SONAME 'semisync_replica.so'`) //nolint:errcheck
+	if isSemiSyncPluginActive(ctx, client, "rpl_semi_sync_replica") {
+		return replicaNaming
+	}
+
+	// Fall back to old MySQL slave naming.
+	return slaveNaming
+}
+
 // EnableSemiSyncMaster installs the master semi-sync plugin (idempotent) and enables it.
 // waitNoSlave=false means "fall back to async when no semi-sync replica is connected",
 // which is the safe production default — writes are never blocked by a missing replica.
@@ -85,12 +120,13 @@ func EnableSemiSyncMaster(ctx context.Context, client *mysqlclient.NodeClient, w
 	client.ExecContext(ctx, `INSTALL PLUGIN rpl_semi_sync_master SONAME 'semisync_master.so'`) //nolint:errcheck
 
 	if !isSemiSyncPluginActive(ctx, client, "rpl_semi_sync_master") {
-		return fmt.Errorf("semi-sync master plugin could not be loaded — install semisync_master.so on this node")
+		return fmt.Errorf("semi-sync master plugin could not be loaded — ensure semisync_master.so is installed on this node")
 	}
 
 	if _, err := client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_master_enabled = ON`); err != nil {
 		return fmt.Errorf("SET GLOBAL rpl_semi_sync_master_enabled=ON: %w", err)
 	}
+
 	noSlaveVal := "OFF"
 	if waitNoSlave {
 		noSlaveVal = "ON"
@@ -98,23 +134,42 @@ func EnableSemiSyncMaster(ctx context.Context, client *mysqlclient.NodeClient, w
 	if _, err := client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_master_wait_no_slave = `+noSlaveVal); err != nil {
 		return fmt.Errorf("SET GLOBAL rpl_semi_sync_master_wait_no_slave: %w", err)
 	}
+
+	// Best-effort tuning: wait for exactly 1 replica ACK, fall back to async after 1s.
+	client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_master_wait_for_slave_count = 1`) //nolint:errcheck
+	client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_master_timeout = 1000`)           //nolint:errcheck
+
 	return nil
 }
 
-// EnableSemiSyncSlave installs the slave semi-sync plugin (idempotent) and enables it.
+// EnableSemiSyncSlave installs the replica semi-sync plugin (idempotent) and enables it.
+// Handles both old MySQL slave naming and new MariaDB/MySQL 8.0.26+ replica naming.
+// Restarts the IO thread after enabling so the replica reconnects in semi-sync mode.
 // Returns an error if the plugin cannot be loaded — callers must treat this as fatal
 // for planned switchover to guarantee data consistency.
 func EnableSemiSyncSlave(ctx context.Context, client *mysqlclient.NodeClient) error {
-	// INSTALL PLUGIN is idempotent; "already exists" error is expected and ignored.
-	client.ExecContext(ctx, `INSTALL PLUGIN rpl_semi_sync_slave SONAME 'semisync_slave.so'`) //nolint:errcheck
+	names := detectSemiSyncReplicaNames(ctx, client)
 
-	if !isSemiSyncPluginActive(ctx, client, "rpl_semi_sync_slave") {
-		return fmt.Errorf("semi-sync slave plugin could not be loaded — install semisync_slave.so on this node")
+	// Install if not already active (idempotent; "already exists" error is expected).
+	client.ExecContext(ctx, `INSTALL PLUGIN `+names.pluginName+` SONAME '`+names.soName+`'`) //nolint:errcheck
+
+	if !isSemiSyncPluginActive(ctx, client, names.pluginName) {
+		return fmt.Errorf("semi-sync replica plugin could not be loaded (tried %s / %s) — ensure the plugin SO is installed on this node", names.pluginName, names.soName)
 	}
 
-	if _, err := client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_slave_enabled = ON`); err != nil {
-		return fmt.Errorf("SET GLOBAL rpl_semi_sync_slave_enabled=ON: %w", err)
+	if _, err := client.ExecContext(ctx, `SET GLOBAL `+names.enabledVar+` = ON`); err != nil {
+		return fmt.Errorf("SET GLOBAL %s=ON: %w", names.enabledVar, err)
 	}
+
+	// Restart IO thread so the replica reconnects and completes the semi-sync handshake
+	// with the master. Without this, Rpl_semi_sync_master_clients stays 0.
+	if _, err := client.ExecContext(ctx, `STOP REPLICA IO_THREAD`); err != nil {
+		client.ExecContext(ctx, `STOP SLAVE IO_THREAD`) //nolint:errcheck
+	}
+	if _, err := client.ExecContext(ctx, `START REPLICA IO_THREAD`); err != nil {
+		client.ExecContext(ctx, `START SLAVE IO_THREAD`) //nolint:errcheck
+	}
+
 	return nil
 }
 
@@ -144,9 +199,10 @@ func ValidateSemiSyncConnected(ctx context.Context, masterClient *mysqlclient.No
 	return fmt.Errorf("no semi-sync replica connected to master after %s — replica did not acknowledge semi-sync handshake", timeout)
 }
 
-// DisableSemiSync turns off both master and slave semi-sync plugins on the node.
-// Called after planned failover to leave the old master in async mode.
+// DisableSemiSync turns off semi-sync on the node (all naming variants).
+// Called after planned failover to leave nodes in async mode.
 func DisableSemiSync(ctx context.Context, client *mysqlclient.NodeClient) {
-	client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_master_enabled = OFF`) //nolint:errcheck
-	client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_slave_enabled = OFF`)  //nolint:errcheck
+	client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_master_enabled = OFF`)  //nolint:errcheck
+	client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_slave_enabled = OFF`)   //nolint:errcheck
+	client.ExecContext(ctx, `SET GLOBAL rpl_semi_sync_replica_enabled = OFF`) //nolint:errcheck
 }
