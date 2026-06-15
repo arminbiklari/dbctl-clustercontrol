@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
@@ -108,8 +109,41 @@ func detectSemiSyncReplicaNames(ctx context.Context, client *mysqlclient.NodeCli
 		return replicaNaming
 	}
 
-	// Fall back to old MySQL slave naming.
+	// Install may have failed silently (insufficient privilege, SO already registered,
+	// or different SO path). Use server version to choose naming before giving up:
+	// MariaDB and MySQL ≥ 8.0.26 both ship semisync_replica.so / rpl_semi_sync_replica.
+	if useReplicaNaming(ctx, client) {
+		return replicaNaming
+	}
 	return slaveNaming
+}
+
+// useReplicaNaming returns true when the server is MariaDB (any version) or MySQL ≥ 8.0.26.
+// Both use the rpl_semi_sync_replica / semisync_replica.so naming convention.
+func useReplicaNaming(ctx context.Context, client *mysqlclient.NodeClient) bool {
+	var v string
+	if err := client.QueryRowContext(ctx, `SELECT @@VERSION`).Scan(&v); err != nil {
+		return false
+	}
+	lower := strings.ToLower(v)
+	if strings.Contains(lower, "mariadb") {
+		return true
+	}
+	// MySQL: replica naming introduced in 8.0.26.
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return false
+	}
+	major, _ := strconv.Atoi(parts[0])
+	minor, _ := strconv.Atoi(parts[1])
+	if major > 8 || (major == 8 && minor >= 1) {
+		return true
+	}
+	if major == 8 && minor == 0 && len(parts) >= 3 {
+		patch, _ := strconv.Atoi(strings.SplitN(parts[2], "-", 2)[0])
+		return patch >= 26
+	}
+	return false
 }
 
 // EnableSemiSyncMaster installs the master semi-sync plugin (idempotent) and enables it.
