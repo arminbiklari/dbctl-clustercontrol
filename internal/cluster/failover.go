@@ -125,14 +125,8 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 		addStep("identify_master", "", true, nil, "no reachable master found (failover scenario)")
 	}
 
-	// ── Mode-specific pre-promotion steps ─────────────────────────────────
-	switch mode {
-	case FailoverPlanned:
-		if err := m.plannedPrePromotion(ctx, &opts, currentMaster, inspection, addStep); err != nil {
-			return result, err
-		}
-
-	default: // emergency
+	// ── Emergency mode: master must be unreachable. Check before promotion work. ──
+	if mode == FailoverEmergency {
 		opLog.Step(3, "check_master_availability", "verifying master is unreachable")
 		if currentMaster != nil && currentMaster.Reachable {
 			e := fmt.Errorf(
@@ -178,6 +172,16 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 	newMasterNode, err := m.nodeByHostname(best.NodeStatus.Hostname)
 	if err != nil {
 		return result, fmt.Errorf("step select_new_master: %w", err)
+	}
+
+	// ── Planned mode: prepare the SELECTED node for promotion ──────────────
+	// Runs AFTER selection so semi-sync and the read-only catch-up wait target
+	// the exact node that will be promoted. Otherwise we could fully sync one
+	// replica but promote a different, less-caught-up one → silent data loss.
+	if mode == FailoverPlanned {
+		if err := m.plannedPrePromotion(ctx, &opts, currentMaster, newMasterNode, addStep); err != nil {
+			return result, err
+		}
 	}
 
 	// ── Step: gtid_gap_check (emergency only) ─────────────────────────────
@@ -320,13 +324,15 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 }
 
 // plannedPrePromotion runs the pre-promotion steps specific to planned switchover.
-// It validates the master is reachable, enables semi-sync, sets read_only, and
-// waits for the candidate replica to fully catch up before promotion proceeds.
+// It validates the master is reachable, enables semi-sync on master + the selected
+// candidate, sets read_only, and waits for that candidate to fully catch up before
+// promotion proceeds. The candidate MUST be the node that will actually be promoted
+// so the catch-up guarantee applies to the right node.
 func (m *Manager) plannedPrePromotion(
 	ctx context.Context,
 	opts *ChangeMasterOptions,
 	currentMaster *replication.NodeStatus,
-	inspection *InspectResult,
+	candidateNode *store.Node,
 	addStep func(name, target string, ok bool, err error, detail string),
 ) error {
 	// Step: validate_master_reachable
@@ -342,18 +348,8 @@ func (m *Manager) plannedPrePromotion(
 		return err
 	}
 
-	// Step: semi_sync_configure — enable semi-sync on master and preferred candidate.
-	// Determine candidate hostname early (use PreferredMaster hint if set).
-	candidateHostname := opts.PreferredMaster
-	if candidateHostname == "" {
-		// Pick the first reachable non-master node as the semi-sync target.
-		for _, ni := range inspection.Nodes {
-			if ni.Node.Hostname != currentMaster.Hostname && ni.ConnectError == "" {
-				candidateHostname = ni.Node.Hostname
-				break
-			}
-		}
-	}
+	// Semi-sync + catch-up wait target the already-selected promotion candidate.
+	candidateHostname := candidateNode.Hostname
 
 	semiSyncDetail := "semi-sync not configured (dry-run or no candidate)"
 	if !opts.DryRun && candidateHostname != "" {
@@ -374,12 +370,6 @@ func (m *Manager) plannedPrePromotion(
 		masterClient.Close()
 
 		// Enable semi-sync slave on candidate — fatal on failure.
-		candidateNode, lookupErr := m.nodeByHostname(candidateHostname)
-		if lookupErr != nil {
-			e := fmt.Errorf("candidate node lookup: %w", lookupErr)
-			addStep("semi_sync_configure", candidateHostname, false, e, "")
-			return e
-		}
 		candidateClient, connErr := m.connectNodeMgmt(ctx, candidateNode)
 		if connErr != nil {
 			e := fmt.Errorf("connect to candidate for semi-sync: %w", connErr)
@@ -443,10 +433,7 @@ func (m *Manager) plannedPrePromotion(
 	}
 	syncDetail := "skipped (dry-run)"
 	if !opts.DryRun && candidateHostname != "" {
-		candidateNode, err := m.nodeByHostname(candidateHostname)
-		if err != nil {
-			syncDetail = "candidate node not found: " + err.Error()
-		} else {
+		{
 			// Re-fetch the master's executed GTID set AFTER read_only so we wait for the
 			// true final position. The inspect-time snapshot is stale — writes may have
 			// committed between collect_status and set_master_read_only.
