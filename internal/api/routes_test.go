@@ -272,6 +272,18 @@ func (stubRepo) DeleteAIScoresBefore(ctx context.Context, cutoff time.Time) (int
 }
 func (stubRepo) RequestTaskTrigger(ctx context.Context, key string) error  { return nil }
 func (stubRepo) ClaimTriggeredTasks(ctx context.Context) ([]string, error) { return nil, nil }
+func (stubRepo) InsertBinlogCheckpoint(ctx context.Context, cp *store.BinlogCheckpoint) error {
+	return nil
+}
+func (stubRepo) LatestBinlogCheckpoint(ctx context.Context, clusterName string) (*store.BinlogCheckpoint, error) {
+	return nil, store.ErrNotFound
+}
+func (stubRepo) ListBinlogCheckpoints(ctx context.Context, clusterName string, since time.Time) ([]*store.BinlogCheckpoint, error) {
+	return nil, nil
+}
+func (stubRepo) PruneBinlogCheckpoints(ctx context.Context, before time.Time) error {
+	return nil
+}
 
 // stubCreds always returns ErrNotFound — ensures credential errors don't panic.
 type stubCreds struct{}
