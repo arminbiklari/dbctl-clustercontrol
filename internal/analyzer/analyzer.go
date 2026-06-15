@@ -186,6 +186,14 @@ func (a *Analyzer) AnalyzeNode(ctx context.Context, clusterName, nodeHostname, d
 	}
 	a.persistMeta(ctx, clusterName, nodeHostname, hostMetrics, pmmStatus)
 
+	// Server configuration snapshot for the Smart Advisor (best-effort).
+	if cfgJSON := a.collectServerConfig(ctx, client); cfgJSON != nil {
+		if err := a.store.UpsertServerConfig(ctx, clusterName, nodeHostname, cfgJSON); err != nil {
+			a.log.Warn().Err(err).Str("cluster", clusterName).Str("node", nodeHostname).
+				Msg("analyzer: failed to persist server config")
+		}
+	}
+
 	return recs, hostMetrics, pmmStatus, nil
 }
 

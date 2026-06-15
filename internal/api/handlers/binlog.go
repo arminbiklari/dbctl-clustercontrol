@@ -238,3 +238,133 @@ func (h *BinlogHandler) GetBinlogEvents(w http.ResponseWriter, r *http.Request) 
 
 	respondOK(w, binlogEventsResponse{Events: events, TotalCount: len(events)})
 }
+
+// GetCheckpoints returns the last N hours of master GTID checkpoints for the cluster.
+// Query param: hours (default 2, max 2).
+func (h *BinlogHandler) GetCheckpoints(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	if _, err := h.repo.Get(r.Context(), clusterName); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "cluster not found: "+clusterName)
+			return
+		}
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	hours := 2
+	if h2, err := strconv.Atoi(r.URL.Query().Get("hours")); err == nil && h2 > 0 && h2 <= 2 {
+		hours = h2
+	}
+	since := time.Now().Add(-time.Duration(hours) * time.Hour)
+
+	checkpoints, err := h.repo.ListBinlogCheckpoints(r.Context(), clusterName, since)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if checkpoints == nil {
+		checkpoints = []*store.BinlogCheckpoint{}
+	}
+	respondOK(w, checkpoints)
+}
+
+type gtidGapResponse struct {
+	Candidate         string    `json:"candidate"`
+	MasterCheckpointAt *time.Time `json:"master_checkpoint_at,omitempty"`
+	MasterGTID        string    `json:"master_gtid"`
+	CandidateGTID     string    `json:"candidate_gtid"`
+	GapGTIDs          string    `json:"gap_gtids"`
+	HasGap            bool      `json:"has_gap"`
+}
+
+// GetGTIDGap computes the GTID gap between the latest stored master checkpoint
+// and a candidate replica's current executed GTID set. The gap represents
+// transactions committed on the master but not yet applied by the candidate.
+// Query param: candidate (hostname, required).
+func (h *BinlogHandler) GetGTIDGap(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	candidate := r.URL.Query().Get("candidate")
+	if candidate == "" {
+		respondError(w, http.StatusBadRequest, "candidate query param required")
+		return
+	}
+
+	c, err := h.repo.Get(r.Context(), clusterName)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			respondError(w, http.StatusNotFound, "cluster not found: "+clusterName)
+			return
+		}
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// Find candidate node.
+	var candidateNode *store.Node
+	for _, n := range c.Nodes {
+		if n.Hostname == candidate {
+			candidateNode = n
+			break
+		}
+	}
+	if candidateNode == nil {
+		respondError(w, http.StatusNotFound, "candidate node not found: "+candidate)
+		return
+	}
+
+	// Fetch latest master GTID from checkpoint store.
+	checkpoint, err := h.repo.LatestBinlogCheckpoint(r.Context(), clusterName)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "no binlog checkpoint available — binlog_checkpoint probe may not be running")
+		return
+	}
+
+	// Connect to candidate to get its current executed GTID set.
+	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+		return
+	}
+	defer credentials.ZeroBytes(replPwd)
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+
+	client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
+		Hostname: candidateNode.Hostname,
+		Host:     candidateNode.Host,
+		Port:     candidateNode.Port,
+	}, replUser, replPwd)
+	if err != nil {
+		respondError(w, http.StatusServiceUnavailable, "could not connect to candidate: "+err.Error())
+		return
+	}
+	defer client.Close()
+
+	// Read candidate's executed GTID set.
+	var candidateGTID string
+	if err := client.QueryRowContext(ctx, "SELECT @@gtid_executed").Scan(&candidateGTID); err != nil {
+		respondError(w, http.StatusInternalServerError, "could not read candidate GTID: "+err.Error())
+		return
+	}
+
+	// Compute gap via GTID_SUBTRACT.
+	var gap string
+	if checkpoint.GTIDExecuted != "" {
+		if err := client.QueryRowContext(ctx, "SELECT GTID_SUBTRACT(?, ?)",
+			checkpoint.GTIDExecuted, candidateGTID).Scan(&gap); err != nil {
+			h.log.Warn().Err(err).Msg("GTID_SUBTRACT failed")
+		}
+	}
+
+	at := checkpoint.CheckpointAt
+	respondOK(w, gtidGapResponse{
+		Candidate:          candidate,
+		MasterCheckpointAt: &at,
+		MasterGTID:         checkpoint.GTIDExecuted,
+		CandidateGTID:      candidateGTID,
+		GapGTIDs:           gap,
+		HasGap:             gap != "",
+	})
+}

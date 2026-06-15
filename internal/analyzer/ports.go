@@ -49,6 +49,9 @@ type RecommendationWriter interface {
 	DeleteRecommendationsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	// UpsertAdvisorMeta persists PMM host-metrics + status JSON blobs for a node.
 	UpsertAdvisorMeta(ctx context.Context, clusterName, nodeHostname string, hostMetrics, pmmStatus []byte) error
+	// UpsertServerConfig persists the server-configuration snapshot (tuning
+	// variables + usage counters) consumed by the Smart Advisor.
+	UpsertServerConfig(ctx context.Context, clusterName, nodeHostname string, serverConfig []byte) error
 }
 
 // AnalyzerStore combines read and write access for the analyzer subprocess.

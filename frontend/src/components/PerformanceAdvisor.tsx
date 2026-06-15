@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { advisorAPI, clustersAPI } from '@/api/endpoints';
 import type { Recommendation, Severity, HostMetrics, PMMStatus } from '@/types';
 import QueryAnalyzer from './QueryAnalyzer';
+import AIAdvisor from './AIAdvisor';
 
 interface PerformanceAdvisorProps {
   cluster: string;
@@ -160,7 +161,7 @@ function RecCard({ rec }: { rec: Recommendation }) {
   );
 }
 
-type AdvisorTab = 'recommendations' | 'query-analytics';
+type AdvisorTab = 'recommendations' | 'query-analytics' | 'ai-advisor';
 
 export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster }) => {
   const [activeTab, setActiveTab] = useState<AdvisorTab>('recommendations');
@@ -286,6 +287,7 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
         {([
           { key: 'recommendations', label: 'Recommendations' },
           { key: 'query-analytics', label: 'Query Analytics' },
+          { key: 'ai-advisor', label: 'Smart Advisor' },
         ] as { key: AdvisorTab; label: string }[]).map(tab => (
           <button
             key={tab.key}
@@ -304,6 +306,17 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
       {activeTab === 'query-analytics' && (
         <div className="flex-1 overflow-hidden flex flex-col">
           <QueryAnalyzer
+            cluster={cluster}
+            hostname={selectedHostname}
+            nodes={nodes}
+            onHostnameChange={setHostname}
+          />
+        </div>
+      )}
+
+      {activeTab === 'ai-advisor' && (
+        <div className="flex-1 overflow-y-auto flex flex-col">
+          <AIAdvisor
             cluster={cluster}
             hostname={selectedHostname}
             nodes={nodes}

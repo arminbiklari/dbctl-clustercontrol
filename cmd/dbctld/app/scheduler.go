@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/ai"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/scheduler"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
@@ -94,12 +95,39 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 	sched.Register(scheduler.NewInnoDBHealthProbe(repo, parseDuration(cfg.Collector.InnoDBInterval, 30*time.Second), log))
 	sched.Register(scheduler.NewLockMonitorProbe(repo, parseDuration(cfg.Collector.LockMonitorInterval, 30*time.Second), log))
 	sched.Register(scheduler.NewReplicationLagProbe(repo, parseDuration(cfg.Collector.LagInterval, 15*time.Second), lagThreshold(cfg.Collector.LagThresholdSeconds), log))
+	sched.Register(scheduler.NewBinlogCheckpointProbe(repo, factory, credProvider, parseDuration(cfg.Replication.CheckpointInterval, 60*time.Second), log))
 	sched.Register(scheduler.NewSlowQueryProbe(repo, parseDuration(cfg.Collector.Interval, 5*time.Minute)))
 	sched.Register(scheduler.NewLongRunningQueryProbe(repo, parseDuration(cfg.Collector.LongQueryInterval, time.Minute), cfg.Collector.LongQueryThresholdSeconds))
 	sched.Register(scheduler.NewTableStatProbe(repo, schemaInterval))
 	sched.Register(scheduler.NewIndexUsageProbe(repo, schemaInterval))
 	sched.Register(scheduler.NewQueryAnalyticsProbe(repo, parseDuration(cfg.Collector.QueryAnalyticsInterval, 5*time.Minute), log))
 	sched.Register(scheduler.NewPMMCollectorProbe(repo, cipher, parseDuration(cfg.Collector.PMMInterval, 5*time.Minute), log))
+
+	// Smart Performance Advisor scoring (phase 2). Only registered when AI and the
+	// score job are both enabled; the probe periodically asks the LLM for a 0-100
+	// score per node and persists it for the statistics page.
+	if cfg.AI.Enabled && cfg.AI.ScoreEnabled {
+		if aiAdvisor := buildAIAdvisor(cfg, repo, log); aiAdvisor != nil {
+			sched.Register(scheduler.NewAIScoreProbe(aiAdvisor, repo, parseDuration(cfg.AI.ScoreInterval, time.Hour), log))
+		}
+	}
+
+	// Incident Radar (anomaly detection). Detection is statistical and always runs
+	// when enabled; the LLM incident assessment is attached only when AI is enabled
+	// and assess_enabled is set.
+	if cfg.Anomaly.Enabled {
+		var assessAdvisor *ai.Advisor
+		if cfg.AI.Enabled && cfg.Anomaly.AssessEnabled {
+			assessAdvisor = buildAIAdvisor(cfg, repo, log)
+		}
+		sched.Register(scheduler.NewAnomalyScanProbe(
+			repo, assessAdvisor,
+			cfg.Anomaly.BaselineDays,
+			parseDuration(cfg.Anomaly.AssessCooldown, 30*time.Minute),
+			parseDuration(cfg.Anomaly.ScanInterval, 10*time.Minute),
+			log,
+		))
+	}
 
 	for _, t := range scheduler.NewCleanupTasks(repo, scheduler.CleanupConfig{
 		RetentionDays:    cfg.Collector.RetentionDays,

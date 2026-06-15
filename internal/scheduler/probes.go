@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 	"time"
 
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
@@ -23,7 +24,11 @@ type clusterPollProbe struct {
 	interval time.Duration
 	log      *logger.Logger
 
-	// delta tracking for accurate per-interval QPS (keyed by node hostname)
+	// delta tracking for accurate per-interval QPS. RunNode is invoked from
+	// concurrent per-node goroutines (errgroup in runNodeCollectors), so these
+	// maps are guarded by mu. Keyed by "cluster/hostname" to avoid collisions
+	// between same-named nodes in different clusters.
+	mu          sync.Mutex
 	prevQueries map[string]int64
 	prevAt      map[string]time.Time
 }
@@ -37,6 +42,24 @@ func NewClusterPollProbe(repo store.ClusterRepo, interval time.Duration, log *lo
 		prevQueries: make(map[string]int64),
 		prevAt:      make(map[string]time.Time),
 	}
+}
+
+// qpsDelta records the latest Queries counter for key and returns the QPS since
+// the previous sample, or nil when there is no prior sample or the counter reset.
+// Safe for concurrent callers (RunNode runs one goroutine per node).
+func (p *clusterPollProbe) qpsDelta(key string, cur int64, at time.Time) *float64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var qps *float64
+	if prev, hasPrev := p.prevQueries[key]; hasPrev {
+		if elapsed := at.Sub(p.prevAt[key]).Seconds(); elapsed > 0 && cur >= prev {
+			v := float64(cur-prev) / elapsed
+			qps = &v
+		}
+	}
+	p.prevQueries[key] = cur
+	p.prevAt[key] = at
+	return qps
 }
 
 func (p *clusterPollProbe) Key() string         { return "cluster_poll" }
@@ -103,15 +126,7 @@ func (p *clusterPollProbe) RunNode(ctx context.Context, run *Run, clusterName st
 		// Use Queries (includes replicated SQL thread) for QPS, computed as
 		// delta between consecutive polls so it reflects current throughput.
 		if cur, ok := stats["Queries"]; ok {
-			if prev, hasPrev := p.prevQueries[node.Hostname]; hasPrev {
-				elapsed := at.Sub(p.prevAt[node.Hostname]).Seconds()
-				if elapsed > 0 && cur >= prev {
-					qps := float64(cur-prev) / elapsed
-					ms.QPS = &qps
-				}
-			}
-			p.prevQueries[node.Hostname] = cur
-			p.prevAt[node.Hostname] = at
+			ms.QPS = p.qpsDelta(clusterName+"/"+node.Hostname, cur, at)
 		}
 		gotMetrics = true
 	} else {
@@ -570,10 +585,13 @@ type lockSnapshotInserter interface {
 // information_schema.INNODB_LOCK_WAITS on MySQL 5.7 / MariaDB 10.x. Uses the
 // management credential because performance_schema requires PROCESS privilege.
 type lockMonitorProbe struct {
-	repo          lockSnapshotInserter
-	interval      time.Duration
-	log           *logger.Logger
-	prevDeadlocks map[string]int64 // hostname → last Innodb_deadlocks value
+	repo     lockSnapshotInserter
+	interval time.Duration
+	log      *logger.Logger
+	// prevDeadlocks tracks last Innodb_deadlocks per "cluster/hostname".
+	// RunNode runs from concurrent per-node goroutines, so mu guards the map.
+	mu            sync.Mutex
+	prevDeadlocks map[string]int64
 }
 
 // NewLockMonitorProbe collects lock wait state and deadlock deltas on interval.
@@ -585,6 +603,21 @@ func NewLockMonitorProbe(repo lockSnapshotInserter, interval time.Duration, log 
 		log:           log,
 		prevDeadlocks: make(map[string]int64),
 	}
+}
+
+// deadlockDelta records the latest Innodb_deadlocks counter for key and returns
+// the delta since the previous sample, or nil when there is no prior sample or
+// the counter reset. Safe for concurrent callers (one goroutine per node).
+func (p *lockMonitorProbe) deadlockDelta(key string, cur int64) *int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var delta *int64
+	if prev, hasPrev := p.prevDeadlocks[key]; hasPrev && cur >= prev {
+		d := cur - prev
+		delta = &d
+	}
+	p.prevDeadlocks[key] = cur
+	return delta
 }
 
 func (p *lockMonitorProbe) Key() string         { return "lock_monitor" }
@@ -610,11 +643,7 @@ func (p *lockMonitorProbe) RunNode(ctx context.Context, run *Run, clusterName st
 	// Deadlock delta (uses the same ShowInnoDBMetrics path as innodb_health).
 	if stats, err := fetchGlobalStatus(ctx, client, queries.ShowInnoDBMetrics); err == nil {
 		if cur, ok := stats["Innodb_deadlocks"]; ok {
-			if prev, hasPrev := p.prevDeadlocks[node.Hostname]; hasPrev && cur >= prev {
-				delta := cur - prev
-				snap.DeadlocksDelta = &delta
-			}
-			p.prevDeadlocks[node.Hostname] = cur
+			snap.DeadlocksDelta = p.deadlockDelta(clusterName+"/"+node.Hostname, cur)
 		}
 	}
 

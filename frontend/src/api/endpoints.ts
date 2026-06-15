@@ -6,6 +6,10 @@ import {
   ClusterMetrics,
   BinlogStatus,
   BinlogEvent,
+  BinlogCheckpoint,
+  GTIDGapResult,
+  SemiSyncNodeStatus,
+  ChangeMasterRequest,
   NodeDetail,
   NodeAction,
   UserAccount,
@@ -27,6 +31,10 @@ import {
   VariableChange,
   TableStatSnapshot,
   AdvisorResponse,
+  AITopic,
+  AIAdviceResponse,
+  AIScoreResponse,
+  AnomaliesResponse,
   AdvisorSettings,
   PMMSettings,
   PMMSettingsUpdate,
@@ -138,6 +146,22 @@ export const binlogAPI = {
     apiClient.get<{ events: BinlogEvent[]; total_count: number }>(
       `/clusters/${cluster}/binlog/events?limit=${limit}&offset=${offset}`
     ),
+  checkpoints: (cluster: string, hours: number = 2) =>
+    apiClient.get<BinlogCheckpoint[]>(`/clusters/${cluster}/binlog/checkpoints?hours=${hours}`),
+  gtidGap: (cluster: string, candidate: string) =>
+    apiClient.get<GTIDGapResult>(`/clusters/${cluster}/binlog/gtid-gap?candidate=${encodeURIComponent(candidate)}`),
+};
+
+// Semi-sync API
+export const semiSyncAPI = {
+  status: (cluster: string) =>
+    apiClient.get<SemiSyncNodeStatus[]>(`/clusters/${cluster}/semi-sync/status`),
+  configure: (cluster: string, masterHost: string, replicaHost: string, enabled: boolean) =>
+    apiClient.post(`/clusters/${cluster}/semi-sync/configure`, {
+      master_host: masterHost,
+      replica_host: replicaHost,
+      enabled,
+    }),
 };
 
 // Query Execution API
@@ -161,9 +185,9 @@ export const replicationAPI = {
     const raw = await apiClient.get<any[]>(`/clusters/${cluster}/replication/candidates`);
     return (raw ?? []).map(normalizeCandidate);
   },
-  changeMaster: (cluster: string, data: any) =>
+  changeMaster: (cluster: string, data: ChangeMasterRequest) =>
     apiClient.post<Job>(`/clusters/${cluster}/replication/change-master`, data),
-  changeMasterDryRun: (cluster: string, data: any) =>
+  changeMasterDryRun: (cluster: string, data: ChangeMasterRequest) =>
     apiClient.post<Job>(`/clusters/${cluster}/replication/change-master/dry-run`, data),
 };
 
@@ -461,6 +485,22 @@ export const advisorAPI = {
       `/clusters/${cluster}/nodes/${hostname}/advisor${params.toString() ? '?' + params.toString() : ''}`
     );
   },
+};
+
+// Smart Performance Advisor (AI-powered, phase 2)
+export const aiAdvisorAPI = {
+  // AI advice can take 1-3 minutes on slow local models (Ollama, freellmapi).
+  // Override the global 30s axios timeout with 3 minutes for this call only.
+  getAdvice: (cluster: string, hostname: string, topic: AITopic) =>
+    apiClient.post<AIAdviceResponse>(
+      `/clusters/${cluster}/nodes/${hostname}/ai-advice`,
+      { topic },
+      { timeout: 180_000 }
+    ),
+  getScore: (cluster: string, hostname: string) =>
+    apiClient.get<AIScoreResponse>(`/clusters/${cluster}/nodes/${hostname}/ai-score`),
+  getAnomalies: (cluster: string, hostname: string) =>
+    apiClient.get<AnomaliesResponse>(`/clusters/${cluster}/nodes/${hostname}/anomalies`),
 };
 
 export const queryAnalyticsAPI = {

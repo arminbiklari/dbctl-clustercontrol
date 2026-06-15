@@ -203,6 +203,11 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 
 	teamSvc := team.NewService(team.NewStore(pool.Pool))
 
+	// Smart Performance Advisor (phase 2). Optional: when ai.enabled is false (or
+	// the client fails to build) aiAdvisor stays nil and the AI routes are not
+	// mounted — the rest of the server is unaffected.
+	aiAdvisor := buildAIAdvisor(cfg, repo, log)
+
 	deps := &api.Dependencies{
 		Repo:        repo,
 		Pool:        pool,
@@ -223,6 +228,7 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 		// re-reads each loop, and "run now" records a trigger the scheduler claims.
 		Tasks: scheduler.NewStoreController(repo),
 		Teams: teamSvc,
+		AI:    aiAdvisor,
 	}
 
 	go func() {

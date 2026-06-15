@@ -74,6 +74,37 @@ type ClusterRepo interface {
 	UpsertAdvisorMeta(ctx context.Context, clusterName, nodeHostname string, hostMetrics, pmmStatus []byte) error
 	GetAdvisorMeta(ctx context.Context, clusterName, nodeHostname string) (hostMetrics, pmmStatus []byte, err error)
 
+	// Server configuration snapshot (tuning variables + usage counters), written
+	// by ANALYZER and consumed by the Smart Advisor's config-tuning evidence.
+	UpsertServerConfig(ctx context.Context, clusterName, nodeHostname string, serverConfig []byte) error
+	GetServerConfig(ctx context.Context, clusterName, nodeHostname string) ([]byte, error)
+
+	// AI performance scores written by the SCHEDULER's ai_score probe (phase 2).
+	InsertAIScore(ctx context.Context, s *AIPerformanceScore) error
+	GetLatestAIScore(ctx context.Context, clusterName, nodeHostname string) (*AIPerformanceScore, error)
+	ListAIScores(ctx context.Context, clusterName, nodeHostname string, limit int) ([]*AIPerformanceScore, error)
+	DeleteAIScoresBefore(ctx context.Context, cutoff time.Time) (int64, error)
+
+	// Anomaly events (Incident Radar): written by the SCHEDULER's anomaly_scan
+	// probe, read by the HTTP SERVER. Range readers feed the detection engine.
+	UpsertAnomalyEvent(ctx context.Context, e *AnomalyEvent) error
+	ResolveAnomalyEventsExcept(ctx context.Context, clusterName, nodeHostname string, keep []string) error
+	SetAnomalyAssessmentForNode(ctx context.Context, clusterName, nodeHostname, assessment, model string, at time.Time) error
+	ListAnomalyEvents(ctx context.Context, clusterName, nodeHostname string, since time.Time, activeOnly bool) ([]*AnomalyEvent, error)
+	DeleteAnomalyEventsBefore(ctx context.Context, cutoff time.Time) (int64, error)
+	ListMetricsSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*MetricsSample, error)
+	ListNodeStatusSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*NodeStatusSample, error)
+	ListInnoDBSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*InnoDBSample, error)
+	ListMetricsHourly(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*MetricsHourlyBucket, error)
+
+	// Binlog checkpoints: master GTID state snapshots written by the
+	// binlog_checkpoint SCHEDULER probe (every 60s). Read by HTTP SERVER for
+	// GTID gap analysis during emergency failover planning.
+	InsertBinlogCheckpoint(ctx context.Context, cp *BinlogCheckpoint) error
+	LatestBinlogCheckpoint(ctx context.Context, clusterName string) (*BinlogCheckpoint, error)
+	ListBinlogCheckpoints(ctx context.Context, clusterName string, since time.Time) ([]*BinlogCheckpoint, error)
+	PruneBinlogCheckpoints(ctx context.Context, before time.Time) error
+
 	// Cross-process task trigger: HTTP SERVER requests, SCHEDULER claims.
 	RequestTaskTrigger(ctx context.Context, key string) error
 	ClaimTriggeredTasks(ctx context.Context) ([]string, error)
@@ -1103,6 +1134,139 @@ func (r *pgClusterRepo) GetAdvisorMeta(ctx context.Context, clusterName, nodeHos
 		return nil, nil, fmt.Errorf("advisor meta get: %w", scanErr)
 	}
 	return hm, ps, nil
+}
+
+// UpsertServerConfig stores the ANALYZER's server-configuration snapshot for a
+// node without touching the PMM blobs (they are written on a different cadence).
+func (r *pgClusterRepo) UpsertServerConfig(ctx context.Context, clusterName, nodeHostname string, serverConfig []byte) error {
+	var sc any
+	if len(serverConfig) > 0 {
+		sc = serverConfig
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO advisor_node_meta (cluster_name, node_hostname, analyzed_at, server_config)
+		VALUES ($1, $2, now(), $3)
+		ON CONFLICT (cluster_name, node_hostname)
+		DO UPDATE SET server_config = EXCLUDED.server_config`,
+		clusterName, nodeHostname, sc)
+	if err != nil {
+		return fmt.Errorf("server config upsert: %w", err)
+	}
+	return nil
+}
+
+// GetServerConfig returns the stored server-configuration JSON blob for a node.
+// Returns (nil, nil) when no row or no snapshot exists.
+func (r *pgClusterRepo) GetServerConfig(ctx context.Context, clusterName, nodeHostname string) ([]byte, error) {
+	row := r.pool.QueryRow(ctx, `
+		SELECT server_config
+		FROM   advisor_node_meta
+		WHERE  cluster_name = $1 AND node_hostname = $2`,
+		clusterName, nodeHostname)
+	var sc []byte
+	switch scanErr := row.Scan(&sc); {
+	case errors.Is(scanErr, pgx.ErrNoRows):
+		return nil, nil
+	case scanErr != nil:
+		return nil, fmt.Errorf("server config get: %w", scanErr)
+	}
+	return sc, nil
+}
+
+// ── AI performance scores ──────────────────────────────────────────────────────
+
+// AIPerformanceScore is one LLM-assisted health score for a node, produced by the
+// SCHEDULER's ai_score probe and read by the HTTP SERVER for the statistics page.
+type AIPerformanceScore struct {
+	ID           int64     `json:"id"`
+	ClusterName  string    `json:"cluster_name"`
+	NodeHostname string    `json:"node_hostname"`
+	ComputedAt   time.Time `json:"computed_at"`
+	Score        int       `json:"score"` // 0-100
+	Rationale    string    `json:"rationale"`
+	Model        string    `json:"model"`
+	Tokens       int       `json:"tokens"`
+	// Details is a JSON object of per-category sub-scores
+	// (performance/schema/security/config/capacity -> 0-100). May be nil.
+	Details []byte `json:"details,omitempty"`
+}
+
+// InsertAIScore appends a new score row for a node.
+func (r *pgClusterRepo) InsertAIScore(ctx context.Context, s *AIPerformanceScore) error {
+	var details any
+	if len(s.Details) > 0 {
+		details = s.Details
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO ai_performance_scores (cluster_name, node_hostname, score, rationale, model, tokens, details)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		s.ClusterName, s.NodeHostname, s.Score, s.Rationale, s.Model, s.Tokens, details)
+	if err != nil {
+		return fmt.Errorf("ai score insert: %w", err)
+	}
+	return nil
+}
+
+// GetLatestAIScore returns the most recent score for a node, or ErrNotFound when
+// no score has been computed yet.
+func (r *pgClusterRepo) GetLatestAIScore(ctx context.Context, clusterName, nodeHostname string) (*AIPerformanceScore, error) {
+	row := r.pool.QueryRow(ctx, `
+		SELECT id, cluster_name, node_hostname, computed_at, score,
+		       COALESCE(rationale,''), COALESCE(model,''), tokens, details
+		FROM   ai_performance_scores
+		WHERE  cluster_name=$1 AND node_hostname=$2
+		ORDER  BY computed_at DESC, id DESC
+		LIMIT  1`,
+		clusterName, nodeHostname)
+	var s AIPerformanceScore
+	switch scanErr := row.Scan(&s.ID, &s.ClusterName, &s.NodeHostname, &s.ComputedAt,
+		&s.Score, &s.Rationale, &s.Model, &s.Tokens, &s.Details); {
+	case errors.Is(scanErr, pgx.ErrNoRows):
+		return nil, ErrNotFound
+	case scanErr != nil:
+		return nil, fmt.Errorf("ai score get: %w", scanErr)
+	}
+	return &s, nil
+}
+
+// ListAIScores returns the most recent score rows for a node (newest first),
+// capped at limit. Used for score-trend evidence and history display.
+func (r *pgClusterRepo) ListAIScores(ctx context.Context, clusterName, nodeHostname string, limit int) ([]*AIPerformanceScore, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT id, cluster_name, node_hostname, computed_at, score,
+		       COALESCE(rationale,''), COALESCE(model,''), tokens, details
+		FROM   ai_performance_scores
+		WHERE  cluster_name=$1 AND node_hostname=$2
+		ORDER  BY computed_at DESC, id DESC
+		LIMIT  $3`,
+		clusterName, nodeHostname, limit)
+	if err != nil {
+		return nil, fmt.Errorf("ai score list: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*AIPerformanceScore
+	for rows.Next() {
+		var s AIPerformanceScore
+		if err := rows.Scan(&s.ID, &s.ClusterName, &s.NodeHostname, &s.ComputedAt,
+			&s.Score, &s.Rationale, &s.Model, &s.Tokens, &s.Details); err != nil {
+			return nil, fmt.Errorf("ai score list scan: %w", err)
+		}
+		out = append(out, &s)
+	}
+	return out, rows.Err()
+}
+
+// DeleteAIScoresBefore prunes score rows older than cutoff.
+func (r *pgClusterRepo) DeleteAIScoresBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM ai_performance_scores WHERE computed_at < $1`, cutoff)
+	if err != nil {
+		return 0, fmt.Errorf("ai score cleanup: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // ── Cross-process task trigger ─────────────────────────────────────────────────

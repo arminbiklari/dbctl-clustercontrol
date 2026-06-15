@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -106,11 +107,13 @@ func (h *ReplicationHandler) Candidates(w http.ResponseWriter, r *http.Request) 
 }
 
 type changeMasterRequest struct {
-	NewMaster       string `json:"new_master"`
-	SkipMasterCheck bool   `json:"skip_master_check"`
-	AllowBackupNode bool   `json:"allow_backup_node"`
-	AllowDataNode   bool   `json:"allow_data_node"`
-	WaitTimeout     int    `json:"wait_timeout"`
+	NewMaster           string `json:"new_master"`
+	Mode                string `json:"mode"`              // "planned" | "emergency" (default: "emergency")
+	SkipMasterCheck     bool   `json:"skip_master_check"` // deprecated: prefer mode="planned"
+	AllowBackupNode     bool   `json:"allow_backup_node"`
+	AllowDataNode       bool   `json:"allow_data_node"`
+	WaitTimeout         int    `json:"wait_timeout"`
+	ReadOnlyTimeoutSecs int    `json:"read_only_timeout_secs"` // planned mode: replica catch-up budget
 }
 
 // ChangeMaster executes a change-master operation asynchronously.
@@ -143,28 +146,39 @@ func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http
 	enrichAuditCtx(r, "new_master", req.NewMaster)
 	enrichAuditCtx(r, "dry_run", dryRun)
 
-	// Resolve credentials before spawning goroutine so we get a clean error response
+	// Resolve both credential sets before spawning goroutine for clean error responses.
 	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
+	}
+	mgmtUser, mgmtPwd, mgmtErr := h.creds.GetManagementPassword(r.Context(), c)
+	if mgmtErr != nil {
+		// Non-fatal: fall back to replication credentials with a warning in job steps.
+		mgmtUser = ""
+		mgmtPwd = nil
 	}
 
 	job := h.jobs.Create("change_master", name)
 
 	go func() {
 		defer credentials.ZeroBytes(replPwd)
+		defer credentials.ZeroBytes(mgmtPwd)
 		h.jobs.Start(job.ID)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		mgr := cluster.NewManager(c, h.factory, replUser, replPwd, h.log)
+		mgr := cluster.NewManager(c, h.factory, replUser, replPwd, h.log).
+			WithManagement(mgmtUser, mgmtPwd).
+			WithCheckpointStore(h.repo)
 		opts := cluster.ChangeMasterOptions{
 			PreferredMaster:           req.NewMaster,
 			DryRun:                    dryRun,
+			Mode:                      req.Mode,
 			AllowBackupNode:           req.AllowBackupNode,
 			AllowDataNode:             req.AllowDataNode,
 			SkipMasterCheck:           req.SkipMasterCheck,
+			ReadOnlyTimeoutSecs:       req.ReadOnlyTimeoutSecs,
 			WaitReplicaTimeoutSeconds: req.WaitTimeout,
 		}
 		result, err := mgr.ChangeMaster(ctx, opts)
@@ -290,9 +304,9 @@ func (h *ReplicationHandler) SetReplicationDelay(w http.ResponseWriter, r *http.
 		// Build appropriate SQL for version
 		var delaySql string
 		if version[0] == '8' {
-			delaySql = `CHANGE REPLICATION SOURCE TO SOURCE_DELAY = ` + string(rune(req.DelaySec))
+			delaySql = fmt.Sprintf("CHANGE REPLICATION SOURCE TO SOURCE_DELAY = %d", req.DelaySec)
 		} else {
-			delaySql = `CHANGE MASTER TO MASTER_DELAY = ` + string(rune(req.DelaySec))
+			delaySql = fmt.Sprintf("CHANGE MASTER TO MASTER_DELAY = %d", req.DelaySec)
 		}
 
 		_, err = client.ExecContext(ctx, delaySql)

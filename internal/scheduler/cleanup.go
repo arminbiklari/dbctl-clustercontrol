@@ -91,6 +91,8 @@ func NewCleanupTasks(repo store.ClusterRepo, cfg CleanupConfig) []Task {
 		{"cleanup_job_history", "Cleanup operation history", "Prune finished jobs (and their steps) past retention", repo.DeleteJobsBefore, false},
 		{"cleanup_reports", "Cleanup reports", "Prune generated reports past retention", repo.DeleteReportsBefore, false},
 		{"cleanup_recommendations", "Cleanup recommendations", "Prune stale advisor recommendations past retention (covers nodes the analyzer no longer refreshes)", repo.DeleteRecommendationsBefore, false},
+		{"cleanup_ai_performance_scores", "Cleanup AI performance scores", "Prune ai_performance_scores past retention", repo.DeleteAIScoresBefore, false},
+		{"cleanup_anomaly_events", "Cleanup anomaly events", "Prune resolved anomaly_events past retention", repo.DeleteAnomalyEventsBefore, false},
 	}
 
 	out := make([]Task, 0, len(specs))
