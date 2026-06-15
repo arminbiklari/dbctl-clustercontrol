@@ -278,7 +278,7 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 
 	// ── Step: post_planned_cleanup (planned only) ──────────────────────────
 	if mode == FailoverPlanned && !opts.DryRun {
-		// Disable semi-sync on the old master (now a replica) — it will reconnect in async mode.
+		// Disable semi-sync on the old master (now a replica).
 		if currentMaster != nil {
 			if oldMasterNode, err := m.nodeByHostname(currentMaster.Hostname); err == nil {
 				if client, err := m.connectNodeMgmt(ctx, oldMasterNode); err == nil {
@@ -287,7 +287,17 @@ func (m *Manager) ChangeMaster(ctx context.Context, opts ChangeMasterOptions) (*
 				}
 			}
 		}
-		addStep("post_planned_cleanup", "", true, nil, "semi-sync disabled on old master")
+		// Disable semi-sync on the new master — semi-sync was a transitional safety
+		// guard during switchover only; leave cluster in async mode post-promotion.
+		if result.NewMaster != "" {
+			if newMasterNode, err := m.nodeByHostname(result.NewMaster); err == nil {
+				if client, err := m.connectNodeMgmt(ctx, newMasterNode); err == nil {
+					replication.DisableSemiSync(ctx, client)
+					client.Close()
+				}
+			}
+		}
+		addStep("post_planned_cleanup", "", true, nil, "semi-sync disabled on old and new master — cluster in async mode")
 	}
 
 	// ── Step: summary ──────────────────────────────────────────────────────
@@ -347,30 +357,62 @@ func (m *Manager) plannedPrePromotion(
 
 	semiSyncDetail := "semi-sync not configured (dry-run or no candidate)"
 	if !opts.DryRun && candidateHostname != "" {
-		masterClient, err := m.connectNodeMgmt(ctx, masterNode)
-		if err == nil {
-			if ssErr := replication.EnableSemiSyncMaster(ctx, masterClient, false); ssErr != nil {
-				m.log.Warn().Err(ssErr).Str("node", masterNode.Hostname).Msg("could not enable semi-sync master")
-				semiSyncDetail = "semi-sync master enable failed: " + ssErr.Error()
-			} else {
-				semiSyncDetail = "semi-sync master enabled (wait_no_slave=OFF)"
-			}
+		// Enable semi-sync master — fatal on failure.
+		masterClient, mcErr := m.connectNodeMgmt(ctx, masterNode)
+		if mcErr != nil {
+			e := fmt.Errorf("connect to master for semi-sync: %w", mcErr)
+			addStep("semi_sync_configure", masterNode.Hostname, false, e, "")
+			return e
+		}
+		if ssErr := replication.EnableSemiSyncMaster(ctx, masterClient, false); ssErr != nil {
 			masterClient.Close()
+			e := fmt.Errorf("semi-sync master enable: %w", ssErr)
+			addStep("semi_sync_configure", masterNode.Hostname, false, e, ssErr.Error())
+			return e
 		}
+		semiSyncDetail = "semi-sync master enabled (wait_no_slave=OFF)"
+		masterClient.Close()
 
-		if candidateNode, lookupErr := m.nodeByHostname(candidateHostname); lookupErr == nil {
-			if candidateClient, connErr := m.connectNodeMgmt(ctx, candidateNode); connErr == nil {
-				if ssErr := replication.EnableSemiSyncSlave(ctx, candidateClient); ssErr != nil {
-					m.log.Warn().Err(ssErr).Str("node", candidateHostname).Msg("could not enable semi-sync slave")
-					semiSyncDetail += "; semi-sync slave enable failed: " + ssErr.Error()
-				} else {
-					semiSyncDetail += "; semi-sync slave enabled on " + candidateHostname
-				}
-				candidateClient.Close()
-			}
+		// Enable semi-sync slave on candidate — fatal on failure.
+		candidateNode, lookupErr := m.nodeByHostname(candidateHostname)
+		if lookupErr != nil {
+			e := fmt.Errorf("candidate node lookup: %w", lookupErr)
+			addStep("semi_sync_configure", candidateHostname, false, e, "")
+			return e
 		}
+		candidateClient, connErr := m.connectNodeMgmt(ctx, candidateNode)
+		if connErr != nil {
+			e := fmt.Errorf("connect to candidate for semi-sync: %w", connErr)
+			addStep("semi_sync_configure", candidateHostname, false, e, "")
+			return e
+		}
+		if ssErr := replication.EnableSemiSyncSlave(ctx, candidateClient); ssErr != nil {
+			candidateClient.Close()
+			e := fmt.Errorf("semi-sync slave enable on %s: %w", candidateHostname, ssErr)
+			addStep("semi_sync_configure", candidateHostname, false, e, ssErr.Error())
+			return e
+		}
+		semiSyncDetail += "; semi-sync slave enabled on " + candidateHostname
+		candidateClient.Close()
 	}
 	addStep("semi_sync_configure", currentMaster.Hostname, true, nil, semiSyncDetail)
+
+	// Step: semi_sync_validate — confirm replica reconnected in semi-sync mode.
+	if !opts.DryRun && candidateHostname != "" {
+		masterClient, mcErr := m.connectNodeMgmt(ctx, masterNode)
+		if mcErr != nil {
+			e := fmt.Errorf("connect to master for semi-sync validation: %w", mcErr)
+			addStep("semi_sync_validate", masterNode.Hostname, false, e, "")
+			return e
+		}
+		if vErr := replication.ValidateSemiSyncConnected(ctx, masterClient, 10*time.Second); vErr != nil {
+			masterClient.Close()
+			addStep("semi_sync_validate", masterNode.Hostname, false, vErr, vErr.Error())
+			return vErr
+		}
+		masterClient.Close()
+		addStep("semi_sync_validate", masterNode.Hostname, true, nil, "semi-sync replica connected and acknowledged")
+	}
 
 	// Step: set_master_read_only — block new writes, drain in-flight transactions.
 	if !opts.DryRun {
