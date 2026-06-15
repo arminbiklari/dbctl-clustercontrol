@@ -477,7 +477,7 @@ func (h *NodeHandler) SetVariable(w http.ResponseWriter, r *http.Request) {
 		// Get old value
 		var varName sql.NullString
 		var oldValue sql.NullString
-		err = client.QueryRowContext(ctx, fmt.Sprintf("SHOW GLOBAL VARIABLES LIKE '%s'", req.VariableName)).Scan(&varName, &oldValue)
+		err = client.QueryRowContext(ctx, queries.ShowGlobalVariablesLike, req.VariableName).Scan(&varName, &oldValue)
 		if err != nil && err != sql.ErrNoRows {
 			h.jobsMgr.AddStep(job.ID, jobs.Step{
 				Number: 1, Name: "Query error", Target: hostname, Status: "failed", Detail: err.Error(),
@@ -517,7 +517,7 @@ func (h *NodeHandler) SetVariable(w http.ResponseWriter, r *http.Request) {
 
 		var newVarName sql.NullString
 		var newValueCheck sql.NullString
-		err = client.QueryRowContext(ctx, fmt.Sprintf("SHOW GLOBAL VARIABLES LIKE '%s'", req.VariableName)).Scan(&newVarName, &newValueCheck)
+		err = client.QueryRowContext(ctx, queries.ShowGlobalVariablesLike, req.VariableName).Scan(&newVarName, &newValueCheck)
 		if err != nil {
 			h.jobsMgr.AddStep(job.ID, jobs.Step{
 				Number: 3, Name: "Verification query error", Target: hostname, Status: "failed", Detail: err.Error(),

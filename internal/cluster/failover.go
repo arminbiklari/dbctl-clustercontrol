@@ -447,8 +447,20 @@ func (m *Manager) plannedPrePromotion(
 		if err != nil {
 			syncDetail = "candidate node not found: " + err.Error()
 		} else {
-			// Fetch master's current GTID set from live inspection data.
-			masterGTID := currentMaster.MasterStatus.GTIDSet
+			// Re-fetch the master's executed GTID set AFTER read_only so we wait for the
+			// true final position. The inspect-time snapshot is stale — writes may have
+			// committed between collect_status and set_master_read_only.
+			masterGTID := ""
+			if mc, mcErr := m.connectNodeMgmt(ctx, masterNode); mcErr == nil {
+				if ns, nsErr := replication.FetchNodeStatus(ctx, mc, masterNode.Hostname, masterNode.Host); nsErr == nil && ns.MasterStatus != nil {
+					masterGTID = ns.MasterStatus.GTIDSet
+				}
+				mc.Close()
+			}
+			// Fall back to the inspect-time snapshot if the live fetch failed.
+			if masterGTID == "" && currentMaster.MasterStatus != nil {
+				masterGTID = currentMaster.MasterStatus.GTIDSet
+			}
 			if masterGTID == "" {
 				syncDetail = "master GTID set is empty — skipping GTID wait"
 			} else {
@@ -462,13 +474,20 @@ func (m *Manager) plannedPrePromotion(
 					scanErr := candidateClient.QueryRowContext(ctx, waitSQL).Scan(&waitResult)
 					candidateClient.Close()
 					if scanErr != nil || waitResult != 0 {
-						// Sync timed out — roll back read_only on master.
+						// Sync timed out — roll back read_only and semi-sync on the master
+						// so the aborted switchover leaves the cluster in its original state.
 						if masterClient, rollbackErr := m.connectNodeMgmt(ctx, masterNode); rollbackErr == nil {
 							masterClient.ExecContext(ctx, queries.SetReadWrite)      //nolint:errcheck
 							masterClient.ExecContext(ctx, queries.SetSuperReadWrite) //nolint:errcheck
+							replication.DisableSemiSync(ctx, masterClient)
 							masterClient.Close()
 						}
-						e := fmt.Errorf("replica did not catch up within %ds — master read_only rolled back", waitSecs)
+						// Also disable semi-sync on the candidate (best-effort).
+						if candClient, ccErr := m.connectNodeMgmt(ctx, candidateNode); ccErr == nil {
+							replication.DisableSemiSync(ctx, candClient)
+							candClient.Close()
+						}
+						e := fmt.Errorf("replica did not catch up within %ds — master read_only and semi-sync rolled back", waitSecs)
 						addStep("wait_replica_sync", candidateHostname, false, e, "")
 						return e
 					}

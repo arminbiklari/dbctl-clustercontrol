@@ -1,6 +1,9 @@
 package queries
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Variable queries
 const (
@@ -317,9 +320,10 @@ func ResetReplicaChannelFallback(channel string) string {
 	return fmt.Sprintf("RESET SLAVE ALL FOR CHANNEL '%s'", escapeSQL(channel))
 }
 
-// Helper: escape backtick-wrapped SQL identifier
+// Helper: escape backtick-wrapped SQL identifier. Embedded backticks are doubled
+// so an identifier containing a backtick cannot break out of the quoting.
 func escapeSQLIdent(s string) string {
-	return "`" + s + "`"
+	return "`" + strings.ReplaceAll(s, "`", "``") + "`"
 }
 
 // Helper: escape single quote in SQL strings (already defined in users/queries.go but repeated for consistency)
