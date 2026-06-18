@@ -1,0 +1,54 @@
+# Single-container omnibus deployment.
+# PostgreSQL 17 + TimescaleDB 2 + nginx + dbctld — all in one image.
+#
+# Quickstart (zero required env vars):
+#   docker compose up -d
+#   docker logs dbctld 2>&1 | grep "INITIAL ADMIN"   # first-boot admin password
+#   open http://localhost:8080
+#
+# All secrets are auto-generated on first boot and persisted in /var/lib/dbctl on the host.
+# To use your own, set them in .env (copy from .env.example).
+#
+# Config lives at /etc/dbctl/config.yaml on the HOST (seeded from image defaults on first boot).
+# To change at runtime: edit /etc/dbctl/config.yaml directly, then restart the container.
+
+services:
+  dbctld:
+    image: ${DBCTL_IMAGE:-dbctld-omnibus:latest}
+    container_name: dbctld
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: .env
+        required: false   # optional — all vars have auto-generated defaults
+    volumes:
+      # Persistent data: PostgreSQL + secrets — postgres-owned, do not edit by hand
+      - /var/lib/dbctl:/var/lib/dbctl
+      # Config: edit /etc/dbctl/config.yaml on the host, then restart to apply
+      - /etc/dbctl:/etc/dbctl
+      # Logs: readable on host without docker exec
+      - /var/log/dbctl:/var/log/dbctl
+      - /var/log/nginx/dbctl:/var/log/nginx
+    restart: unless-stopped
+    # Resource limits. The omnibus shares one host between PostgreSQL, the three
+    # dbctld processes (httpserver/scheduler/analyzer), TimescaleDB background jobs,
+    # and nginx — without caps a heavy QAN query or compression job can starve the
+    # others. These are starting points for ~20 clusters / ~60 nodes; raise memory
+    # if PostgreSQL shared_buffers/work_mem are tuned up. For larger fleets, prefer
+    # externalizing PostgreSQL to its own host (each dbctld component already opens
+    # its own pool from cfg.Database — just repoint the DSN) instead of growing this.
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 8G
+        reservations:
+          cpus: "2.0"
+          memory: 4G
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 5
+

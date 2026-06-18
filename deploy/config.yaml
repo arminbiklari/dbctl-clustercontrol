@@ -1,0 +1,229 @@
+# dbctld configuration — omnibus (all-in-one) deployment.
+#
+# Tunables only. Override any value with a DBCTL_* environment variable.
+#
+# Secrets are NOT in this file — they are auto-generated and persisted by
+# entrypoint.sh on first boot, then supplied to the processes via env vars:
+#   • PostgreSQL user/password  → DBCTL_DB_USER / DBCTL_DB_PASSWORD
+#   • store encryption key      → DBCTL_ENCRYPTION_KEY  (/var/lib/dbctl/dbctld.key)
+#   • machine API key           → DBCTL_SERVER_API_KEY  (/var/lib/dbctl/dbctld_api_key)
+#   • JWT signing secret        → DBCTL_SERVER_JWT_SECRET
+# Do NOT add them here: overriding the auto-generated DB password or encryption
+# key causes auth failure / permanently undecryptable cluster credentials.
+# For EXTERNAL (non-omnibus) deployments that need direct credential values, see
+# the database.user/password and credentials.encryption_key fields documented in
+# config/config.go — set those on a host copy with 0600 perms, never in the repo.
+
+# ── PostgreSQL (internal store) ───────────────────────────────────────────────
+
+database:
+  host: "127.0.0.1"
+  port: 5432
+  name: dbctld
+  ssl_mode: prefer       # prefer|require|disable. "prefer" negotiates TLS when server supports it.
+
+  # Connection pool. Increase max_conns if many concurrent dashboard users cause
+  # "connection pool exhausted" errors.
+  max_conns: 25
+  min_conns: 2
+
+# ── HashiCorp Vault ───────────────────────────────────────────────────────────
+# Global Vault server connection (shared by all clusters). Per-cluster Vault
+# roles are stored in PostgreSQL and managed via the GUI — not here.
+#
+# Enable when at least one cluster uses credentials.backend: vault_db_engine.
+
+vault:
+  enabled: true
+  address: "https://vault.example.com"
+  tls_skip_verify: false # NEVER true in production — disabling verification allows MITM on
+                         # Vault traffic (which carries dynamic MySQL credentials). If Vault
+                         # uses a private CA, mount the CA bundle and verify instead.
+
+  auth:
+    # AppRole (preferred for production)
+    role_id_env_var: VAULT_ROLE_ID
+    secret_id_env_var: VAULT_SECRET_ID
+    # Static token fallback (simpler for dev)
+    token_env_var: VAULT_TOKEN
+
+  database:
+    mount: database      # Vault Database Secret Engine mount path
+
+# ── Credential backend (MySQL cluster passwords) ─────────────────────────────
+# "store":           AES-256-GCM encrypted in PostgreSQL. Requires encryption_key.
+# "vault_db_engine": Vault generates short-lived dynamic credentials per request.
+
+credentials:
+  backend: store
+  # AES-256-GCM key for the store backend is supplied via DBCTL_ENCRYPTION_KEY
+  # (auto-generated → /var/lib/dbctl/dbctld.key). Not configured here.
+
+# ── MySQL connections ─────────────────────────────────────────────────────────
+# Per-cluster credentials are stored in PostgreSQL, not here.
+
+mysql:
+  port: 3306
+  connect_timeout: 5     # seconds
+  query_timeout: 30      # seconds
+  tls_enabled: false     # set true to require TLS to all managed MySQL nodes
+
+  # Per-node connection pool (caching factory). Caps total live connections per node.
+  max_open_conns: 10
+  max_idle_conns: 5
+  conn_max_lifetime_sec: 300
+
+# ── HTTP server ───────────────────────────────────────────────────────────────
+
+server:
+  listen: "0.0.0.0:8082"
+
+  # api_key (X-API-Key) and jwt_secret are supplied via DBCTL_SERVER_API_KEY /
+  # DBCTL_SERVER_JWT_SECRET (auto-generated on first boot). Not configured here.
+
+  # Username for the auto-created initial admin account (first boot only).
+  # One-time password is printed to httpserver.log — change it immediately.
+  bootstrap_admin_username: "admin"
+
+  # ── TLS ────────────────────────────────────────────────────────────────────
+  # In the omnibus image, nginx proxies to httpserver over TLS (proxy_pass https://).
+  # tls_enabled MUST stay true — setting it false causes nginx to return 502.
+  # Overridden by DBCTL_SERVER_TLS_ENABLED=true baked into the Docker image.
+  tls_enabled: true
+
+  # Self-signed cert directory. Auto-created on first start; cert is reused across
+  # restarts and auto-renewed 30 days before expiry.
+  # Overridden by DBCTL_SERVER_TLS_AUTO_CERT_DIR=/var/lib/dbctl/tls (baked in image).
+  # tls_auto_cert_dir: /var/lib/dbctl/tls
+
+  # Supply CA-signed cert instead of auto-generated self-signed:
+  # tls_cert_file: /etc/dbctl/tls/server.crt
+  # tls_key_file:  /etc/dbctl/tls/server.key
+
+  # ── Rate limiting ───────────────────────────────────────────────────────────
+  # Per-principal (username or client IP for anonymous) token-bucket limiter.
+  rate_limit_rps: 20     # sustained req/s
+  rate_limit_burst: 40   # burst headroom
+
+  # ── CORS ────────────────────────────────────────────────────────────────────
+  # allowed_origins: ["https://dashboard.example.com"]   # empty = same-origin only
+
+  # ── Go profiling (pprof) ────────────────────────────────────────────────────
+  # pprof_enabled: false
+  # pprof_listen: "127.0.0.1:6060"
+
+# ── Audit log ─────────────────────────────────────────────────────────────────
+
+audit:
+  enabled: true
+  log_reads: false       # set true to also audit GET/HEAD requests
+  retention_days: 90
+
+# ── Smart Performance Advisor (AI-powered, phase 2) ──────────────────────────
+# Provider-agnostic LLM advice over an OpenAI-compatible endpoint (freellmapi,
+# Ollama /v1, or OpenAI). Disabled by default. Credentials and account identities
+# are stripped by the redaction firewall before any payload leaves the process.
+
+ai:
+  enabled: true
+  # provider selects the wire protocol for your LLM backend:
+  #   "openai-compat" (default) — /v1/chat/completions via the OpenAI SDK.
+  #     Works with: OpenAI, freellmapi, Ollama's built-in /v1 endpoint.
+  #     base_url must include the /v1 suffix.
+  #   "ollama" — Ollama native /api/chat. base_url is the Ollama root (no /v1).
+  #     Use this if you hit issues with the OpenAI-compat layer (e.g. auth errors,
+  #     parameter mismatches, or running an older Ollama without the /v1 endpoint).
+  #
+  # Examples:
+  #   freellmapi:   provider: openai-compat  base_url: http://192.168.56.2:3001/v1
+  #   Ollama /v1:   provider: openai-compat  base_url: http://ollama:11434/v1
+  #   Ollama native:provider: ollama         base_url: http://ollama:11434
+  #   OpenAI:       provider: openai-compat  base_url: https://api.openai.com/v1
+  provider: openai-compat
+  base_url: "http://127.0.0.1:3001/v1"
+  # base_url: "http://192.168.56.2:11434"
+  # api_key may be inline (restricted file only) or via api_key_env (preferred).
+  api_key_env: DBCTL_AI_API_KEY
+  model: "deepseek-ai/DeepSeek-V4-Flash"
+  # model: "qwen3-vl:8b"
+  # Reasoning models spend part of the budget on hidden thinking tokens, so keep
+  # this generous or the visible reply gets truncated mid-sentence.
+  max_tokens: 40960
+  temperature: 0.2
+  timeout: 240s
+  # Background performance-score job (SCHEDULER): scores each node 0-100 for the
+  # statistics page. Requires enabled: true above.
+  score_enabled: true
+  score_interval: 1h
+
+# ── Anomaly detection (Incident Radar) ─────────────────────────────────────────
+# Statistical baseline learning + anomaly detection over dbctl's own time-series.
+# Detection is deterministic Go (no LLM cost). When assess_enabled and ai.enabled,
+# the SCHEDULER asks the model to interpret NEW warning/critical anomalies into an
+# incident prediction (cooldown-limited).
+anomaly:
+  enabled: true
+  scan_interval: 10m
+  baseline_days: 14
+  assess_enabled: true
+  assess_cooldown: 30m
+
+# ── Structured logging ────────────────────────────────────────────────────────
+
+log:
+  level: info            # debug | info | warn | error
+  format: json           # json | console
+
+  # File-based logging. When set, output goes to BOTH stdout AND the file (dual-write).
+  # In the omnibus image this is intentionally absent — each process (httpserver,
+  # scheduler, analyzer) writes to stdout and supervisord routes to per-process
+  # log files in /var/log/dbctl/. A shared log.file would create a redundant
+  # combined log (dbctl.log) with mixed output from all three processes.
+  #
+  # Uncomment to enable a combined log file:
+  # file: /var/log/dbctl/dbctl.log
+
+# ── Background collectors (scheduler) ────────────────────────────────────────
+# The scheduler seeds each task's interval into PostgreSQL on first registration.
+# Subsequent changes must be made via the Tasks UI or API (the DB is source of
+# truth after the initial seed). These values are only applied once per task key.
+
+collector:
+  enabled: true
+
+  # Node-level probes (per-cluster MySQL collectors)
+  poll_interval: 30s                # cluster_poll: node status + basic metrics
+  innodb_interval: 30s              # innodb_health: InnoDB buffer pool + engine status
+  lock_monitor_interval: 30s        # lock_monitor: metadata + InnoDB lock waits
+  lag_interval: 15s                 # replication_lag: Seconds_Behind_Master / GTID delta
+  interval: 5m                      # slow_query: digest from performance_schema
+  long_query_interval: 1m           # long_running_queries: active queries > threshold
+  query_analytics_interval: 5m      # query_analytics: statement digest aggregates
+  pmm_interval: 5m                  # pmm_collector: PMM-compatible metrics endpoint
+
+  # Schema-level probes (heavier; daily by default)
+  schema_interval: 24h              # table_stat + index_usage (storage + row counts)
+
+  # Maintenance tasks (PostgreSQL cleanup + monthly report)
+  cleanup_interval: 24h             # all cleanup_* tasks (old samples, history)
+  report_interval: 720h             # monthly_report (30-day summary)
+
+  # Thresholds
+  lag_threshold_seconds: 30         # replication lag above this → WARN in cluster_poll
+  long_query_threshold_seconds: 10  # queries running longer than this → captured
+
+  # Data retention (days). Applied by cleanup tasks.
+  retention_days: 30
+
+  # Per-metric-type retention overrides (optional). Keys match probe names.
+  # retention_per_type:
+  #   node_status: 7
+  #   innodb_health: 14
+  #   replication_lag: 14
+  #   slow_query: 30
+  #   lock_monitor: 7
+  #   long_running_queries: 7
+  #   query_analytics: 30
+  #   table_stat: 90
+  #   index_usage: 90
+  #   metrics: 30

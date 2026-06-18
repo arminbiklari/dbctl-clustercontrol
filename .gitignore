@@ -1,0 +1,54 @@
+# ── Compiled binaries ──────────────────────────────────────────────────────────
+/dbctl
+/dbctld
+/main
+dist/
+
+# ── Go build artifacts ─────────────────────────────────────────────────────────
+*.test
+*.out
+coverage.html
+coverage.out
+
+# ── Config with real credentials (never commit) ────────────────────────────────
+# Root-level only — deploy/config.yaml is intentionally tracked.
+/config.yaml
+/config.local.yaml
+.env
+
+# ── IDE / editor ───────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# ── Vault secrets ──────────────────────────────────────────────────────────────
+.vault_password
+*.vault_pass
+
+# ── Auto-generated self-signed TLS certificates (dev mode) ────────────────────
+tls/
+
+# ── Local assistant/workspace state (user-specific) ───────────────────────────
+.claud?/
+CLAUD?.md
+.code?/
+AGENT?.md
+.agent?/
+skills-lock.json
+graphify-out/
+
+# ── Local dev scripts (personal, not for CI) ──────────────────────────────────
+restart-backend.sh
+
+# ── macOS ──────────────────────────────────────────────────────────────────────
+.DS_Store
+
+# ── Node / frontend ────────────────────────────────────────────────────────────
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
+# ── Database backups ───────────────────────────────────────────────────────────
+backups/
+frontend/coverage/

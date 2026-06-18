@@ -1,0 +1,141 @@
+# dbctl configuration — copy to config.yaml and fill in your values.
+# config.yaml must NOT be committed to git.
+
+# ── Internal PostgreSQL (config store) ────────────────────────────────────────
+# dbctld stores all cluster topology and credential metadata here.
+# Credentials are read from environment variables at startup.
+#
+#   export DBCTL_DB_USER=dbctld
+#   export DBCTL_DB_PASSWORD=your-postgres-password
+database:
+  host: localhost
+  port: 5432
+  name: dbctld
+  user_env_var: DBCTL_DB_USER       # env var holding the PostgreSQL username
+  pwd_env_var: DBCTL_DB_PASSWORD    # env var holding the PostgreSQL password
+  ssl_mode: disable                  # disable | require | verify-full
+
+# ── HashiCorp Vault (optional, production) ────────────────────────────────────
+# When enabled, Vault's Database Secret Engine generates short-lived dynamic
+# MySQL credentials for each cluster instead of using stored passwords.
+#
+# Auth: AppRole (preferred) → static token (fallback)
+#   export VAULT_ROLE_ID=<role-id>          # AppRole
+#   export VAULT_SECRET_ID=<secret-id>      # AppRole
+#   export VAULT_TOKEN=hvs.xxxxx            # fallback
+vault:
+  enabled: false
+  address: "https://127.0.0.1:8200"
+  tls_skip_verify: false            # set true only for self-signed in dev
+  auth:
+    role_id_env_var: VAULT_ROLE_ID
+    secret_id_env_var: VAULT_SECRET_ID
+    token_env_var: VAULT_TOKEN
+  database:
+    mount: database                 # Vault DB SE mount path
+
+# ── MySQL cluster credential backend ─────────────────────────────────────────
+# Controls how MySQL passwords are sourced at runtime.
+#
+# "store"          — Passwords encrypted with AES-256-GCM and stored in PostgreSQL.
+#                    export DBCTL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+#                    Recommended for dev and simple deployments.
+#
+# "vault_db_engine" — Vault Database Secret Engine issues dynamic MySQL credentials.
+#                    Requires vault.enabled = true. Recommended for production.
+credentials:
+  backend: store
+  encryption_key_env: DBCTL_ENCRYPTION_KEY
+
+# ── MySQL connection settings ─────────────────────────────────────────────────
+# These control connection behaviour for all MySQL clusters.
+# Usernames and passwords are stored per-cluster in the config database.
+mysql:
+  port: 3306
+  connect_timeout: 5    # seconds
+  query_timeout: 30     # seconds
+  tls_enabled: false
+
+# ── HTTP server ───────────────────────────────────────────────────────────────
+server:
+  listen: "0.0.0.0:8081"
+  # REQUIRED. The daemon refuses to start without an API key. This is the
+  # machine/automation credential (X-API-Key header), NOT how users log in.
+  # Prefer setting it out-of-band via the DBCTL_SERVER_API_KEY env var.
+  #   export DBCTL_SERVER_API_KEY="$(openssl rand -base64 32)"
+  api_key: ""
+
+  # ── User authentication (local accounts) ────────────────────────────────────
+  # Interactive users sign in with username + password (POST /api/v1/auth/login)
+  # and receive a short-lived JWT access token + an httpOnly refresh cookie.
+  # On first start an "admin" account is auto-created and its one-time password
+  # is printed once to the log — sign in, then change it immediately.
+  #
+  # jwt_secret signs access tokens (HS256). Set DBCTL_SERVER_JWT_SECRET to a long
+  # random value in production so sessions survive restarts; if unset, an
+  # ephemeral key is generated per boot. Generate: openssl rand -base64 48
+  # jwt_secret: ""
+  bootstrap_admin_username: "admin"
+
+  # In-process HTTPS (TLS 1.3 minimum).
+  #
+  # Option A — Auto self-signed (dev / quick start):
+  #   Set tls_enabled: true and leave cert/key blank. dbctld generates an
+  #   ECDSA P-256 self-signed cert in tls_auto_cert_dir on first start and
+  #   reuses it on subsequent starts (regenerated 30 days before expiry).
+  #   The cert is NOT trusted by browsers unless added to the OS trust store.
+  #
+  # Option B — Bring your own cert (production):
+  #   Set tls_enabled: true and supply cert/key paths (CA-signed or ACME cert).
+  #
+  # Option C — Leave TLS to nginx (default):
+  #   Keep tls_enabled: false. nginx terminates TLS; Go listens on plain HTTP.
+  #
+  tls_enabled: false
+  # tls_cert_file: /etc/dbctl/tls/server.crt   # Option B
+  # tls_key_file:  /etc/dbctl/tls/server.key   # Option B
+  # tls_auto_cert_dir: ./tls                   # Option A: override auto-cert location
+  #   Docker default (set via DBCTL_SERVER_TLS_AUTO_CERT_DIR): /data/dbctl/tls
+
+  # CORS allow-list for the browser UI. Empty = same-origin only (recommended
+  # for the embedded UI). Never combine "*" with credentials.
+  # allowed_origins:
+  #   - https://dbctl.example.com
+
+  # Per-client-IP request rate limiting. 0 disables.
+  rate_limit_rps: 20
+  rate_limit_burst: 40
+
+# ── Logging ───────────────────────────────────────────────────────────────────
+log:
+  level: info             # debug | info | warn | error
+  format: console         # console | json
+  # Write to a non-world-readable path in production (mode 0600), not /tmp.
+  # file: /var/log/dbctl/dbctl.log
+
+# Background metrics collector — periodically snapshots MySQL metrics into
+# PostgreSQL so the UI shows trends without re-querying MySQL each view and the
+# performance advisor has history to analyze.
+collector:
+  enabled: true
+  poll_interval: 30s      # cluster status + metrics (cluster_poll) sampling cadence
+  interval: 5m            # slow-query digest snapshot cadence
+  schema_interval: 24h    # table size/row + index-usage snapshot cadence
+  retention_days: 30      # default prune window; per-type overrides below; TimescaleDB retention when available
+
+  # Seed cadences for the focused tasks (these only set the INITIAL schedule;
+  # after first start the schedule is editable in the UI / DB and is authoritative).
+  innodb_interval: 30s        # innodb_health (buffer pool, row ops, deadlocks)
+  lag_interval: 15s           # replication_lag monitor
+  long_query_interval: 1m     # long_running_queries capture
+  cleanup_interval: 24h       # retention cleanup tasks
+  report_interval: 720h       # monthly_report (~30 days)
+
+  # Thresholds.
+  lag_threshold_seconds: 30        # replica seconds-behind that counts as a lag incident
+  long_query_threshold_seconds: 10 # capture statements running at least this long
+
+  # Optional per-type retention overrides (days), keyed by cleanup task key.
+  # retention_per_type:
+  #   cleanup_slow_query_snapshots: 14
+  #   cleanup_job_history: 60

@@ -1,0 +1,311 @@
+# You can override the included template(s) by including variable overrides
+# SAST customization: https://docs.gitlab.com/user/application_security/sast/#available-cicd-variables
+# Secret Detection customization: https://docs.gitlab.com/user/application_security/secret_detection/pipeline/configure/
+# Dependency Scanning customization: https://docs.gitlab.com/user/application_security/dependency_scanning/dependency_scanning_sbom/#customizing-analyzer-behavior
+# Container Scanning customization: https://docs.gitlab.com/user/application_security/container_scanning/#customizing-analyzer-behavior
+# Note that environment variables can be set in several places
+# See https://docs.gitlab.com/ci/variables/#cicd-variable-precedence
+stages:
+- test
+- sonar
+- build
+- deploy
+- dast
+variables:
+  DOCKER_BUILDKIT: '1'
+  DOCKER_TLS_CERTDIR: "/certs"
+  GOPROXY: https://artifact.ecoex.ir/repository/phinix-go-proxy/,direct
+  GOSUMDB: 'off'
+  GOPRIVATE: gitlab.ecoex.ir/*
+  NPM_CONFIG_REGISTRY: https://artifact.ecoex.ir/repository/phinix-npm-proxy/
+  SECURE_ANALYZERS_PREFIX: "registry.ecoex.ir/gitlab-registry-proxy/security-products"
+
+test:go:
+  stage: test
+  image: registry.ecoex.ir/docker-hub-proxy/golang:1.26
+  script:
+  - go test -race -coverprofile=coverage.out ./...
+  - go tool cover -func=coverage.out
+  coverage: "/total:\\s+\\(statements\\)\\s+(\\d+\\.\\d+)%/"
+  artifacts:
+    paths:
+    - coverage.out
+    expire_in: 1 week
+  rules:
+  - if: $SKIP_TESTS == "true"
+    when: never
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - runner-14
+test:migration:
+  stage: test
+  image: registry.ecoex.ir/docker-hub-proxy/golang:1.26
+  services:
+  - name: registry.ecoex.ir/docker-hub-proxy/postgres:17-alpine
+    alias: postgres
+  variables:
+    POSTGRES_DB: dbctld_test
+    POSTGRES_USER: postgres
+    POSTGRES_PASSWORD: ci_test_password
+    POSTGRES_HOST_AUTH_METHOD: trust
+  script:
+  - go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+  - DSN="postgres://postgres:ci_test_password@postgres:5432/dbctld_test?sslmode=disable"
+  - |
+    bash -c 'echo "Waiting for PostgreSQL..."; \
+      for i in $(seq 1 60); do \
+        (echo > /dev/tcp/postgres/5432) 2>/dev/null && { echo "PostgreSQL ready."; exit 0; }; \
+        sleep 1; \
+      done; \
+      echo "PostgreSQL did not become ready in time"; exit 1'
+  - migrate -path internal/store/migrations/ -database "$DSN" up
+  - migrate -path internal/store/migrations/ -database "$DSN" down -all
+  - migrate -path internal/store/migrations/ -database "$DSN" up
+  rules:
+  - if: $SKIP_TESTS == "true"
+    when: never
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - runner-14
+test:frontend:
+  stage: test
+  image: registry.ecoex.ir/docker-hub-proxy/node:20-alpine
+  cache:
+    key: node-$CI_COMMIT_REF_SLUG
+    paths:
+    - frontend/node_modules/
+  script:
+  - cd frontend
+  - npm ci
+  - npm run type-check
+  - npm run lint
+  - npm run test:coverage
+  coverage: "/All files[^|]*\\|[^|]*\\s+([\\d\\.]+)/"
+  artifacts:
+    paths:
+    - frontend/coverage/lcov.info
+    expire_in: 1 week
+  rules:
+  - if: $SKIP_TESTS == "true"
+    when: never
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - runner-14
+sonar:analysis:
+  stage: sonar
+  image:
+    name: registry.ecoex.ir/docker-hub-proxy/sonarsource/sonar-scanner-cli:11
+    entrypoint: [""]
+  variables:
+    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
+    GIT_DEPTH: "0"
+  cache:
+    policy: pull-push
+    key: "sonar-cache-$CI_COMMIT_REF_SLUG"
+    paths:
+    - "${SONAR_USER_HOME}/cache"
+    - sonar-scanner/
+  needs:
+  - job: test:go
+    artifacts: true
+    optional: true
+  - job: test:frontend
+    artifacts: true
+    optional: true
+  script:
+  - sonar-scanner -Dsonar.host.url="${SONAR_HOST_URL}"
+  allow_failure: true
+  rules:
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: $CI_COMMIT_BRANCH == "develop"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - runner-14
+build:image:
+  stage: build
+  image: registry.ecoex.ir/docker-hub-proxy/docker:27.3.1
+  services:
+  - registry.ecoex.ir/docker-hub-proxy/docker:27.3.1-dind
+  needs:
+  - job: test:go
+    optional: true
+  - job: test:migration
+    optional: true
+  - job: test:frontend
+    optional: true
+  - job: sonar:analysis
+    optional: true
+  before_script:
+  - docker --version
+  - echo -n "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin
+    "$CI_REGISTRY"
+  script:
+  - |
+    if [ -n "$CI_COMMIT_TAG" ]; then
+      VERSION="$CI_COMMIT_TAG"
+      EXTRA_TAG="-t $CI_REGISTRY_IMAGE:latest"
+    else
+      VERSION="$CI_COMMIT_SHORT_SHA"
+      EXTRA_TAG=""
+    fi
+    docker build -f deploy/Dockerfile \
+      --build-arg VERSION="$VERSION" \
+      -t "$CI_REGISTRY_IMAGE:$VERSION" $EXTRA_TAG \
+      .
+    docker push "$CI_REGISTRY_IMAGE:$VERSION"
+    if [ -n "$CI_COMMIT_TAG" ]; then
+      docker push "$CI_REGISTRY_IMAGE:latest"
+    fi
+  rules:
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - runner-14
+deploy:
+  stage: deploy
+  needs:
+  - build:image
+  environment:
+    name: production
+    url: http://$CLUSTERCONTROL_SERVER_ADDRESS
+  variables:
+    SSH: ssh -p $CLUSTERCONTROL_SSH_PORT $DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS
+  before_script:
+  - eval $(ssh-agent -s)
+  - mkdir -p ~/.ssh && chmod 700 ~/.ssh
+  - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+  - ssh-keyscan -T 10 -p "$CLUSTERCONTROL_SSH_PORT" "$CLUSTERCONTROL_SERVER_ADDRESS"
+    >> ~/.ssh/known_hosts
+  script:
+  - echo "==> 1/5 prepare /opt/dbctl"
+  - $SSH "sudo mkdir -p /opt/dbctl && sudo chown $DEPLOY_SSH_USER /opt/dbctl"
+  - echo "==> 2/5 copy compose file"
+  - scp -P "$CLUSTERCONTROL_SSH_PORT" deploy/docker-compose.yml "$DEPLOY_SSH_USER@$CLUSTERCONTROL_SERVER_ADDRESS:/opt/dbctl/docker-compose.yml"
+  - echo "==> 3/5 pin image tag $CI_REGISTRY_IMAGE:$CI_COMMIT_TAG"
+  - $SSH "echo DBCTL_IMAGE=$CI_REGISTRY_IMAGE:$CI_COMMIT_TAG > /opt/dbctl/.env"
+  - echo "==> 4/5 pull and restart"
+  - $SSH "cd /opt/dbctl && sudo docker compose pull && sudo docker compose up -d"
+  - echo "==> 5/5 health check"
+  - $SSH "sleep 15 && sudo docker exec dbctld curl -sf http://localhost:8080/api/v1/health"
+  rules:
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - runner-14
+sast:
+  stage: test
+
+dast:
+  stage: dast
+  needs:
+  - job: deploy
+    artifacts: false
+  allow_failure: true
+  variables:
+    DAST_WEBSITE: "https://dbctl.wallex.dev"
+    DAST_AUTH_URL: "https://dbctl.wallex.dev/login"
+    # Dedicated scan account: must exist with must_change_password=false so the
+    # SPA does not redirect to /change-password after login. Password is a masked
+    # CI variable.
+    DAST_AUTH_USERNAME: "dast_scan"
+    # Password comes from the masked CI variable DAST_PASSWORD (project settings).
+    # Do NOT also set DAST_AUTH_PASSWORD here — the scanner treats DAST_PASSWORD
+    # and DAST_AUTH_PASSWORD as the same setting and aborts if both are defined.
+    # Unique element ids (added to Login.tsx) — narrow selectors so the
+    # /change-password submit button can never match the "login form" heuristic.
+    DAST_AUTH_USERNAME_FIELD: "css:#login-username"
+    DAST_AUTH_PASSWORD_FIELD: "css:#login-password"
+    DAST_AUTH_SUBMIT_FIELD: "css:#login-submit"
+    # Verify success against an authenticated-only element (the Sign Out button)
+    # instead of the brittle in-memory-token / "no login form" default.
+    DAST_AUTH_VERIFICATION_SELECTOR: "css:#logout-btn"
+    DAST_AUTH_VERIFICATION_LOGIN_FORM: "false"
+    # Only exclude what would trap/derail the scanner. /clusters and /replication
+    # are viewer-readable GETs — keep them in scope so active checks (SQLi/XSS)
+    # can fuzz them. dast_scan is a viewer, so RBAC 403s every write before MySQL.
+    DAST_EXCLUDE_URLS: "https://dbctl.wallex.dev/api/v1/auth/logout,https://dbctl.wallex.dev/change-password"
+    DAST_BROWSER_SCAN: "true"
+    # Run active vulnerability checks (SQLi, XSS, command injection, path
+    # traversal, ...) — not just passive header/response inspection.
+    DAST_FULL_SCAN: "true"
+    SECURE_LOG_LEVEL: "debug"
+  rules:
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - runner-14
+
+# Full active DAST against a DISPOSABLE in-CI stack (omnibus + throwaway MariaDB).
+# Authenticates as admin and scans EVERY endpoint — including destructive ones
+# (failover, KILL, DROP USER, SET GLOBAL) — which is safe only because the target
+# MySQL is throwaway. Manual + allow_failure so it never blocks a pipeline.
+# See deploy/dast/README.md.
+dast:full:
+  stage: dast
+  image: registry.ecoex.ir/docker-hub-proxy/docker:27.3.1
+  services:
+  - registry.ecoex.ir/docker-hub-proxy/docker:27.3.1-dind
+  needs: []
+  allow_failure: true
+  variables:
+    COMPOSE_PROJECT_NAME: dbctldast
+    LT_MYSQL_ROOT_PASSWORD: "loadtest_root"
+    # Omnibus image to scan. Defaults to the last image published on main/tag.
+    DBCTL_IMAGE: "$CI_REGISTRY_IMAGE:latest"
+    DAST_IMAGE: "$SECURE_ANALYZERS_PREFIX/dast:6"
+  rules:
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    when: manual
+  - if: $CI_COMMIT_BRANCH == "main"
+    when: manual
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+    when: manual
+  before_script:
+  - docker --version && docker compose version
+  - echo -n "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin
+    "$CI_REGISTRY"
+  script:
+  - cd deploy
+  - export DBCTL_IMAGE
+  - echo "==> starting throwaway stack (omnibus + MariaDB primary/replica)"
+  - docker compose -f docker-compose.yml -f docker-compose.loadtest.yml up -d
+  - echo "==> seeding admin + throwaway cluster"
+  - ADMIN_PASS="$(LT_MYSQL_ROOT_PASSWORD="$LT_MYSQL_ROOT_PASSWORD" sh dast/seed.sh)"
+  - NET="${COMPOSE_PROJECT_NAME}_default"
+  - echo "==> running full active DAST against http://dbctld:8080 on network $NET"
+  - |
+    docker run --rm --network "$NET" -v "$CI_PROJECT_DIR:/output" -w /output \
+      -e DAST_WEBSITE="http://dbctld:8080" \
+      -e DAST_AUTH_URL="http://dbctld:8080/login" \
+      -e DAST_AUTH_USERNAME="admin" \
+      -e DAST_AUTH_PASSWORD="$ADMIN_PASS" \
+      -e DAST_AUTH_USERNAME_FIELD="css:#login-username" \
+      -e DAST_AUTH_PASSWORD_FIELD="css:#login-password" \
+      -e DAST_AUTH_SUBMIT_FIELD="css:#login-submit" \
+      -e DAST_AUTH_VERIFICATION_SELECTOR="css:#logout-btn" \
+      -e DAST_AUTH_VERIFICATION_LOGIN_FORM="false" \
+      -e DAST_EXCLUDE_URLS="http://dbctld:8080/api/v1/auth/logout,http://dbctld:8080/change-password" \
+      -e DAST_BROWSER_SCAN="true" \
+      -e DAST_FULL_SCAN="true" \
+      -e SECURE_LOG_LEVEL="debug" \
+      "$DAST_IMAGE" /analyze
+  after_script:
+  - cd deploy && docker compose -f docker-compose.yml -f docker-compose.loadtest.yml down -v
+    || true
+  artifacts:
+    when: always
+    paths:
+    - gl-dast-report.json
+    - gl-dast-scan.log
+    expire_in: 1 week
+  tags:
+  - runner-14
+
+include:
+- template: Security/SAST.gitlab-ci.yml
+- template: DAST.gitlab-ci.yml

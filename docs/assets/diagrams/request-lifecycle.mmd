@@ -1,0 +1,87 @@
+sequenceDiagram
+    autonumber
+
+    participant C as Client<br/>(Browser / CLI)
+    participant MW as Middleware Stack<br/>(internal/api/middleware/)
+    participant AUTH as Authenticator<br/>(auth.go)
+    participant RBAC as RBAC + ClusterACL<br/>(rbac.go)
+    participant H as Handler<br/>(internal/api/handlers/)
+    participant QV as SQL Safety Gate<br/>(query/executor.go)
+    participant MYSQL as MySQL Node
+    participant PG as PostgreSQL<br/>(internal/store/)
+    participant AUDIT as Audit Logger<br/>(audit/logger.go)
+
+    Note over C,AUDIT: ── Global Middleware (every /api/v1 request) ──
+
+    C->>MW: HTTP Request
+
+    MW->>MW: RequestID → attach X-Request-ID
+    MW->>MW: RealIP → resolve X-Forwarded-For
+    MW->>MW: SecurityHeaders → X-Frame-Options, Cache-Control: no-store
+    MW->>MW: Timeout(55s) → context deadline
+    MW->>MW: loggingMiddleware → structured access log
+
+    MW->>AUTH: authenticate(request)
+
+    alt Bearer JWT present
+        AUTH->>AUTH: parseToken(secret, token)<br/>① check alg == HS256<br/>② subtle.ConstantTimeCompare(expected, got)<br/>③ check exp > now()
+        AUTH-->>MW: User{username, role, clusters}
+    else X-API-Key present
+        AUTH->>AUTH: constantTimeCompare(key, apiKey)<br/>crypto/subtle — CWE-208
+        AUTH-->>MW: User{role:admin, clusters:["*"]}
+    else no credentials
+        AUTH-->>C: 401 Unauthorized
+    end
+
+    MW->>MW: RateLimit → token bucket keyed by<br/>"user:<username>" or "ip:<addr>"
+
+    alt rate limit exceeded
+        MW-->>C: 429 Too Many Requests
+    end
+
+    MW->>MW: AuditMiddleware → wrap ResponseWriter,<br/>inject AuditContext into request context
+
+    Note over MW,RBAC: ── Per-route middleware ──
+
+    MW->>RBAC: RBACMiddleware(allowedRoles...)
+    alt role not in allowed set
+        RBAC-->>C: 403 Forbidden
+    end
+
+    RBAC->>RBAC: ClusterAccessMiddleware<br/>user.CanAccessCluster(chi.URLParam("cluster"))
+    alt cluster not in user.Clusters
+        RBAC-->>C: 403 Forbidden — no access to this cluster
+    end
+
+    RBAC->>H: call handler
+
+    Note over H,MYSQL: ── Handler: POST /clusters/{c}/nodes/{n}/query ──
+
+    H->>QV: executor.Validate(query)
+
+    Note right of QV: Validate() checks:<br/>① blacklist regex (DROP, TRUNCATE, etc.)<br/>② comment patterns (/* -- #)<br/>③ multi-statement (;)<br/>④ whitelist prefix (SELECT/SHOW/EXPLAIN)
+
+    alt query fails validation
+        QV-->>H: false, "query contains dangerous operations"
+        H-->>C: 400 Bad Request
+    end
+
+    H->>H: auto-append LIMIT 1000<br/>if SELECT without LIMIT
+
+    H->>MYSQL: QueryContext(ctx, safeQuery)
+    MYSQL-->>H: rows, columns
+
+    H->>H: GetAuditCtx(r.Context()).Set("query", digest)
+
+    H-->>C: 200 {rows, columns, execution_time_ms}
+
+    Note over MW,AUDIT: ── AuditMiddleware finalises entry ──
+
+    MW->>MW: capture status code + duration from wrapped writer
+    MW->>MW: deriveAction(r) → "query.execute"
+    MW->>MW: sanitize(username) → escape \n \r \t (CWE-117)
+
+    MW->>AUDIT: logger.Log(Entry{username, ip, action, cluster, node,<br/>details, result, status_code, duration_ms})
+
+    AUDIT->>PG: async INSERT INTO audit_log (5s timeout)
+    AUDIT->>AUDIT: appendMemory(entry) — ring buffer fallback

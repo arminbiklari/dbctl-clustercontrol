@@ -1,0 +1,100 @@
+graph TB
+    subgraph CLIENTS["Clients"]
+        UI["🌐  React SPA\nlocalhost / nginx"]
+        CLI["⌨️  dbctl CLI\nterminal"]
+        AUTO["🤖  Automation\nX-API-Key"]
+    end
+
+    subgraph BINARY["dbctld  ·  Single Go Binary"]
+        direction TB
+
+        subgraph HTTP["httpserver  (cmd/dbctld/app/httpserver.go)"]
+            direction LR
+            ROUTER["Chi Router\n/api/v1/*"]
+            SPA["Embedded SPA\nweb/ · go:embed"]
+            AUTH_SVC["Auth Service\npkg/core/auth/"]
+            JOBS["Jobs Manager\npkg/core/jobs/"]
+            AUDIT_SVC["Audit Logger\npkg/core/audit/"]
+        end
+
+        subgraph SCHED["scheduler  (cmd/dbctld/app/scheduler.go)"]
+            direction LR
+            P1["cluster_poll · 30s"]
+            P2["innodb_health · 30s"]
+            P3["replication_lag · 15s"]
+            P4["slow_query · 5m"]
+            P5["table_stat · 24h"]
+            P6["index_usage · 24h"]
+            P7["lock_monitor · 30s"]
+            P8["query_analytics · 5m"]
+            P9["pmm_collector · 5m"]
+        end
+
+        subgraph ANALYZER["analyzer  (cmd/dbctld/app/analyzer.go)"]
+            direction LR
+            A1["fragmentation\nmissing_pk"]
+            A2["unused_index\nwrite_only_index"]
+            A3["growth trends\n30-day window"]
+            A4["slow queries\ntop-5"]
+            A5["security accounts\nmysql.user"]
+            A6["lock analysis\ndeadlocks"]
+        end
+
+        CREDS["Credentials Provider\npkg/core/credentials/"]
+        CIPHER["AES-256-GCM Cipher\npkg/core/crypto/"]
+        EXECUTOR["SQL Safety Gate\ninternal/query/executor.go"]
+    end
+
+    subgraph STORE["PostgreSQL  (internal store)"]
+        direction LR
+        T1["clusters · nodes\ncredentials"]
+        T2["audit_log\njobs · tasks"]
+        T3["slow_query_snapshots\ntable_stat_snapshots\nindex_usage_snapshots"]
+        T4["recommendations\nadvisor_meta"]
+    end
+
+    subgraph MYSQL["Managed MySQL Clusters"]
+        direction LR
+        CL1["Cluster A\nprimary + replicas"]
+        CL2["Cluster B\nprimary + replicas"]
+    end
+
+    subgraph EXTERNAL["Optional External Services"]
+        VAULT["HashiCorp Vault\nDB Secret Engine"]
+        PMM["Percona PMM\nPrometheus API"]
+    end
+
+    UI -->|"HTTPS / HTTP"| ROUTER
+    CLI -->|"direct pgx + mysql"| STORE
+    AUTO -->|"X-API-Key header"| ROUTER
+
+    ROUTER <-->|"pgxpool\ninternal/store/"| STORE
+    ROUTER --> AUTH_SVC
+    ROUTER --> EXECUTOR
+    ROUTER --> JOBS
+    ROUTER --> AUDIT_SVC
+
+    SCHED -->|"INSERT snapshots"| STORE
+    ANALYZER -->|"SELECT snapshots\nUPSERT recommendations"| STORE
+
+    ROUTER -->|"tcp/3306"| MYSQL
+    SCHED -->|"tcp/3306\nREPLICATION CLIENT\nPROCESS"| MYSQL
+    ANALYZER -->|"tcp/3306\nlive queries"| MYSQL
+
+    CREDS -.->|"GenerateCredentials()\nGET /v1/database/creds/{role}"| VAULT
+    SCHED -.->|"PromQL /api/v1/query"| PMM
+    ANALYZER -.->|"PromQL enrichment"| PMM
+
+    HTTP --> CREDS
+    SCHED --> CREDS
+    ANALYZER --> CREDS
+    CREDS --> CIPHER
+
+    style CLIENTS fill:#e8f4fd,stroke:#2196F3,stroke-width:2px
+    style BINARY fill:#f3e5f5,stroke:#9C27B0,stroke-width:2px
+    style HTTP fill:#fce4ec,stroke:#E91E63,stroke-width:1px
+    style SCHED fill:#e8f5e9,stroke:#4CAF50,stroke-width:1px
+    style ANALYZER fill:#fff3e0,stroke:#FF9800,stroke-width:1px
+    style STORE fill:#e3f2fd,stroke:#1976D2,stroke-width:2px
+    style MYSQL fill:#e0f2f1,stroke:#009688,stroke-width:2px
+    style EXTERNAL fill:#fafafa,stroke:#9E9E9E,stroke-width:1px,stroke-dasharray:5

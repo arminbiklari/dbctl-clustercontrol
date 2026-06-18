@@ -1,0 +1,447 @@
+{
+  "info": {
+    "name": "dbctl DBA Features API",
+    "description": "Complete test collection for all new DBA management endpoints",
+    "version": "1.0.0"
+  },
+  "item": [
+    {
+      "name": "Variables Management",
+      "item": [
+        {
+          "name": "Get All Variables",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/variables",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "variables"]
+            }
+          }
+        },
+        {
+          "name": "Get Variable History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/variables/history?limit=100",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "variables", "history"],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "100"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Set Global Variable",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"variable_name\": \"max_connections\",\n  \"new_value\": \"2000\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/variables",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "variables"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Process Management",
+      "item": [
+        {
+          "name": "Get Process List",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/processlist",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "processlist"]
+            }
+          }
+        },
+        {
+          "name": "Kill Connection",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kill_type\": \"connection\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/processlist/123/kill",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "processlist", "123", "kill"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Schema Browser",
+      "item": [
+        {
+          "name": "List Schemas",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/schemas",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "schemas"]
+            }
+          }
+        },
+        {
+          "name": "List Tables in Schema",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/schemas/mysql/tables",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "schemas", "mysql", "tables"]
+            }
+          }
+        },
+        {
+          "name": "Get Table Indexes",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/schemas/mysql/tables/user/indexes",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "schemas", "mysql", "tables", "user", "indexes"]
+            }
+          }
+        },
+        {
+          "name": "Get Table DDL",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/schemas/mysql/tables/user/ddl",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "schemas", "mysql", "tables", "user", "ddl"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Slow Queries",
+      "item": [
+        {
+          "name": "Get Slow Query Digests",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/slow-queries",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "slow-queries"]
+            }
+          }
+        },
+        {
+          "name": "Take Snapshot",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/slow-queries/snapshot",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "slow-queries", "snapshot"]
+            }
+          }
+        },
+        {
+          "name": "Get Snapshot History",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/slow-queries/history?hours=24",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "slow-queries", "history"],
+              "query": [
+                {
+                  "key": "hours",
+                  "value": "24"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Replication",
+      "item": [
+        {
+          "name": "Set Replication Delay",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"delay_seconds\": 5\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/replication/delay",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "replication", "delay"]
+            }
+          }
+        },
+        {
+          "name": "Stop Replication",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/replication/stop",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "replication", "stop"]
+            }
+          }
+        },
+        {
+          "name": "Start Replication",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/replication/start",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "replication", "start"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Node Actions",
+      "item": [
+        {
+          "name": "Set Maintenance Mode",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"maintenance\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/clusters/{{cluster}}/nodes/{{node}}/action",
+              "host": ["{{base_url}}"],
+              "path": ["clusters", "{{cluster}}", "nodes", "{{node}}", "action"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Audit Log",
+      "item": [
+        {
+          "name": "Get Audit Entries",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-API-Key",
+                "value": "{{api_key}}",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/audit/log",
+              "host": ["{{base_url}}"],
+              "path": ["audit", "log"]
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8081/api/v1",
+      "type": "string"
+    },
+    {
+      "key": "api_key",
+      "value": "test-key",
+      "type": "string"
+    },
+    {
+      "key": "cluster",
+      "value": "production",
+      "type": "string"
+    },
+    {
+      "key": "node",
+      "value": "db-primary",
+      "type": "string"
+    }
+  ]
+}

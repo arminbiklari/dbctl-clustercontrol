@@ -1,0 +1,5 @@
+DROP TABLE IF EXISTS variable_changes;
+DROP TABLE IF EXISTS job_steps;
+DROP TABLE IF EXISTS jobs;
+DROP TABLE IF EXISTS cluster_nodes;
+DROP TABLE IF EXISTS clusters;
