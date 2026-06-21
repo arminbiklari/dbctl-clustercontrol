@@ -55,55 +55,140 @@ func TestQueryAnalyticsConnErrorReturnsNil(t *testing.T) {
 	}
 }
 
-// TestDeltaComputation verifies that the delta probe correctly computes
-// increments and skips zero-delta rows.
-func TestDeltaComputation(t *testing.T) {
+// TestBuildDigestRowsFirstObservation verifies the restart/first-observation
+// guard: when there is no previous baseline (probe just started or restarted),
+// the cumulative perf_schema counter must NOT be emitted as a bucket. It would
+// inject a multi-billion-row spike that dwarfs real per-cycle deltas. The cycle
+// must emit nothing and only seed the baseline for the next cycle.
+func TestBuildDigestRowsFirstObservation(t *testing.T) {
 	t.Parallel()
-	p := &queryAnalyticsProbe{
-		prev:     make(map[string]map[string]digestPrev),
-		prevUser: make(map[string]map[string]userPrev),
+	meta := rowMeta{clusterName: "cl", hostname: "node1", now: time.Now(), periodSec: 300}
+
+	// A digest that has been accumulating for weeks: 9.9 billion executions.
+	current := map[string]digestCurrent{
+		"digest_a": {digest: "digest_a", queryCount: 9_900_000_000, queryTimeMs: 1e12},
 	}
 
-	nodeKey := "cl\x00node1"
+	out, newPrev := buildDigestRows(nil, current, meta)
 
-	// Simulate first run — no previous state, full value stored.
-	prev1 := digestPrev{
-		queryCount: 100, queryTimeMs: 500, lockTimeMs: 10,
-		rowsSent: 100, rowsExamined: 2000, rowsAffected: 0, noIndexUsed: 5,
+	if len(out) != 0 {
+		t.Fatalf("first observation must emit 0 rows, got %d (count=%d)", len(out), out[0].QueryCount)
 	}
-	p.mu.Lock()
-	p.prev[nodeKey] = map[string]digestPrev{"digest_a": prev1}
-	p.mu.Unlock()
-
-	// Second run: counters advanced by 20 queries.
-	cur := digestPrev{
-		queryCount: 120, queryTimeMs: 600, lockTimeMs: 15,
-		rowsSent: 120, rowsExamined: 2400, rowsAffected: 0, noIndexUsed: 6,
+	if got := newPrev["digest_a"].queryCount; got != 9_900_000_000 {
+		t.Errorf("baseline not seeded: prev count = %d, want 9900000000", got)
 	}
+}
 
-	p.mu.Lock()
-	prevMap := p.prev[nodeKey]
-	p.mu.Unlock()
+// TestBuildDigestRowsDelta verifies the steady-state path: the second cycle
+// emits the increment, not the cumulative value.
+func TestBuildDigestRowsDelta(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "node1", now: time.Now(), periodSec: 300}
 
-	prev := prevMap["digest_a"]
-	dCount := cur.queryCount - prev.queryCount
-	dTime := cur.queryTimeMs - prev.queryTimeMs
-
-	if dCount != 20 {
-		t.Errorf("delta query_count = %d, want 20", dCount)
+	prev := map[string]digestPrev{
+		"digest_a": {queryCount: 100, queryTimeMs: 500, lockTimeMs: 10, rowsSent: 100, rowsExamined: 2000, noIndexUsed: 5},
 	}
-	if dTime != 100 {
-		t.Errorf("delta query_time_ms = %f, want 100", dTime)
+	current := map[string]digestCurrent{
+		"digest_a": {digest: "digest_a", queryCount: 120, queryTimeMs: 600, lockTimeMs: 15, rowsSent: 120, rowsExamined: 2400, noIndexUsed: 6},
 	}
 
-	// Negative delta (perf_schema reset) must clamp to full current value.
-	resetCur := digestPrev{queryCount: 5, queryTimeMs: 25}
-	dCountReset := resetCur.queryCount - prev.queryCount
-	if dCountReset >= 0 {
-		t.Error("expected negative delta for reset detection")
+	out, newPrev := buildDigestRows(prev, current, meta)
+
+	if len(out) != 1 {
+		t.Fatalf("expected 1 delta row, got %d", len(out))
 	}
-	// After clamping: should use resetCur.queryCount directly.
-	if resetCur.queryCount != 5 {
-		t.Errorf("clamped reset count = %d, want 5", resetCur.queryCount)
+	r := out[0]
+	if r.QueryCount != 20 {
+		t.Errorf("QueryCount = %d, want 20", r.QueryCount)
+	}
+	if r.QueryTimeMs != 100 {
+		t.Errorf("QueryTimeMs = %f, want 100", r.QueryTimeMs)
+	}
+	if r.RowsExamined != 400 {
+		t.Errorf("RowsExamined = %d, want 400", r.RowsExamined)
+	}
+	if r.NoIndexUsed != 1 {
+		t.Errorf("NoIndexUsed = %d, want 1", r.NoIndexUsed)
+	}
+	if newPrev["digest_a"].queryCount != 120 {
+		t.Errorf("baseline = %d, want 120", newPrev["digest_a"].queryCount)
+	}
+}
+
+// TestBuildDigestRowsReset verifies that a negative delta (perf_schema reset on
+// MySQL restart) emits the full post-reset current value rather than being dropped.
+func TestBuildDigestRowsReset(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "node1", now: time.Now(), periodSec: 300}
+
+	prev := map[string]digestPrev{"digest_a": {queryCount: 1000, queryTimeMs: 5000}}
+	current := map[string]digestCurrent{
+		"digest_a": {digest: "digest_a", queryCount: 5, queryTimeMs: 25},
+	}
+
+	out, _ := buildDigestRows(prev, current, meta)
+	if len(out) != 1 {
+		t.Fatalf("reset must emit 1 row, got %d", len(out))
+	}
+	if out[0].QueryCount != 5 {
+		t.Errorf("reset QueryCount = %d, want full current 5", out[0].QueryCount)
+	}
+}
+
+// TestBuildDigestRowsZeroDelta verifies idle digests (no new executions) refresh
+// the baseline but emit nothing.
+func TestBuildDigestRowsZeroDelta(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "node1", now: time.Now(), periodSec: 300}
+
+	prev := map[string]digestPrev{"digest_a": {queryCount: 100, queryTimeMs: 500}}
+	current := map[string]digestCurrent{"digest_a": {digest: "digest_a", queryCount: 100, queryTimeMs: 500}}
+
+	out, newPrev := buildDigestRows(prev, current, meta)
+	if len(out) != 0 {
+		t.Fatalf("zero delta must emit 0 rows, got %d", len(out))
+	}
+	if _, ok := newPrev["digest_a"]; !ok {
+		t.Error("zero-delta baseline must still be retained")
+	}
+}
+
+// TestBuildUserRowsFirstObservation is the per-user analogue of the digest guard:
+// the cumulative-since-server-start counter must not be emitted on first sight.
+// This is the dominant source of the user-tab count inflation (was ~88% of totals).
+func TestBuildUserRowsFirstObservation(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "node1", now: time.Now()}
+
+	current := map[string]userCurrent{
+		"exchange-backend": {queryCount: 4_158_467_519, queryTimeMs: 9e11},
+	}
+
+	out, newPrev := buildUserRows(nil, current, meta)
+	if len(out) != 0 {
+		t.Fatalf("first observation must emit 0 rows, got %d (count=%d)", len(out), out[0].QueryCount)
+	}
+	if newPrev["exchange-backend"].queryCount != 4_158_467_519 {
+		t.Errorf("baseline not seeded: %d", newPrev["exchange-backend"].queryCount)
+	}
+}
+
+// TestBuildUserRowsDelta verifies the steady-state per-user increment.
+func TestBuildUserRowsDelta(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "node1", now: time.Now()}
+
+	prev := map[string]userPrev{"u": {queryCount: 1000, queryTimeMs: 200, rowsExamined: 50}}
+	current := map[string]userCurrent{"u": {queryCount: 1007, queryTimeMs: 210, rowsExamined: 90}}
+
+	out, _ := buildUserRows(prev, current, meta)
+	if len(out) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(out))
+	}
+	if out[0].QueryCount != 7 {
+		t.Errorf("QueryCount = %d, want 7", out[0].QueryCount)
+	}
+	if out[0].RowsExamined != 40 {
+		t.Errorf("RowsExamined = %d, want 40", out[0].RowsExamined)
 	}
 }
