@@ -168,8 +168,18 @@ ORDER BY SUM_TIMER_WAIT DESC
 `
 
 // SelectUserMetrics fetches per-user aggregate counters from the dedicated
-// performance_schema user summary table. Grouped by USER across all event names
-// (statement/* events only) so each user appears once with totals.
+// performance_schema user summary table. Grouped by USER so each user appears
+// once with totals.
+//
+// IMPORTANT: the EVENT_NAME filter is restricted to 'statement/sql/%' — the
+// top-level parsed SQL statements — to match the per-execution counting of the
+// digest table (events_statements_summary_by_digest, used by the query/db tabs).
+// The broader 'statement/%' tree also counts statement/com/* (protocol commands),
+// statement/sp/* (every inner statement of every stored-proc invocation),
+// statement/scheduler/* and statement/abstract/*, so SUM(COUNT_STAR) over it
+// fans out a single logical query into many — inflating user counts by orders of
+// magnitude vs the digest tabs. Note this table has no schema column, so
+// system-schema activity cannot be excluded here the way the digest query does.
 const SelectUserMetrics = `
 SELECT
   USER,
@@ -181,7 +191,7 @@ SELECT
   SUM(SUM_ROWS_AFFECTED)  AS rows_affected
 FROM performance_schema.events_statements_summary_by_user_by_event_name
 WHERE USER IS NOT NULL AND USER != ''
-  AND EVENT_NAME LIKE 'statement/%'
+  AND EVENT_NAME LIKE 'statement/sql/%'
 GROUP BY USER
 ORDER BY query_time_ms DESC
 `

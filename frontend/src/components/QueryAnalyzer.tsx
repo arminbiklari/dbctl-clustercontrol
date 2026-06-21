@@ -81,15 +81,15 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
 
   const handleSort = useCallback((k: string) => {
     const key = k as SortKey;
-    setSortKey(prev => {
-      if (prev === key) {
-        setSortDir(d => d === 'desc' ? 'asc' : 'desc');
-        return prev;
-      }
+    if (key === sortKey) {
+      // same column: toggle direction (high→low ⇄ low→high)
+      setSortDir(d => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      // new column: start high→low
+      setSortKey(key);
       setSortDir('desc');
-      return key;
-    });
-  }, []);
+    }
+  }, [sortKey]);
 
   const sorted = useMemo(() => {
     if (!sortKey) return items;
@@ -143,6 +143,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
     { key: 'query_count',       label: 'Count',      align: 'right', sortable: true, render: (item) => <span className="tabular-nums">{fmtCount(item.query_count)}</span> },
     { key: 'query_time_ms',     label: 'Total Time', align: 'right', sortable: true, render: (item) => <span className="tabular-nums text-amber-300">{fmtMs(item.query_time_ms)}</span> },
     { key: 'query_time_avg_ms', label: 'Avg Time',   align: 'right', sortable: true, render: (item) => item.query_time_avg_ms != null ? <span className="tabular-nums">{fmtMs(item.query_time_avg_ms)}</span> : <span className="text-gray-600">—</span> },
+    { key: 'query_time_max_ms', label: 'Max Time',   align: 'right', sortable: true, render: (item) => item.query_time_max_ms != null ? <span className="tabular-nums">{fmtMs(item.query_time_max_ms)}</span> : <span className="text-gray-600">—</span> },
     { key: 'lock_time_ms',      label: 'Lock Time',  align: 'right', sortable: true, render: (item) => item.lock_time_ms > 0 ? <span className="tabular-nums">{fmtMs(item.lock_time_ms)}</span> : <span className="text-gray-600">—</span> },
     { key: 'rows_examined',     label: 'Rows Exam',  align: 'right', sortable: true, render: (item) => <span className="tabular-nums">{fmtCount(item.rows_examined)}</span> },
     { key: 'rows_sent',         label: 'Rows Sent',  align: 'right', sortable: true, render: (item) => <span className="tabular-nums">{fmtCount(item.rows_sent)}</span> },

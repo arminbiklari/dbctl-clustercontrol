@@ -36,7 +36,7 @@ test:go:
   - if: $CI_COMMIT_BRANCH == "main"
   - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-  - asiatech
+  - runner-14
 test:migration:
   stage: test
   image: registry.ecoex.ir/docker-hub-proxy/golang:1.26
@@ -68,7 +68,7 @@ test:migration:
   - if: $CI_COMMIT_BRANCH == "main"
   - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-  - asiatech
+  - runner-14
 test:frontend:
   stage: test
   image: registry.ecoex.ir/docker-hub-proxy/node:20-alpine
@@ -90,7 +90,7 @@ test:frontend:
   - if: $CI_COMMIT_BRANCH == "main"
   - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-  - asiatech
+  - runner-14
 build:image:
   stage: build
   image: registry.ecoex.ir/docker-hub-proxy/docker:27.3.1
@@ -128,7 +128,7 @@ build:image:
   - if: $CI_COMMIT_BRANCH == "main"
   - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-  - asiatech
+  - runner-14
 deploy:
   stage: deploy
   needs:
@@ -158,7 +158,7 @@ deploy:
   rules:
   - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-  - asiatech
+  - runner-14
 sast:
   stage: test
 
@@ -178,7 +178,7 @@ dast:
   - if: $CI_COMMIT_BRANCH == "main"
   - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
-  - asiatech
+  - runner-14
 
 include:
 - template: Security/SAST.gitlab-ci.yml
