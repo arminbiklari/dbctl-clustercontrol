@@ -18,6 +18,11 @@ var timeseriesTables = []struct{ table, timeCol string }{
 	{"innodb_samples", "captured_at"},
 	{"long_running_query_snapshots", "captured_at"},
 	{"lock_snapshots", "captured_at"},
+	// QAN delta tables: highest row volume of the lot. Promoted to hypertables so
+	// retention drops chunks (no DELETE bloat) and cold chunks compress. Their bare
+	// id primary key is removed in migration 000020 so create_hypertable accepts them.
+	{"query_digest_metrics", "collected_at"},
+	{"query_user_metrics", "collected_at"},
 }
 
 // TimescaleResult summarizes what MigrateTimescale did, for logging by the caller.
