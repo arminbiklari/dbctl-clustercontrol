@@ -275,6 +275,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 					r.Get("/{hostname}/ai-score", aiAdvisorH.GetScore)
 					r.Get("/{hostname}/anomalies", aiAdvisorH.GetAnomalies)
 					r.Get("/{hostname}/query-analytics", queryAnalyticsH.GetQueryAnalytics)
+					r.Get("/{hostname}/query-analytics/timeseries", queryAnalyticsH.GetQueryAnalyticsTimeseries)
 					r.Get("/{hostname}/ping", nodeH.PingNode)
 					r.Route("/{hostname}/schemas/{db}/tables", func(r chi.Router) {
 						r.Get("/", schemaH.ListTables)

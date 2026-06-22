@@ -208,6 +208,9 @@ func (stubRepo) SumQueryDBMetrics(ctx context.Context, cluster, node string, sin
 func (stubRepo) SumQueryUserMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*store.QueryUserSummary, error) {
 	return nil, nil
 }
+func (stubRepo) QueryTimeseries(ctx context.Context, cluster, node, dimension, key string, since, until time.Time, bucketSec int) ([]*store.QueryTimeseriesPoint, error) {
+	return nil, nil
+}
 func (stubRepo) DeleteQueryDigestMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	return 0, nil
 }
