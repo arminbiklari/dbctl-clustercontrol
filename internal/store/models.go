@@ -408,6 +408,20 @@ type QueryUserSummary struct {
 	QueryTimePct float64 `json:"query_time_pct"`
 }
 
+// QueryTimeseriesPoint is one time-bucket of QAN load for a chosen dimension
+// (a digest, a schema, a user, or the whole node), returned by QueryTimeseries.
+// It is the per-bucket trend the QAN tabs plot over time, as opposed to the single
+// range-total the Sum* aggregations return. Not persisted — computed at query time.
+type QueryTimeseriesPoint struct {
+	Bucket         time.Time `json:"bucket"`
+	QueryCount     int64     `json:"query_count"`
+	QueryTimeMs    float64   `json:"query_time_ms"`
+	QueryTimeAvgMs float64   `json:"query_time_avg_ms"`
+	LockTimeMs     float64   `json:"lock_time_ms"`
+	RowsSent       int64     `json:"rows_sent"`
+	RowsExamined   int64     `json:"rows_examined"`
+}
+
 // IsAnalyzerDisabled reports whether the named advisor analyzer has been switched off.
 func (s *AppSettings) IsAnalyzerDisabled(key string) bool {
 	for _, k := range s.AnalyzerDisabled {

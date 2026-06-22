@@ -67,6 +67,7 @@ type TaskRepo interface {
 	SumQueryDigestMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryDigestSummary, error)
 	SumQueryDBMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryDBSummary, error)
 	SumQueryUserMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryUserSummary, error)
+	QueryTimeseries(ctx context.Context, cluster, node, dimension, key string, since, until time.Time, bucketSec int) ([]*QueryTimeseriesPoint, error)
 	DeleteQueryDigestMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	DeleteQueryUserMetricsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 }
@@ -558,7 +559,7 @@ func (r *pgClusterRepo) SumQueryDigestMetrics(ctx context.Context, cluster, node
 func (r *pgClusterRepo) SumQueryDBMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*QueryDBSummary, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT
-		  COALESCE(schema_name, 'unknown') AS schema_name,
+		  COALESCE(NULLIF(schema_name, ''), '(no schema)') AS schema_name,
 		  SUM(query_count)   AS query_count,
 		  SUM(query_time_ms) AS query_time_ms,
 		  SUM(lock_time_ms)  AS lock_time_ms,
@@ -619,6 +620,72 @@ func (r *pgClusterRepo) SumQueryUserMetrics(ctx context.Context, cluster, node s
 			return nil, err
 		}
 		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// QueryTimeseries returns the per-bucket load trend for one QAN dimension over
+// [since, until) — the time-series the QAN tabs plot, as opposed to the single
+// range-total the Sum* methods return. dimension selects source + filter column:
+//
+//	"query" → query_digest_metrics, filtered by digest
+//	"db"    → query_digest_metrics, filtered by schema ('(no schema)' for NULL)
+//	"user"  → query_user_metrics,   filtered by user_name
+//
+// An empty key yields the node-wide aggregate for that dimension's table.
+// bucketSec is the bucket width; bucketing uses epoch-floor arithmetic so it works
+// identically on plain PostgreSQL and TimescaleDB and supports arbitrary (sub-hour)
+// widths. Within the retention window the source tables are small enough that this
+// raw read needs no continuous-aggregate rollup. The filter column is a code
+// constant (never user input); key is always parameterised.
+func (r *pgClusterRepo) QueryTimeseries(ctx context.Context, cluster, node, dimension, key string, since, until time.Time, bucketSec int) ([]*QueryTimeseriesPoint, error) {
+	if bucketSec <= 0 {
+		bucketSec = 300
+	}
+	table, filterCol := "query_digest_metrics", "digest"
+	switch dimension {
+	case "db":
+		filterCol = "COALESCE(NULLIF(schema_name, ''), '(no schema)')"
+	case "user":
+		table, filterCol = "query_user_metrics", "user_name"
+	}
+
+	args := []any{cluster, node, since, until, float64(bucketSec)}
+	keyFilter := ""
+	if key != "" {
+		args = append(args, key)
+		keyFilter = fmt.Sprintf(" AND %s = $6", filterCol)
+	}
+
+	q := fmt.Sprintf(`
+		SELECT
+		  to_timestamp(floor(extract(epoch FROM collected_at) / $5) * $5) AS bucket,
+		  SUM(query_count)   AS query_count,
+		  SUM(query_time_ms) AS query_time_ms,
+		  CASE WHEN SUM(query_count) > 0
+		       THEN SUM(query_time_ms) / SUM(query_count) ELSE 0 END AS query_time_avg_ms,
+		  SUM(lock_time_ms)  AS lock_time_ms,
+		  SUM(rows_sent)     AS rows_sent,
+		  SUM(rows_examined) AS rows_examined
+		FROM %s
+		WHERE cluster_name = $1 AND node_hostname = $2
+		  AND collected_at >= $3 AND collected_at < $4%s
+		GROUP BY 1
+		ORDER BY 1`, table, keyFilter)
+
+	rows, err := r.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query timeseries: %w", err)
+	}
+	defer rows.Close()
+	var out []*QueryTimeseriesPoint
+	for rows.Next() {
+		p := &QueryTimeseriesPoint{}
+		if err := rows.Scan(&p.Bucket, &p.QueryCount, &p.QueryTimeMs, &p.QueryTimeAvgMs,
+			&p.LockTimeMs, &p.RowsSent, &p.RowsExamined); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
 	}
 	return out, rows.Err()
 }
