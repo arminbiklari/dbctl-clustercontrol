@@ -39,6 +39,7 @@ import {
   PMMSettings,
   PMMSettingsUpdate,
   QueryAnalyticsResponse,
+  QueryTimeseriesResponse,
 } from '@/types';
 
 // The dbctld API serializes Go structs with PascalCase keys for the live
@@ -518,6 +519,20 @@ export const queryAnalyticsAPI = {
     if (params.group_by) p.append('group_by', params.group_by);
     return apiClient.get<QueryAnalyticsResponse>(
       `/clusters/${cluster}/nodes/${hostname}/query-analytics${p.toString() ? '?' + p.toString() : ''}`
+    );
+  },
+  timeseries: (
+    cluster: string,
+    hostname: string,
+    params: { dimension: 'query' | 'db' | 'user'; key?: string; time_range?: string; bucket?: number }
+  ) => {
+    const p = new URLSearchParams();
+    p.append('dimension', params.dimension);
+    if (params.key) p.append('key', params.key);
+    if (params.time_range) p.append('time_range', params.time_range);
+    if (params.bucket) p.append('bucket', String(params.bucket));
+    return apiClient.get<QueryTimeseriesResponse>(
+      `/clusters/${cluster}/nodes/${hostname}/query-analytics/timeseries?${p.toString()}`
     );
   },
 };

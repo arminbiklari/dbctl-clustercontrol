@@ -692,3 +692,22 @@ export interface QueryAnalyticsResponse {
   total_query_time_ms: number;
   items: QueryAnalyticsItem[];
 }
+
+export interface QueryTimeseriesPoint {
+  bucket: string;
+  query_count: number;
+  query_time_ms: number;
+  query_time_avg_ms: number;
+  lock_time_ms: number;
+  rows_sent: number;
+  rows_examined: number;
+}
+
+export interface QueryTimeseriesResponse {
+  dimension: 'query' | 'db' | 'user';
+  key: string;
+  since: string;
+  until: string;
+  bucket_sec: number;
+  points: QueryTimeseriesPoint[];
+}
