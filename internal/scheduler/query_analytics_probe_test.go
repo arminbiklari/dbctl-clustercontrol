@@ -69,7 +69,7 @@ func TestBuildDigestRowsFirstObservation(t *testing.T) {
 		"digest_a": {digest: "digest_a", queryCount: 9_900_000_000, queryTimeMs: 1e12},
 	}
 
-	out, newPrev := buildDigestRows(nil, false, current, meta)
+	out, newPrev := buildDigestRows(nil, current, meta)
 
 	if len(out) != 0 {
 		t.Fatalf("cold start must emit 0 rows, got %d (count=%d)", len(out), out[0].QueryCount)
@@ -92,7 +92,7 @@ func TestBuildDigestRowsDelta(t *testing.T) {
 		"digest_a": {digest: "digest_a", queryCount: 120, queryTimeMs: 600, lockTimeMs: 15, rowsSent: 120, rowsExamined: 2400, noIndexUsed: 6},
 	}
 
-	out, newPrev := buildDigestRows(prev, true, current, meta)
+	out, newPrev := buildDigestRows(prev, current, meta)
 
 	if len(out) != 1 {
 		t.Fatalf("expected 1 delta row, got %d", len(out))
@@ -115,55 +115,48 @@ func TestBuildDigestRowsDelta(t *testing.T) {
 	}
 }
 
-// TestBuildDigestRowsNewKeyAfterInit verifies the Bug-D fix: once a node has a
-// baseline (initialized==true), a digest that appears with no prev is genuinely
-// new within this interval, so its full current value IS emitted as the delta.
-// This is what keeps one-shot DDL and rare queries visible in QAN. The synthetic
-// "(overflow)" key is used here to also cover Bug B's overflow folding flowing
-// through the delta machinery unchanged.
-func TestBuildDigestRowsNewKeyAfterInit(t *testing.T) {
+// TestBuildDigestRowsNoPrevSeedsAndSkips is the regression guard for the prod
+// dump bug: a key with NO prev — even on a node that already has a baseline (e.g.
+// a digest reappearing after eviction, or a by_user row churned by proxysql
+// multiplexing) — carries the perf_schema lifetime-cumulative counter, NOT a
+// single interval. It must seed the baseline and emit NOTHING. (Prod symptom: a
+// single bucket = 431,280,531, the full statement/com/Execute counter.) The
+// synthetic "(overflow)" key also covers Bug B's overflow folding flowing through.
+func TestBuildDigestRowsNoPrevSeedsAndSkips(t *testing.T) {
 	t.Parallel()
 	meta := rowMeta{clusterName: "cl", hostname: "node1", now: time.Now(), periodSec: 300}
 
-	// Non-empty prev => node already initialized. The unrelated key need not appear
-	// in current.
+	// Non-empty prev => node already initialized, but the current key is absent
+	// from it (reappeared this cycle with a huge lifetime-cumulative value).
 	prev := map[string]digestPrev{"old_digest": {queryCount: 5}}
 	current := map[string]digestCurrent{
-		overflowDigestKey: {digest: overflowDigestKey, queryCount: 42, queryTimeMs: 100, rowsExamined: 7},
+		overflowDigestKey: {digest: overflowDigestKey, queryCount: 431_280_531, queryTimeMs: 100, rowsExamined: 7},
 	}
 
-	out, newPrev := buildDigestRows(prev, true, current, meta)
-	if len(out) != 1 {
-		t.Fatalf("new key on initialized node must emit 1 row, got %d", len(out))
+	out, newPrev := buildDigestRows(prev, current, meta)
+	if len(out) != 0 {
+		t.Fatalf("no-prev key must emit 0 rows (seed only), got %d (count=%d)", len(out), out[0].QueryCount)
 	}
-	if out[0].Digest != overflowDigestKey {
-		t.Errorf("Digest = %q, want %q", out[0].Digest, overflowDigestKey)
-	}
-	if out[0].QueryCount != 42 {
-		t.Errorf("new-key QueryCount = %d, want full current 42", out[0].QueryCount)
-	}
-	if out[0].RowsExamined != 7 {
-		t.Errorf("new-key RowsExamined = %d, want 7", out[0].RowsExamined)
-	}
-	if newPrev[overflowDigestKey].queryCount != 42 {
-		t.Errorf("baseline not seeded for new key: %d", newPrev[overflowDigestKey].queryCount)
+	if newPrev[overflowDigestKey].queryCount != 431_280_531 {
+		t.Errorf("baseline not seeded for no-prev key: %d", newPrev[overflowDigestKey].queryCount)
 	}
 }
 
-// TestBuildUserRowsNewKeyAfterInit is the per-user analogue of the Bug-D fix.
-func TestBuildUserRowsNewKeyAfterInit(t *testing.T) {
+// TestBuildUserRowsNoPrevSeedsAndSkips is the per-user analogue — this is the path
+// that produced the goldex_prod_user 862M inflation in prod.
+func TestBuildUserRowsNoPrevSeedsAndSkips(t *testing.T) {
 	t.Parallel()
 	meta := rowMeta{clusterName: "cl", hostname: "node1", now: time.Now()}
 
 	prev := map[string]userPrev{"old_user": {queryCount: 5}}
-	current := map[string]userCurrent{"new_user": {queryCount: 99, queryTimeMs: 10}}
+	current := map[string]userCurrent{"goldex_prod_user": {queryCount: 431_280_609, queryTimeMs: 10}}
 
-	out, _ := buildUserRows(prev, true, current, meta)
-	if len(out) != 1 {
-		t.Fatalf("new user on initialized node must emit 1 row, got %d", len(out))
+	out, newPrev := buildUserRows(prev, current, meta)
+	if len(out) != 0 {
+		t.Fatalf("no-prev user must emit 0 rows (seed only), got %d (count=%d)", len(out), out[0].QueryCount)
 	}
-	if out[0].QueryCount != 99 {
-		t.Errorf("new-user QueryCount = %d, want full current 99", out[0].QueryCount)
+	if newPrev["goldex_prod_user"].queryCount != 431_280_609 {
+		t.Errorf("baseline not seeded for no-prev user: %d", newPrev["goldex_prod_user"].queryCount)
 	}
 }
 
@@ -178,7 +171,7 @@ func TestBuildDigestRowsReset(t *testing.T) {
 		"digest_a": {digest: "digest_a", queryCount: 5, queryTimeMs: 25},
 	}
 
-	out, _ := buildDigestRows(prev, true, current, meta)
+	out, _ := buildDigestRows(prev, current, meta)
 	if len(out) != 1 {
 		t.Fatalf("reset must emit 1 row, got %d", len(out))
 	}
@@ -196,7 +189,7 @@ func TestBuildDigestRowsZeroDelta(t *testing.T) {
 	prev := map[string]digestPrev{"digest_a": {queryCount: 100, queryTimeMs: 500}}
 	current := map[string]digestCurrent{"digest_a": {digest: "digest_a", queryCount: 100, queryTimeMs: 500}}
 
-	out, newPrev := buildDigestRows(prev, true, current, meta)
+	out, newPrev := buildDigestRows(prev, current, meta)
 	if len(out) != 0 {
 		t.Fatalf("zero delta must emit 0 rows, got %d", len(out))
 	}
@@ -216,7 +209,7 @@ func TestBuildUserRowsFirstObservation(t *testing.T) {
 		"exchange-backend": {queryCount: 4_158_467_519, queryTimeMs: 9e11},
 	}
 
-	out, newPrev := buildUserRows(nil, false, current, meta)
+	out, newPrev := buildUserRows(nil, current, meta)
 	if len(out) != 0 {
 		t.Fatalf("cold start must emit 0 rows, got %d (count=%d)", len(out), out[0].QueryCount)
 	}
@@ -262,7 +255,7 @@ func TestBuildUserRowsDelta(t *testing.T) {
 	prev := map[string]userPrev{"u": {queryCount: 1000, queryTimeMs: 200, rowsExamined: 50}}
 	current := map[string]userCurrent{"u": {queryCount: 1007, queryTimeMs: 210, rowsExamined: 90}}
 
-	out, _ := buildUserRows(prev, true, current, meta)
+	out, _ := buildUserRows(prev, current, meta)
 	if len(out) != 1 {
 		t.Fatalf("expected 1 row, got %d", len(out))
 	}

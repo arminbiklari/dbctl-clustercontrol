@@ -22,16 +22,17 @@ import (
 // only that increment as a bucket row. This lets the API aggregate any time
 // range with a plain SUM — no per-query delta math required.
 //
-// Restart behaviour: in-memory previous state is lost on restart. perf_schema
-// counters are cumulative since the MySQL server started (potentially weeks of
-// queries), so on the FIRST cycle for a node there is NO valid baseline. Emitting
-// the full cumulative value as a single bucket would inject a multi-billion-row
-// spike that dwarfs the real per-cycle deltas. That first cycle therefore only
-// seeds the baseline and emits nothing (its one interval of traffic is lost —
-// negligible vs the corruption it prevents). Once a baseline exists, a digest/user
-// that appears with NO prev is genuinely new within that interval, so its full
-// current value is a valid single-interval delta and IS emitted — this keeps
-// one-shot DDL and rare queries visible in QAN. See buildDigestRows.
+// No-baseline rule: perf_schema counters are cumulative since the MySQL server
+// started (potentially months of queries). Whenever a digest/user key has NO
+// previous snapshot — the probe just (re)started, OR the key transiently left the
+// snapshot and reappeared (e.g. proxysql multiplexing churns by_user rows, or a
+// digest is evicted and re-seen) — its full current value is that lifetime
+// cumulative counter, NOT a single interval. Emitting it injects a multi-billion-row
+// spike that dwarfs every real delta (observed in prod: one bucket = 431M, the full
+// statement/com/Execute counter). So any no-prev key ONLY seeds the baseline and
+// emits nothing; one lost interval of a genuinely-new key is negligible, and QAN
+// one-shot DDL is already covered by Recommendations' cumulative snapshots. See
+// buildDigestRows.
 type queryAnalyticsProbe struct {
 	repo     store.ClusterRepo
 	interval time.Duration
@@ -122,27 +123,21 @@ type rowMeta struct {
 
 // buildDigestRows turns a current snapshot plus the previous snapshot into delta
 // bucket rows and the next previous snapshot. It is the pure core of
-// collectDigests, isolated so the cold-start / new-key / reset / zero behaviours
-// are unit-testable without a live MySQL connection.
+// collectDigests, isolated so the no-baseline / reset / zero behaviours are
+// unit-testable without a live MySQL connection.
 //
-// initialized reports whether this node has completed at least one prior cycle
-// (i.e. a baseline snapshot of all then-existing digests already exists). It is
-// what separates the two "no prev" cases:
-//
-//   - cold start (initialized == false): the probe just (re)started, so a digest
-//     with no prev carries its whole MySQL-uptime cumulative value, not a single
-//     cycle. Seed the baseline and emit nothing — emitting would inject a
-//     multi-billion-row spike. The genuine first interval of traffic is lost.
-//   - new key (initialized == true): a digest with no prev did not exist at the
-//     last cycle, so it was born within this interval; its full current value IS a
-//     valid single-interval delta. Emit it. This recovers one-shot DDL and rare
-//     queries that would otherwise never appear in QAN.
-//
-// Other rules:
+// Rules:
+//   - no prev: seed the baseline and emit nothing. The full current value is the
+//     perf_schema lifetime-cumulative counter (since server start), not a single
+//     interval — emitting it injects a multi-billion-row spike. This applies to BOTH
+//     a cold (re)start AND a key that reappears mid-run after transiently leaving
+//     the snapshot (proxysql multiplexing, digest eviction). The one lost interval
+//     is negligible; the dump it prevents is not.
 //   - negative delta (perf_schema reset on MySQL restart): emit the full current
-//     value, which is the post-reset accumulation.
+//     value — right after a reset the counter is near zero, so it is at most one
+//     interval of post-reset accumulation (bounded, unlike a no-prev counter).
 //   - zero delta: refresh baseline, emit nothing.
-func buildDigestRows(prevMap map[string]digestPrev, initialized bool, current map[string]digestCurrent, meta rowMeta) ([]*store.QueryDigestMetric, map[string]digestPrev) {
+func buildDigestRows(prevMap map[string]digestPrev, current map[string]digestCurrent, meta rowMeta) ([]*store.QueryDigestMetric, map[string]digestPrev) {
 	newPrev := make(map[string]digestPrev, len(current))
 	var out []*store.QueryDigestMetric
 
@@ -155,40 +150,31 @@ func buildDigestRows(prevMap map[string]digestPrev, initialized bool, current ma
 		}
 		newPrev[digest] = snap
 
-		dCount := cur.queryCount
-		dTime := cur.queryTimeMs
-		dLock := cur.lockTimeMs
-		dSent := cur.rowsSent
-		dExam := cur.rowsExamined
-		dAff := cur.rowsAffected
-		dNoIdx := cur.noIndexUsed
-
-		if prev, ok := prevMap[digest]; ok {
-			dCount = cur.queryCount - prev.queryCount
-			dTime = cur.queryTimeMs - prev.queryTimeMs
-			dLock = cur.lockTimeMs - prev.lockTimeMs
-			dSent = cur.rowsSent - prev.rowsSent
-			dExam = cur.rowsExamined - prev.rowsExamined
-			dAff = cur.rowsAffected - prev.rowsAffected
-			dNoIdx = cur.noIndexUsed - prev.noIndexUsed
-
-			// Negative delta = perf_schema reset (MySQL restart). Fall back to the
-			// full current value so the restart cycle isn't silently dropped.
-			if dCount < 0 || dTime < 0 {
-				dCount = cur.queryCount
-				dTime = cur.queryTimeMs
-				dLock = cur.lockTimeMs
-				dSent = cur.rowsSent
-				dExam = cur.rowsExamined
-				dAff = cur.rowsAffected
-				dNoIdx = cur.noIndexUsed
-			}
-		} else if !initialized {
-			// Cold start, no baseline: seed only (full current is uptime-cumulative).
+		prev, ok := prevMap[digest]
+		if !ok {
+			// No baseline: seed only, emit nothing (full current is lifetime-cumulative).
 			continue
 		}
-		// else: initialized && new key → dCount..dNoIdx already hold full current,
-		// which is the correct single-interval delta.
+
+		dCount := cur.queryCount - prev.queryCount
+		dTime := cur.queryTimeMs - prev.queryTimeMs
+		dLock := cur.lockTimeMs - prev.lockTimeMs
+		dSent := cur.rowsSent - prev.rowsSent
+		dExam := cur.rowsExamined - prev.rowsExamined
+		dAff := cur.rowsAffected - prev.rowsAffected
+		dNoIdx := cur.noIndexUsed - prev.noIndexUsed
+
+		// Negative delta = perf_schema reset (MySQL restart). Fall back to the full
+		// current value — near zero right after a reset, so bounded to one interval.
+		if dCount < 0 || dTime < 0 {
+			dCount = cur.queryCount
+			dTime = cur.queryTimeMs
+			dLock = cur.lockTimeMs
+			dSent = cur.rowsSent
+			dExam = cur.rowsExamined
+			dAff = cur.rowsAffected
+			dNoIdx = cur.noIndexUsed
+		}
 
 		if dCount == 0 {
 			continue
@@ -217,9 +203,12 @@ func buildDigestRows(prevMap map[string]digestPrev, initialized bool, current ma
 	return out, newPrev
 }
 
-// buildUserRows is the per-user analogue of buildDigestRows. Same cold-start /
-// new-key / reset / zero rules apply (see buildDigestRows for the rationale).
-func buildUserRows(prevMap map[string]userPrev, initialized bool, current map[string]userCurrent, meta rowMeta) ([]*store.QueryUserMetric, map[string]userPrev) {
+// buildUserRows is the per-user analogue of buildDigestRows. Same no-baseline /
+// reset / zero rules apply (see buildDigestRows for the rationale). The no-prev
+// dump was the dominant user-tab inflation: statement/com/Execute is cumulative
+// since server start, and proxysql multiplexing churns by_user rows in and out,
+// so a reappearing user with no prev would emit its whole lifetime counter.
+func buildUserRows(prevMap map[string]userPrev, current map[string]userCurrent, meta rowMeta) ([]*store.QueryUserMetric, map[string]userPrev) {
 	newPrev := make(map[string]userPrev, len(current))
 	var out []*store.QueryUserMetric
 
@@ -231,34 +220,28 @@ func buildUserRows(prevMap map[string]userPrev, initialized bool, current map[st
 		}
 		newPrev[userName] = snap
 
-		dCount := cur.queryCount
-		dTime := cur.queryTimeMs
-		dLock := cur.lockTimeMs
-		dSent := cur.rowsSent
-		dExam := cur.rowsExamined
-		dAff := cur.rowsAffected
-
-		if prev, ok := prevMap[userName]; ok {
-			dCount = cur.queryCount - prev.queryCount
-			dTime = cur.queryTimeMs - prev.queryTimeMs
-			dLock = cur.lockTimeMs - prev.lockTimeMs
-			dSent = cur.rowsSent - prev.rowsSent
-			dExam = cur.rowsExamined - prev.rowsExamined
-			dAff = cur.rowsAffected - prev.rowsAffected
-
-			if dCount < 0 || dTime < 0 {
-				dCount = cur.queryCount
-				dTime = cur.queryTimeMs
-				dLock = cur.lockTimeMs
-				dSent = cur.rowsSent
-				dExam = cur.rowsExamined
-				dAff = cur.rowsAffected
-			}
-		} else if !initialized {
-			// Cold start, no baseline: seed only.
+		prev, ok := prevMap[userName]
+		if !ok {
+			// No baseline: seed only, emit nothing (full current is lifetime-cumulative).
 			continue
 		}
-		// else: initialized && new user → full current is the single-interval delta.
+
+		dCount := cur.queryCount - prev.queryCount
+		dTime := cur.queryTimeMs - prev.queryTimeMs
+		dLock := cur.lockTimeMs - prev.lockTimeMs
+		dSent := cur.rowsSent - prev.rowsSent
+		dExam := cur.rowsExamined - prev.rowsExamined
+		dAff := cur.rowsAffected - prev.rowsAffected
+
+		// Negative delta = perf_schema reset (MySQL restart). Bounded to one interval.
+		if dCount < 0 || dTime < 0 {
+			dCount = cur.queryCount
+			dTime = cur.queryTimeMs
+			dLock = cur.lockTimeMs
+			dSent = cur.rowsSent
+			dExam = cur.rowsExamined
+			dAff = cur.rowsAffected
+		}
 
 		if dCount == 0 {
 			continue
@@ -400,7 +383,7 @@ func (p *queryAnalyticsProbe) collectDigests(ctx context.Context, client *mysqlc
 	// scheduler cadence drift), not the static interval. See effectivePeriodSec.
 	periodSec := effectivePeriodSec(prevAt, hasPrevAt && initialized, now, int(p.interval.Seconds()))
 	meta := rowMeta{clusterName: clusterName, hostname: hostname, now: now, periodSec: periodSec}
-	out, newPrev := buildDigestRows(prevMap, initialized, current, meta)
+	out, newPrev := buildDigestRows(prevMap, current, meta)
 	p.prev[nodeKey] = newPrev
 	p.prevAt[nodeKey] = now
 	p.mu.Unlock()
@@ -443,8 +426,8 @@ func (p *queryAnalyticsProbe) collectUsers(ctx context.Context, client *mysqlcli
 	meta := rowMeta{clusterName: clusterName, hostname: hostname, now: now}
 
 	p.mu.Lock()
-	prevMap, initialized := p.prevUser[nodeKey]
-	out, newPrev := buildUserRows(prevMap, initialized, current, meta)
+	prevMap := p.prevUser[nodeKey]
+	out, newPrev := buildUserRows(prevMap, current, meta)
 	p.prevUser[nodeKey] = newPrev
 	p.mu.Unlock()
 
