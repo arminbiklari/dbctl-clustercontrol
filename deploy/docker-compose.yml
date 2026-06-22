@@ -30,6 +30,21 @@ services:
       - /var/log/dbctl:/var/log/dbctl
       - /var/log/nginx/dbctl:/var/log/nginx
     restart: unless-stopped
+    # Resource limits. The omnibus shares one host between PostgreSQL, the three
+    # dbctld processes (httpserver/scheduler/analyzer), TimescaleDB background jobs,
+    # and nginx — without caps a heavy QAN query or compression job can starve the
+    # others. These are starting points for ~20 clusters / ~60 nodes; raise memory
+    # if PostgreSQL shared_buffers/work_mem are tuned up. For larger fleets, prefer
+    # externalizing PostgreSQL to its own host (each dbctld component already opens
+    # its own pool from cfg.Database — just repoint the DSN) instead of growing this.
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 8G
+        reservations:
+          cpus: "2.0"
+          memory: 4G
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/api/v1/health"]
       interval: 30s

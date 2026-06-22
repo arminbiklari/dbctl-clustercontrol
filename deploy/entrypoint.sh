@@ -116,8 +116,18 @@ if [ ! -f "${PGDATA}/PG_VERSION" ]; then
         --locale=C \
         --username="$DB_USER"
 
-    # Enable TimescaleDB before first start.
-    echo "shared_preload_libraries = 'timescaledb'" >> "${PGDATA}/postgresql.conf"
+    # Enable TimescaleDB before first start, and size connections + background
+    # workers for the multi-process omnibus. The four dbctld pools (httpserver,
+    # scheduler, analyzer, CLI) can each open up to ~25 connections, so the default
+    # max_connections=100 is too tight; 200 leaves headroom plus superuser/admin
+    # slots. timescaledb.max_background_workers must cover compression + retention +
+    # continuous-aggregate refresh jobs across all hypertables. These are applied
+    # only on first init; on an existing data dir edit postgresql.conf and restart.
+    cat >> "${PGDATA}/postgresql.conf" <<EOF
+shared_preload_libraries = 'timescaledb'
+max_connections = 200
+timescaledb.max_background_workers = 16
+EOF
 
     # Allow local connections without password during init, then switch to md5.
     cat > "${PGDATA}/pg_hba.conf" <<EOF
