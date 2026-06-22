@@ -701,3 +701,28 @@ func TestApplyLockAnalysisTableNameNoSchema(t *testing.T) {
 		t.Errorf("object with empty Table should be schema only, got %q", recs[0].Object)
 	}
 }
+
+func TestClassifyStatement(t *testing.T) {
+	cases := []struct {
+		sample string
+		want   stmtKind
+	}{
+		{"SELECT * FROM users WHERE id = ?", stmtRead},
+		{"  select 1", stmtRead},
+		{"/* ApplicationName=DBeaver */ SELECT DISTINCT a.REF", stmtRead},
+		{"WITH cte AS (SELECT 1) SELECT * FROM cte", stmtRead},
+		{"SHOW FULL TABLES FROM wallgold", stmtRead},
+		{"INSERT INTO log_http_clients (service) VALUES (?)", stmtWrite},
+		{"update `sessions` set `payload` = ? where `id` = ?", stmtWrite},
+		{"DELETE FROM tokens WHERE id = ?", stmtWrite},
+		{"REPLACE INTO t VALUES (?)", stmtWrite},
+		{"COMMIT", stmtOther}, // TCL excluded upstream, but must not be classified read/write
+		{"SET NAMES utf8mb4", stmtOther},
+		{"", stmtOther},
+	}
+	for _, c := range cases {
+		if got := classifyStatement(c.sample); got != c.want {
+			t.Errorf("classifyStatement(%q) = %d, want %d", c.sample, got, c.want)
+		}
+	}
+}

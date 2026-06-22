@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/cache"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/domain"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql/queries"
@@ -38,6 +39,11 @@ const (
 	advUptimeGuardSecs   = 7 * 24 * 3600
 	advTrendMinDays      = 3.0
 	advExamineRatioWarn  = 100.0
+	// snapshotCacheTTL bounds how often the 30-day table-stat / index-usage windows
+	// are re-read from PostgreSQL. Those snapshots only change on the 24h schema
+	// probe, so re-scanning a month of rows every 5-minute analysis cycle is wasted
+	// I/O; caching for a few hours yields identical recommendations.
+	snapshotCacheTTL = 6 * time.Hour
 )
 
 // Analyzer holds the dependencies needed to analyze a MySQL node.
@@ -47,17 +53,31 @@ type Analyzer struct {
 	creds   credentials.Provider
 	cipher  *crypto.Cipher // may be nil — PMM password decryption
 	log     *logger.Logger
+
+	// 30-day snapshot read caches (keyed by cluster|node|dbFilter). Read-only data
+	// shared across analysis cycles; see snapshotCacheTTL.
+	tableStatCache  *cache.TTL[[]*store.TableStatSnapshot]
+	indexUsageCache *cache.TTL[[]*store.IndexUsageSnapshot]
 }
 
 // New creates an Analyzer.
 func New(
-	store AnalyzerStore,
+	st AnalyzerStore,
 	factory *mysqlclient.NodeClientFactory,
 	creds credentials.Provider,
 	cipher *crypto.Cipher,
 	log *logger.Logger,
 ) *Analyzer {
-	return &Analyzer{store: store, factory: factory, creds: creds, cipher: cipher, log: log}
+	return &Analyzer{
+		store: st, factory: factory, creds: creds, cipher: cipher, log: log,
+		tableStatCache:  cache.NewTTL[[]*store.TableStatSnapshot](snapshotCacheTTL),
+		indexUsageCache: cache.NewTTL[[]*store.IndexUsageSnapshot](snapshotCacheTTL),
+	}
+}
+
+// snapshotCacheKey builds the per-node, per-filter key for the 30-day read caches.
+func snapshotCacheKey(cluster, host, dbFilter string) string {
+	return cluster + "\x00" + host + "\x00" + dbFilter
 }
 
 // AnalyzeNode runs all 11 analysis functions for a single node, stores the results
@@ -124,11 +144,20 @@ func (a *Analyzer) AnalyzeNode(ctx context.Context, clusterName, nodeHostname, d
 	if !disabled("growth") {
 		recs = append(recs, a.analyzeGrowth(ctx, clusterName, nodeHostname, dbFilter)...)
 	}
-	if !disabled("missing_index") {
-		recs = append(recs, a.analyzeMissingIndexes(ctx, clusterName, nodeHostname)...)
-	}
-	if !disabled("slow_query") {
-		recs = append(recs, a.analyzeSlowQueries(ctx, clusterName, nodeHostname)...)
+	// Both missing-index and slow-query analyses read the same 24h slow-query
+	// snapshots — fetch once and share the slice (read-only in both).
+	if !disabled("missing_index") || !disabled("slow_query") {
+		since := time.Now().Add(-24 * time.Hour)
+		slowSnaps, err := a.store.ListSlowQuerySnapshots(ctx, clusterName, nodeHostname, since)
+		if err != nil {
+			a.log.Debug().Err(err).Str("node", nodeHostname).Msg("analyzer: slow-query snapshot read failed")
+		}
+		if !disabled("missing_index") {
+			recs = append(recs, a.analyzeMissingIndexes(slowSnaps)...)
+		}
+		if !disabled("slow_query") {
+			recs = append(recs, a.analyzeSlowQueries(slowSnaps)...)
+		}
 	}
 	if !disabled("security_account") {
 		recs = append(recs, a.analyzeSecurity(ctx, client)...)
@@ -140,7 +169,7 @@ func (a *Analyzer) AnalyzeNode(ctx context.Context, clusterName, nodeHostname, d
 		recs = append(recs, a.analyzeLocks(ctx, client, clusterName, nodeHostname)...)
 	}
 	if !disabled("workload") {
-		recs = append(recs, a.analyzeWorkload(ctx, client, dbFilter)...)
+		recs = append(recs, a.analyzeWorkload(ctx, clusterName, nodeHostname)...)
 	}
 
 	var hostMetrics *domain.HostMetrics
@@ -364,9 +393,18 @@ type indexTrend struct {
 
 func (a *Analyzer) indexReadDeltas(ctx context.Context, clusterName, hostname, dbFilter string) map[string]indexTrend {
 	out := map[string]indexTrend{}
-	since := time.Now().AddDate(0, 0, -advGrowthDays)
-	snaps, err := a.store.ListIndexUsageSnapshots(ctx, clusterName, hostname, dbFilter, "", since)
-	if err != nil || len(snaps) == 0 {
+	key := snapshotCacheKey(clusterName, hostname, dbFilter)
+	snaps, ok := a.indexUsageCache.Get(key)
+	if !ok {
+		since := time.Now().AddDate(0, 0, -advGrowthDays)
+		var err error
+		snaps, err = a.store.ListIndexUsageSnapshots(ctx, clusterName, hostname, dbFilter, "", since)
+		if err != nil {
+			return out
+		}
+		a.indexUsageCache.Set(key, snaps)
+	}
+	if len(snaps) == 0 {
 		return out
 	}
 	type bounds struct{ newest, oldest *store.IndexUsageSnapshot }
@@ -570,9 +608,18 @@ func (a *Analyzer) analyzeRedundantIndexesPrefix(ctx context.Context, client *my
 func (a *Analyzer) analyzeGrowth(ctx context.Context, clusterName, hostname, db string) []domain.Recommendation {
 	var recs []domain.Recommendation
 
-	since := time.Now().AddDate(0, 0, -advGrowthDays)
-	snaps, err := a.store.ListTableStatSnapshots(ctx, clusterName, hostname, db, "", since)
-	if err != nil || len(snaps) == 0 {
+	key := snapshotCacheKey(clusterName, hostname, db)
+	snaps, ok := a.tableStatCache.Get(key)
+	if !ok {
+		since := time.Now().AddDate(0, 0, -advGrowthDays)
+		var err error
+		snaps, err = a.store.ListTableStatSnapshots(ctx, clusterName, hostname, db, "", since)
+		if err != nil {
+			return recs
+		}
+		a.tableStatCache.Set(key, snaps)
+	}
+	if len(snaps) == 0 {
 		return recs
 	}
 
@@ -621,12 +668,10 @@ func (a *Analyzer) analyzeGrowth(ctx context.Context, clusterName, hostname, db 
 	return recs
 }
 
-func (a *Analyzer) analyzeMissingIndexes(ctx context.Context, clusterName, hostname string) []domain.Recommendation {
+func (a *Analyzer) analyzeMissingIndexes(snaps []*store.SlowQuerySnapshot) []domain.Recommendation {
 	var recs []domain.Recommendation
 
-	since := time.Now().Add(-24 * time.Hour)
-	snaps, err := a.store.ListSlowQuerySnapshots(ctx, clusterName, hostname, since)
-	if err != nil || len(snaps) == 0 {
+	if len(snaps) == 0 {
 		return recs
 	}
 
@@ -682,12 +727,10 @@ func (a *Analyzer) analyzeMissingIndexes(ctx context.Context, clusterName, hostn
 	return recs
 }
 
-func (a *Analyzer) analyzeSlowQueries(ctx context.Context, clusterName, hostname string) []domain.Recommendation {
+func (a *Analyzer) analyzeSlowQueries(snaps []*store.SlowQuerySnapshot) []domain.Recommendation {
 	var recs []domain.Recommendation
 
-	since := time.Now().Add(-24 * time.Hour)
-	snaps, err := a.store.ListSlowQuerySnapshots(ctx, clusterName, hostname, since)
-	if err != nil || len(snaps) == 0 {
+	if len(snaps) == 0 {
 		return recs
 	}
 
@@ -1023,29 +1066,35 @@ func (a *Analyzer) readStatusFloat(ctx context.Context, client *mysqlclient.Node
 	return 0, false
 }
 
-func (a *Analyzer) analyzeWorkload(ctx context.Context, client *mysqlclient.NodeClient, dbFilter string) []domain.Recommendation {
-	q, args := queries.BuildWorkloadStats(dbFilter)
-	rows, err := client.QueryContext(ctx, q, args...)
+// analyzeWorkload classifies the node's read/write mix from the QAN digest deltas
+// stored over the last 24h. This replaces the old approach of summing
+// table_io_waits_summary_by_table COUNT_READ/COUNT_WRITE, which were cumulative
+// since server start (lifetime totals in the trillions) and counted row-I/O — the
+// read phase of every UPDATE inflated "reads" so write% rounded to ~0, producing a
+// false "100% reads" verdict. Here the unit is the executed statement over a real
+// window, classified by its leading keyword, so the split reflects actual traffic.
+func (a *Analyzer) analyzeWorkload(ctx context.Context, clusterName, hostname string) []domain.Recommendation {
+	until := time.Now()
+	since := until.Add(-24 * time.Hour)
+	digs, err := a.store.SumQueryDigestMetrics(ctx, clusterName, hostname, since, until)
 	if err != nil {
-		a.log.Debug().Err(err).Msg("analyzer: workload query failed")
+		a.log.Debug().Err(err).Msg("analyzer: workload digest query failed")
 		return nil
 	}
-	defer rows.Close()
 
+	// reads/writes fields hold the per-digest statement count so topTablesBy can
+	// rank the hottest of each kind. Each digest contributes to exactly one side.
 	var tables []workloadTable
 	var totalRead, totalWrite int64
-	for rows.Next() {
-		var schema, name string
-		var reads, writes sql.NullInt64
-		if err := rows.Scan(&schema, &name, &reads, &writes); err != nil {
-			continue
+	for _, d := range digs {
+		switch classifyStatement(d.QuerySample) {
+		case stmtRead:
+			totalRead += d.QueryCount
+			tables = append(tables, workloadTable{name: workloadDigestLabel(d), reads: d.QueryCount})
+		case stmtWrite:
+			totalWrite += d.QueryCount
+			tables = append(tables, workloadTable{name: workloadDigestLabel(d), writes: d.QueryCount})
 		}
-		tables = append(tables, workloadTable{name: schema + "." + name, reads: reads.Int64, writes: writes.Int64})
-		totalRead += reads.Int64
-		totalWrite += writes.Int64
-	}
-	if err := rows.Err(); err != nil {
-		a.log.Debug().Err(err).Msg("analyzer: workload iteration failed")
 	}
 
 	total := totalRead + totalWrite
@@ -1066,7 +1115,7 @@ func (a *Analyzer) analyzeWorkload(ctx context.Context, client *mysqlclient.Node
 	topReads := topTablesBy(tables, func(t workloadTable) int64 { return t.reads }, 3)
 	topWrites := topTablesBy(tables, func(t workloadTable) int64 { return t.writes }, 3)
 
-	msg := fmt.Sprintf("Workload is %s (%.1f%% reads / %.1f%% writes since last counter reset).", profile, readPct, writePct)
+	msg := fmt.Sprintf("Workload is %s (%.1f%% reads / %.1f%% writes over the last 24h).", profile, readPct, writePct)
 	if len(topReads) > 0 {
 		msg += " Hottest reads: " + strings.Join(topReads, ", ") + "."
 	}
@@ -1364,6 +1413,54 @@ func sortRecommendations(recs []domain.Recommendation) {
 type workloadTable struct {
 	name          string
 	reads, writes int64
+}
+
+type stmtKind int
+
+const (
+	stmtOther stmtKind = iota
+	stmtRead
+	stmtWrite
+)
+
+// classifyStatement maps a query sample to read / write / other by its leading
+// keyword. Leading block comments (e.g. "/* ApplicationName=... */ SELECT ...")
+// and whitespace are skipped first. TCL/SET is already excluded upstream, so it
+// is not handled here.
+func classifyStatement(sample string) stmtKind {
+	s := strings.TrimSpace(sample)
+	for strings.HasPrefix(s, "/*") {
+		end := strings.Index(s, "*/")
+		if end < 0 {
+			break
+		}
+		s = strings.TrimSpace(s[end+2:])
+	}
+	kw := s
+	if i := strings.IndexAny(kw, " \t\r\n("); i >= 0 {
+		kw = kw[:i]
+	}
+	switch strings.ToUpper(kw) {
+	case "SELECT", "WITH", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "TABLE", "VALUES":
+		return stmtRead
+	case "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "LOAD":
+		return stmtWrite
+	default:
+		return stmtOther
+	}
+}
+
+// workloadDigestLabel builds a concise "schema: sample" label for a hottest-list
+// entry from a stored digest summary.
+func workloadDigestLabel(d *store.QueryDigestSummary) string {
+	label := truncate(strings.Join(strings.Fields(d.QuerySample), " "), 60)
+	if label == "" {
+		label = d.Digest
+	}
+	if d.SchemaName != "" {
+		return d.SchemaName + ": " + label
+	}
+	return label
 }
 
 func topTablesBy(tables []workloadTable, metric func(workloadTable) int64, n int) []string {

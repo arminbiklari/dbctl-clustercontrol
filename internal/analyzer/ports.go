@@ -39,6 +39,9 @@ type SnapshotReader interface {
 	InsertLockSnapshot(ctx context.Context, s *store.LockSnapshot) error
 	LatestInnoDBSamples(ctx context.Context, clusterName string) ([]*store.InnoDBSample, error)
 	GetAppSettings(ctx context.Context) (*store.AppSettings, error)
+	// SumQueryDigestMetrics aggregates the stored QAN digest deltas for a node over
+	// [since, until) — used by the workload analyzer to classify the read/write mix.
+	SumQueryDigestMetrics(ctx context.Context, cluster, node string, since, until time.Time) ([]*store.QueryDigestSummary, error)
 }
 
 // RecommendationWriter is what the analyzer writes to the store.

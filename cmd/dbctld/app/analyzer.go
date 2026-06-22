@@ -79,7 +79,9 @@ func runAnalyzer(ctx context.Context, cfg *config.Config, log *logger.Logger) er
 
 	// Default analysis interval: 5 minutes. Configurable via collector.interval in future.
 	interval := parseDuration(cfg.Collector.Interval, 5*time.Minute)
-	runner := analyzer.NewRunner(anlz, interval, log)
+	// Reuse the collector's node-concurrency knob so analyzer parallelism matches the
+	// scheduler's; defaults to 8 inside NewRunner when unset.
+	runner := analyzer.NewRunner(anlz, interval, cfg.Collector.NodeConcurrency, log)
 
 	log.Info().Dur("interval", interval).Msg("analyzer: runner starting")
 	runner.Run(ctx)
