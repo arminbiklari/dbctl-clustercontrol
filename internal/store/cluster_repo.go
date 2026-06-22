@@ -484,26 +484,34 @@ func (r *pgClusterRepo) DeleteSlowQuerySnapshotsBefore(ctx context.Context, cuto
 
 // ── Table Stat Snapshots ──────────────────────────────────────────────────────
 
+// ptrAny unwraps a nullable pointer for COPY: nil → SQL NULL, else the value.
+func ptrAny[T any](p *T) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// InsertTableStatSnapshots bulk-loads via COPY. table_stat is one row per table per
+// node, so a node with thousands of tables would otherwise issue thousands of
+// individual INSERT round-trips per cycle; COPY collapses that into one stream.
 func (r *pgClusterRepo) InsertTableStatSnapshots(ctx context.Context, snaps []*TableStatSnapshot) error {
-	for _, s := range snaps {
-		if err := r.q.InsertTableStatSnapshot(ctx, storedb.InsertTableStatSnapshotParams{
-			ClusterName:   s.ClusterName,
-			NodeHostname:  s.NodeHostname,
-			SchemaName:    s.SchemaName,
-			TableName:     s.TableName,
-			CapturedAt:    pgtype.Timestamptz{Time: s.CapturedAt, Valid: true},
-			Engine:        textFromPtr(s.Engine),
-			RowCount:      int64FromPtr(s.RowCount),
-			AvgRowLength:  int64FromPtr(s.AvgRowLength),
-			DataLength:    int64FromPtr(s.DataLength),
-			IndexLength:   int64FromPtr(s.IndexLength),
-			DataFree:      int64FromPtr(s.DataFree),
-			AutoIncrement: int64FromPtr(s.AutoIncrement),
-		}); err != nil {
-			return err
+	if len(snaps) == 0 {
+		return nil
+	}
+	rows := make([][]any, len(snaps))
+	for i, s := range snaps {
+		rows[i] = []any{
+			s.ClusterName, s.NodeHostname, s.SchemaName, s.TableName, s.CapturedAt,
+			ptrAny(s.Engine), ptrAny(s.RowCount), ptrAny(s.AvgRowLength),
+			ptrAny(s.DataLength), ptrAny(s.IndexLength), ptrAny(s.DataFree), ptrAny(s.AutoIncrement),
 		}
 	}
-	return nil
+	_, err := r.pool.CopyFrom(ctx, pgx.Identifier{"table_stat_snapshots"},
+		[]string{"cluster_name", "node_hostname", "schema_name", "table_name", "captured_at",
+			"engine", "row_count", "avg_row_length", "data_length", "index_length", "data_free", "auto_increment"},
+		pgx.CopyFromRows(rows))
+	return err
 }
 
 func (r *pgClusterRepo) ListTableStatSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*TableStatSnapshot, error) {
@@ -530,24 +538,24 @@ func (r *pgClusterRepo) DeleteTableStatSnapshotsBefore(ctx context.Context, cuto
 
 // ── Index Usage Snapshots ─────────────────────────────────────────────────────
 
+// InsertIndexUsageSnapshots bulk-loads via COPY — one row per index per table per
+// node, the highest fan-out of the schema snapshots.
 func (r *pgClusterRepo) InsertIndexUsageSnapshots(ctx context.Context, snaps []*IndexUsageSnapshot) error {
-	for _, s := range snaps {
-		if err := r.q.InsertIndexUsageSnapshot(ctx, storedb.InsertIndexUsageSnapshotParams{
-			ClusterName:  s.ClusterName,
-			NodeHostname: s.NodeHostname,
-			SchemaName:   s.SchemaName,
-			TableName:    s.TableName,
-			IndexName:    s.IndexName,
-			CapturedAt:   pgtype.Timestamptz{Time: s.CapturedAt, Valid: true},
-			RowsRead:     int64FromPtr(s.RowsRead),
-			RowsInserted: int64FromPtr(s.RowsInserted),
-			RowsUpdated:  int64FromPtr(s.RowsUpdated),
-			RowsDeleted:  int64FromPtr(s.RowsDeleted),
-		}); err != nil {
-			return err
+	if len(snaps) == 0 {
+		return nil
+	}
+	rows := make([][]any, len(snaps))
+	for i, s := range snaps {
+		rows[i] = []any{
+			s.ClusterName, s.NodeHostname, s.SchemaName, s.TableName, s.IndexName, s.CapturedAt,
+			ptrAny(s.RowsRead), ptrAny(s.RowsInserted), ptrAny(s.RowsUpdated), ptrAny(s.RowsDeleted),
 		}
 	}
-	return nil
+	_, err := r.pool.CopyFrom(ctx, pgx.Identifier{"index_usage_snapshots"},
+		[]string{"cluster_name", "node_hostname", "schema_name", "table_name", "index_name", "captured_at",
+			"rows_read", "rows_inserted", "rows_updated", "rows_deleted"},
+		pgx.CopyFromRows(rows))
+	return err
 }
 
 func (r *pgClusterRepo) ListIndexUsageSnapshots(ctx context.Context, clusterName, nodeHostname, schemaName, tableName string, since time.Time) ([]*IndexUsageSnapshot, error) {
