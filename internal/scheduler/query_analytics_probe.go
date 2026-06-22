@@ -24,12 +24,14 @@ import (
 //
 // Restart behaviour: in-memory previous state is lost on restart. perf_schema
 // counters are cumulative since the MySQL server started (potentially weeks of
-// queries), so the first observation of any digest/user after a probe restart
-// has NO valid baseline. Emitting the full cumulative value as a single bucket
-// would inject a multi-billion-row spike that dwarfs the real per-cycle deltas.
-// Instead the first observation only seeds the baseline and emits nothing; the
-// next cycle produces the first real delta. The genuine first-cycle traffic
-// (one interval) is lost — negligible vs the corruption it prevents.
+// queries), so on the FIRST cycle for a node there is NO valid baseline. Emitting
+// the full cumulative value as a single bucket would inject a multi-billion-row
+// spike that dwarfs the real per-cycle deltas. That first cycle therefore only
+// seeds the baseline and emits nothing (its one interval of traffic is lost —
+// negligible vs the corruption it prevents). Once a baseline exists, a digest/user
+// that appears with NO prev is genuinely new within that interval, so its full
+// current value is a valid single-interval delta and IS emitted — this keeps
+// one-shot DDL and rare queries visible in QAN. See buildDigestRows.
 type queryAnalyticsProbe struct {
 	repo     store.ClusterRepo
 	interval time.Duration
@@ -38,7 +40,32 @@ type queryAnalyticsProbe struct {
 	mu       sync.Mutex
 	prev     map[string]map[string]digestPrev // nodeKey → digest → prev snapshot
 	prevUser map[string]map[string]userPrev   // nodeKey → userName → prev snapshot
+	prevAt   map[string]time.Time             // nodeKey → wall-clock of previous digest observation
 }
+
+// effectivePeriodSec returns the true elapsed seconds between the previous digest
+// observation for a node and now, so each bucket records the window it actually
+// covers. perf_schema counters accumulate in real time; if a collection cycle runs
+// late (scheduler busy, slow node) the delta spans more than the nominal interval,
+// and labelling it with the static interval would over-report any delta/period rate.
+// Falls back to the configured interval when there is no prior observation (cold
+// start) or the measured gap is non-positive (clock skew).
+func effectivePeriodSec(prevAt time.Time, hasPrev bool, now time.Time, fallbackSec int) int {
+	if fallbackSec <= 0 {
+		fallbackSec = 300
+	}
+	if !hasPrev {
+		return fallbackSec
+	}
+	if el := now.Sub(prevAt).Seconds(); el > 0 {
+		return int(el + 0.5) // round to nearest second
+	}
+	return fallbackSec
+}
+
+// overflowDigestKey is the synthetic digest/schema label for the
+// performance_schema DIGEST=NULL overflow row (see collectDigests).
+const overflowDigestKey = "(overflow)"
 
 type digestPrev struct {
 	queryCount   int64
@@ -95,16 +122,27 @@ type rowMeta struct {
 
 // buildDigestRows turns a current snapshot plus the previous snapshot into delta
 // bucket rows and the next previous snapshot. It is the pure core of
-// collectDigests, isolated so the first-observation / restart / reset / zero
-// behaviours are unit-testable without a live MySQL connection.
+// collectDigests, isolated so the cold-start / new-key / reset / zero behaviours
+// are unit-testable without a live MySQL connection.
 //
-// Rules:
-//   - no prev for a digest (first observation after probe start/restart): seed
-//     the baseline, emit nothing — the cumulative value is not a single-cycle delta.
+// initialized reports whether this node has completed at least one prior cycle
+// (i.e. a baseline snapshot of all then-existing digests already exists). It is
+// what separates the two "no prev" cases:
+//
+//   - cold start (initialized == false): the probe just (re)started, so a digest
+//     with no prev carries its whole MySQL-uptime cumulative value, not a single
+//     cycle. Seed the baseline and emit nothing — emitting would inject a
+//     multi-billion-row spike. The genuine first interval of traffic is lost.
+//   - new key (initialized == true): a digest with no prev did not exist at the
+//     last cycle, so it was born within this interval; its full current value IS a
+//     valid single-interval delta. Emit it. This recovers one-shot DDL and rare
+//     queries that would otherwise never appear in QAN.
+//
+// Other rules:
 //   - negative delta (perf_schema reset on MySQL restart): emit the full current
 //     value, which is the post-reset accumulation.
 //   - zero delta: refresh baseline, emit nothing.
-func buildDigestRows(prevMap map[string]digestPrev, current map[string]digestCurrent, meta rowMeta) ([]*store.QueryDigestMetric, map[string]digestPrev) {
+func buildDigestRows(prevMap map[string]digestPrev, initialized bool, current map[string]digestCurrent, meta rowMeta) ([]*store.QueryDigestMetric, map[string]digestPrev) {
 	newPrev := make(map[string]digestPrev, len(current))
 	var out []*store.QueryDigestMetric
 
@@ -115,38 +153,43 @@ func buildDigestRows(prevMap map[string]digestPrev, current map[string]digestCur
 			rowsExamined: cur.rowsExamined, rowsAffected: cur.rowsAffected,
 			noIndexUsed: cur.noIndexUsed,
 		}
+		newPrev[digest] = snap
 
-		prev, ok := prevMap[digest]
-		if !ok {
-			// First observation — no baseline to diff against. The cumulative
-			// value spans the whole MySQL uptime, not this cycle, so emitting it
-			// would corrupt every aggregation. Seed the baseline and skip; the
-			// next cycle yields the first real delta.
-			newPrev[digest] = snap
+		dCount := cur.queryCount
+		dTime := cur.queryTimeMs
+		dLock := cur.lockTimeMs
+		dSent := cur.rowsSent
+		dExam := cur.rowsExamined
+		dAff := cur.rowsAffected
+		dNoIdx := cur.noIndexUsed
+
+		if prev, ok := prevMap[digest]; ok {
+			dCount = cur.queryCount - prev.queryCount
+			dTime = cur.queryTimeMs - prev.queryTimeMs
+			dLock = cur.lockTimeMs - prev.lockTimeMs
+			dSent = cur.rowsSent - prev.rowsSent
+			dExam = cur.rowsExamined - prev.rowsExamined
+			dAff = cur.rowsAffected - prev.rowsAffected
+			dNoIdx = cur.noIndexUsed - prev.noIndexUsed
+
+			// Negative delta = perf_schema reset (MySQL restart). Fall back to the
+			// full current value so the restart cycle isn't silently dropped.
+			if dCount < 0 || dTime < 0 {
+				dCount = cur.queryCount
+				dTime = cur.queryTimeMs
+				dLock = cur.lockTimeMs
+				dSent = cur.rowsSent
+				dExam = cur.rowsExamined
+				dAff = cur.rowsAffected
+				dNoIdx = cur.noIndexUsed
+			}
+		} else if !initialized {
+			// Cold start, no baseline: seed only (full current is uptime-cumulative).
 			continue
 		}
+		// else: initialized && new key → dCount..dNoIdx already hold full current,
+		// which is the correct single-interval delta.
 
-		dCount := cur.queryCount - prev.queryCount
-		dTime := cur.queryTimeMs - prev.queryTimeMs
-		dLock := cur.lockTimeMs - prev.lockTimeMs
-		dSent := cur.rowsSent - prev.rowsSent
-		dExam := cur.rowsExamined - prev.rowsExamined
-		dAff := cur.rowsAffected - prev.rowsAffected
-		dNoIdx := cur.noIndexUsed - prev.noIndexUsed
-
-		// Negative delta = perf_schema reset (MySQL restart). Use full current
-		// value so the restart cycle isn't silently dropped.
-		if dCount < 0 || dTime < 0 {
-			dCount = cur.queryCount
-			dTime = cur.queryTimeMs
-			dLock = cur.lockTimeMs
-			dSent = cur.rowsSent
-			dExam = cur.rowsExamined
-			dAff = cur.rowsAffected
-			dNoIdx = cur.noIndexUsed
-		}
-
-		newPrev[digest] = snap
 		if dCount == 0 {
 			continue
 		}
@@ -174,9 +217,9 @@ func buildDigestRows(prevMap map[string]digestPrev, current map[string]digestCur
 	return out, newPrev
 }
 
-// buildUserRows is the per-user analogue of buildDigestRows. Same first-observation
-// / reset / zero rules apply.
-func buildUserRows(prevMap map[string]userPrev, current map[string]userCurrent, meta rowMeta) ([]*store.QueryUserMetric, map[string]userPrev) {
+// buildUserRows is the per-user analogue of buildDigestRows. Same cold-start /
+// new-key / reset / zero rules apply (see buildDigestRows for the rationale).
+func buildUserRows(prevMap map[string]userPrev, initialized bool, current map[string]userCurrent, meta rowMeta) ([]*store.QueryUserMetric, map[string]userPrev) {
 	newPrev := make(map[string]userPrev, len(current))
 	var out []*store.QueryUserMetric
 
@@ -186,31 +229,37 @@ func buildUserRows(prevMap map[string]userPrev, current map[string]userCurrent, 
 			lockTimeMs: cur.lockTimeMs, rowsSent: cur.rowsSent,
 			rowsExamined: cur.rowsExamined, rowsAffected: cur.rowsAffected,
 		}
+		newPrev[userName] = snap
 
-		prev, ok := prevMap[userName]
-		if !ok {
-			// First observation — no baseline. Seed and skip (see buildDigestRows).
-			newPrev[userName] = snap
+		dCount := cur.queryCount
+		dTime := cur.queryTimeMs
+		dLock := cur.lockTimeMs
+		dSent := cur.rowsSent
+		dExam := cur.rowsExamined
+		dAff := cur.rowsAffected
+
+		if prev, ok := prevMap[userName]; ok {
+			dCount = cur.queryCount - prev.queryCount
+			dTime = cur.queryTimeMs - prev.queryTimeMs
+			dLock = cur.lockTimeMs - prev.lockTimeMs
+			dSent = cur.rowsSent - prev.rowsSent
+			dExam = cur.rowsExamined - prev.rowsExamined
+			dAff = cur.rowsAffected - prev.rowsAffected
+
+			if dCount < 0 || dTime < 0 {
+				dCount = cur.queryCount
+				dTime = cur.queryTimeMs
+				dLock = cur.lockTimeMs
+				dSent = cur.rowsSent
+				dExam = cur.rowsExamined
+				dAff = cur.rowsAffected
+			}
+		} else if !initialized {
+			// Cold start, no baseline: seed only.
 			continue
 		}
+		// else: initialized && new user → full current is the single-interval delta.
 
-		dCount := cur.queryCount - prev.queryCount
-		dTime := cur.queryTimeMs - prev.queryTimeMs
-		dLock := cur.lockTimeMs - prev.lockTimeMs
-		dSent := cur.rowsSent - prev.rowsSent
-		dExam := cur.rowsExamined - prev.rowsExamined
-		dAff := cur.rowsAffected - prev.rowsAffected
-
-		if dCount < 0 || dTime < 0 {
-			dCount = cur.queryCount
-			dTime = cur.queryTimeMs
-			dLock = cur.lockTimeMs
-			dSent = cur.rowsSent
-			dExam = cur.rowsExamined
-			dAff = cur.rowsAffected
-		}
-
-		newPrev[userName] = snap
 		if dCount == 0 {
 			continue
 		}
@@ -240,6 +289,7 @@ func NewQueryAnalyticsProbe(repo store.ClusterRepo, interval time.Duration, log 
 		log:      log,
 		prev:     make(map[string]map[string]digestPrev),
 		prevUser: make(map[string]map[string]userPrev),
+		prevAt:   make(map[string]time.Time),
 	}
 }
 
@@ -303,8 +353,19 @@ func (p *queryAnalyticsProbe) collectDigests(ctx context.Context, client *mysqlc
 			&rowsSent, &rowsExam, &rowsAff, &noIdx); err != nil {
 			continue
 		}
-		if !digest.Valid || digest.String == "" {
-			continue
+		digestKey := digest.String
+		if !digest.Valid || digestKey == "" {
+			// DIGEST=NULL is the overflow row: once performance_schema_digests_size
+			// is exceeded, every further distinct statement is summed here. Keep it
+			// under a synthetic key instead of dropping it, or the db/query tabs
+			// undercount the real workload by orders of magnitude.
+			digestKey = overflowDigestKey
+			if !schema.Valid || schema.String == "" {
+				schema = sql.NullString{String: overflowDigestKey, Valid: true}
+			}
+			if !sample.Valid || sample.String == "" {
+				sample = sql.NullString{String: "(performance_schema digest table full — raise performance_schema_digests_size)", Valid: true}
+			}
 		}
 		var schPtr, samplePtr *string
 		if schema.Valid && schema.String != "" {
@@ -313,8 +374,8 @@ func (p *queryAnalyticsProbe) collectDigests(ctx context.Context, client *mysqlc
 		if sample.Valid && sample.String != "" {
 			samplePtr = &sample.String
 		}
-		current[digest.String] = digestCurrent{
-			digest:       digest.String,
+		current[digestKey] = digestCurrent{
+			digest:       digestKey,
 			schemaName:   schPtr,
 			querySample:  samplePtr,
 			queryCount:   count.Int64,
@@ -332,15 +393,16 @@ func (p *queryAnalyticsProbe) collectDigests(ctx context.Context, client *mysqlc
 		return nil, err
 	}
 
-	periodSec := int(p.interval.Seconds())
-	if periodSec <= 0 {
-		periodSec = 300
-	}
-	meta := rowMeta{clusterName: clusterName, hostname: hostname, now: now, periodSec: periodSec}
-
 	p.mu.Lock()
-	out, newPrev := buildDigestRows(p.prev[nodeKey], current, meta)
+	prevMap, initialized := p.prev[nodeKey]
+	prevAt, hasPrevAt := p.prevAt[nodeKey]
+	// Bucket width = real elapsed since the last digest observation (honest under
+	// scheduler cadence drift), not the static interval. See effectivePeriodSec.
+	periodSec := effectivePeriodSec(prevAt, hasPrevAt && initialized, now, int(p.interval.Seconds()))
+	meta := rowMeta{clusterName: clusterName, hostname: hostname, now: now, periodSec: periodSec}
+	out, newPrev := buildDigestRows(prevMap, initialized, current, meta)
 	p.prev[nodeKey] = newPrev
+	p.prevAt[nodeKey] = now
 	p.mu.Unlock()
 
 	return out, nil
@@ -381,7 +443,8 @@ func (p *queryAnalyticsProbe) collectUsers(ctx context.Context, client *mysqlcli
 	meta := rowMeta{clusterName: clusterName, hostname: hostname, now: now}
 
 	p.mu.Lock()
-	out, newPrev := buildUserRows(p.prevUser[nodeKey], current, meta)
+	prevMap, initialized := p.prevUser[nodeKey]
+	out, newPrev := buildUserRows(prevMap, initialized, current, meta)
 	p.prevUser[nodeKey] = newPrev
 	p.mu.Unlock()
 

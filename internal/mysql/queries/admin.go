@@ -146,6 +146,17 @@ LIMIT 100
 // SelectSlowQueryDigests). The query_analytics probe reads this every cycle and
 // stores the DELTA vs the previous run as a bucket row. No LIMIT — all patterns
 // must be captured so the advisor can reason about the full workload.
+//
+// The DIGEST=NULL overflow row is deliberately KEPT (DIGEST_TEXT is also NULL for
+// it, so the TCL filter's COALESCE passes it through): once the server exceeds
+// performance_schema_digests_size, all further distinct statements collapse into
+// that single row, and dropping it would make the db/query tabs undercount the
+// real workload by orders of magnitude. The probe folds it into a synthetic
+// "(overflow)" key.
+//
+// TCL/SET is excluded to match SelectUserMetrics — transaction-control statements
+// carry no query-load signal and are reported in the Transactions panel. This is
+// the same exclusion proven in SelectSlowQueryDigests.
 const SelectQueryDigests = `
 SELECT
   DIGEST,
@@ -164,6 +175,8 @@ FROM performance_schema.events_statements_summary_by_digest
 WHERE COUNT_STAR > 0
   AND COALESCE(SCHEMA_NAME, '') NOT IN
       ('mysql', 'information_schema', 'performance_schema', 'sys')
+  AND COALESCE(DIGEST_TEXT, '') NOT REGEXP
+      '^(START TRANSACTION|COMMIT|ROLLBACK|BEGIN|SAVEPOINT|RELEASE SAVEPOINT|SET TRANSACTION|SET |XA )'
 ORDER BY SUM_TIMER_WAIT DESC
 `
 
@@ -171,15 +184,26 @@ ORDER BY SUM_TIMER_WAIT DESC
 // performance_schema user summary table. Grouped by USER so each user appears
 // once with totals.
 //
-// IMPORTANT: the EVENT_NAME filter is restricted to 'statement/sql/%' — the
-// top-level parsed SQL statements — to match the per-execution counting of the
-// digest table (events_statements_summary_by_digest, used by the query/db tabs).
-// The broader 'statement/%' tree also counts statement/com/* (protocol commands),
-// statement/sp/* (every inner statement of every stored-proc invocation),
-// statement/scheduler/* and statement/abstract/*, so SUM(COUNT_STAR) over it
-// fans out a single logical query into many — inflating user counts by orders of
-// magnitude vs the digest tabs. Note this table has no schema column, so
-// system-schema activity cannot be excluded here the way the digest query does.
+// EVENT_NAME selection — must match the per-execution population the digest table
+// (events_statements_summary_by_digest, used by the query/db tabs) counts, so the
+// user tab and db tab reconcile:
+//
+//   - INCLUDE 'statement/sql/%'      — text-protocol statements.
+//   - INCLUDE 'statement/com/Execute' — binary-protocol PREPARED-statement
+//     executions. Apps using native prepared statements (Laravel/PDO, etc.) run
+//     their SELECT/INSERT/UPDATE/DELETE here, NOT under statement/sql/*. Omitting
+//     it loses the real data queries (and their rows_examined/rows_sent), leaving
+//     only zero-row transaction-control statements — the cause of huge counts
+//     with rows_examined≈0.
+//   - EXCLUDE statement/com/Prepare  — the parse phase, not an execution.
+//   - EXCLUDE statement/sp/%         — every inner stored-proc statement (fan-out).
+//   - EXCLUDE TCL/SET (begin/commit/rollback/savepoint/set_option/xa_*) — these
+//     are transaction-control churn with no query-load or tuning signal; they are
+//     reported separately in the Transactions panel. Excluding them here keeps the
+//     user load count comparable to the (also TCL-filtered) digest tabs.
+//
+// Note this table has no schema column, so system-schema activity cannot be
+// excluded the way the digest query does.
 const SelectUserMetrics = `
 SELECT
   USER,
@@ -191,7 +215,12 @@ SELECT
   SUM(SUM_ROWS_AFFECTED)  AS rows_affected
 FROM performance_schema.events_statements_summary_by_user_by_event_name
 WHERE USER IS NOT NULL AND USER != ''
-  AND EVENT_NAME LIKE 'statement/sql/%'
+  AND (EVENT_NAME LIKE 'statement/sql/%' OR EVENT_NAME = 'statement/com/Execute')
+  AND EVENT_NAME NOT IN (
+    'statement/sql/begin','statement/sql/commit','statement/sql/rollback',
+    'statement/sql/savepoint','statement/sql/release_savepoint',
+    'statement/sql/rollback_to_savepoint','statement/sql/set_option',
+    'statement/sql/xa_start','statement/sql/xa_commit','statement/sql/xa_rollback')
 GROUP BY USER
 ORDER BY query_time_ms DESC
 `
