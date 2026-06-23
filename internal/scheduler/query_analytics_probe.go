@@ -214,6 +214,85 @@ func buildDigestRows(prevMap map[string]digestPrev, current map[string]digestCur
 	return out, newPrev
 }
 
+// buildPreparedRows is the per-INSTANCE delta core for the prepared-statement source.
+// It differs from buildDigestRows in one critical way: it never dumps the full current
+// value. The keys here are OBJECT_INSTANCE_BEGIN, which is a memory address that MySQL
+// reuses after an instance closes (COM_STMT_CLOSE on connection churn). A reused address
+// is a DIFFERENT statement instance whose own cumulative counters are unrelated to the
+// previous occupant's, so on ANY negative delta the identity has changed and the count
+// delta is untrustworthy too. Re-seeding the baseline and emitting nothing for that
+// interval is the only safe choice; emitting the full current (as buildDigestRows does on
+// a server reset) over-counts time, and emitting partial deltas produces the impossible
+// negative rows_sent/rows_examined that this function exists to prevent.
+//
+// Rules per instance:
+//   - no prev: seed baseline, emit nothing (full current is lifetime-cumulative).
+//   - any metric delta < 0 (address reuse / re-prepare / server reset): re-seed baseline,
+//     emit nothing. One lost interval per reused address is negligible.
+//   - zero count delta: refresh baseline, emit nothing.
+//   - else: emit; every delta is guaranteed >= 0.
+//
+// newPrev is built only from current keys, so closed instances are pruned and never
+// resurface (matches buildDigestRows).
+func buildPreparedRows(prevMap map[string]digestPrev, current map[string]digestCurrent, meta rowMeta) ([]*store.QueryDigestMetric, map[string]digestPrev) {
+	newPrev := make(map[string]digestPrev, len(current))
+	var out []*store.QueryDigestMetric
+
+	for key, cur := range current {
+		newPrev[key] = digestPrev{
+			queryCount: cur.queryCount, queryTimeMs: cur.queryTimeMs,
+			lockTimeMs: cur.lockTimeMs, rowsSent: cur.rowsSent,
+			rowsExamined: cur.rowsExamined, rowsAffected: cur.rowsAffected,
+			noIndexUsed: cur.noIndexUsed,
+		}
+
+		prev, ok := prevMap[key]
+		if !ok {
+			// No baseline: seed only (full current is lifetime-cumulative).
+			continue
+		}
+
+		dCount := cur.queryCount - prev.queryCount
+		dTime := cur.queryTimeMs - prev.queryTimeMs
+		dLock := cur.lockTimeMs - prev.lockTimeMs
+		dSent := cur.rowsSent - prev.rowsSent
+		dExam := cur.rowsExamined - prev.rowsExamined
+		dAff := cur.rowsAffected - prev.rowsAffected
+		dNoIdx := cur.noIndexUsed - prev.noIndexUsed
+
+		// Any negative delta = address reuse / re-prepare / reset. Identity changed:
+		// re-seed and skip this interval (no full-current dump, no partial negatives).
+		if dCount < 0 || dTime < 0 || dLock < 0 || dSent < 0 || dExam < 0 || dAff < 0 || dNoIdx < 0 {
+			continue
+		}
+
+		if dCount == 0 {
+			continue
+		}
+
+		out = append(out, &store.QueryDigestMetric{
+			ClusterName:  meta.clusterName,
+			NodeHostname: meta.hostname,
+			CollectedAt:  meta.now,
+			PeriodSec:    meta.periodSec,
+			Digest:       cur.digest,
+			SchemaName:   cur.schemaName,
+			QuerySample:  cur.querySample,
+			QueryTimeAvg: cur.queryTimeAvg,
+			QueryTimeMax: cur.queryTimeMax,
+			QueryCount:   dCount,
+			QueryTimeMs:  dTime,
+			LockTimeMs:   dLock,
+			RowsSent:     dSent,
+			RowsExamined: dExam,
+			RowsAffected: dAff,
+			NoIndexUsed:  dNoIdx,
+		})
+	}
+
+	return out, newPrev
+}
+
 // buildUserRows is the per-user analogue of buildDigestRows. Same no-baseline /
 // reset / zero rules apply (see buildDigestRows for the rationale). The no-prev
 // dump was the dominant user-tab inflation: statement/com/Execute is cumulative
@@ -473,17 +552,16 @@ func (p *queryAnalyticsProbe) collectUsers(ctx context.Context, client *mysqlcli
 // connection that prepared it), with its OWN cumulative counters since it was
 // prepared. Delta MUST be computed per-instance — keyed by OBJECT_INSTANCE_BEGIN —
 // because instances come and go constantly (COM_STMT_CLOSE on connection churn).
-// Aggregating across instances FIRST and then deltaing was the inflation bug: when
-// any instance closed, the cross-instance sum dropped, buildDigestRows saw a negative
-// delta and re-emitted the WHOLE current cumulative sum as one bucket (a multi-million
-// dump, the same class of bug fixed earlier for the user/digest paths).
+// Aggregating across instances FIRST and then deltaing was the original inflation bug.
 //
-// So: delta per instance via the shared buildDigestRows (closed instances vanish from
-// the current snapshot → buildDigestRows builds newPrev only from current keys, so
-// their baselines are pruned and never resurface; a brand-new instance seeds+skips one
-// interval; a reset/address-reuse negative delta is bounded to one instance's counters,
-// not the whole statement). THEN aggregate the per-instance delta rows by (schema,
-// digest) so the UI shows one row per logical statement.
+// OBJECT_INSTANCE_BEGIN is a memory ADDRESS, reused by a new instance after the old one
+// closes. So the per-instance delta is done by buildPreparedRows (NOT buildDigestRows):
+// on any negative delta the address was reused and the identity changed, so it re-seeds
+// and skips one interval rather than dumping the full current value. That is what
+// prevents impossible negative rows_sent/rows_examined and the intermittent time
+// over-count. Closed instances vanish from the current snapshot → newPrev is built only
+// from current keys, so stale baselines are pruned. THEN aggregate the per-instance
+// delta rows by (schema, digest) so the UI shows one row per logical statement.
 func (p *queryAnalyticsProbe) collectPrepared(ctx context.Context, client *mysqlclient.NodeClient, clusterName, hostname, nodeKey string, now time.Time) ([]*store.QueryDigestMetric, error) {
 	rows, err := client.QueryContext(ctx, queries.SelectPreparedStatements)
 	if err != nil {
@@ -543,8 +621,10 @@ func (p *queryAnalyticsProbe) collectPrepared(ctx context.Context, client *mysql
 	prevAt, hasPrevAt := p.prevAtPrep[nodeKey]
 	periodSec := effectivePeriodSec(prevAt, hasPrevAt && initialized, now, int(p.interval.Seconds()))
 	meta := rowMeta{clusterName: clusterName, hostname: hostname, now: now, periodSec: periodSec}
-	// Per-instance delta. instanceRows are honest single-instance increments.
-	instanceRows, newPrev := buildDigestRows(prevMap, current, meta)
+	// Per-instance delta via buildPreparedRows (NOT buildDigestRows): keys are reusable
+	// memory addresses, so any negative delta means the address was reused — seed+skip,
+	// never dump full current. This is what keeps rows_sent/examined from going negative.
+	instanceRows, newPrev := buildPreparedRows(prevMap, current, meta)
 	p.prevPrep[nodeKey] = newPrev
 	p.prevAtPrep[nodeKey] = now
 	p.mu.Unlock()
@@ -588,12 +668,34 @@ func aggregatePreparedRows(instanceRows []*store.QueryDigestMetric, meta rowMeta
 	out := make([]*store.QueryDigestMetric, 0, len(order))
 	for _, key := range order {
 		agg := byStmt[key]
+		// Belt-and-suspenders: buildPreparedRows already drops any negative instance
+		// delta, so summed metrics should be >= 0. Clamp anyway so a future regression
+		// can never surface impossible negative rows in the UI.
+		clampNonNegativeInt(&agg.QueryCount)
+		clampNonNegativeFloat(&agg.QueryTimeMs)
+		clampNonNegativeFloat(&agg.LockTimeMs)
+		clampNonNegativeInt(&agg.RowsSent)
+		clampNonNegativeInt(&agg.RowsExamined)
+		clampNonNegativeInt(&agg.RowsAffected)
+		clampNonNegativeInt(&agg.NoIndexUsed)
 		if agg.QueryCount > 0 {
 			agg.QueryTimeAvg = agg.QueryTimeMs / float64(agg.QueryCount)
 		}
 		out = append(out, agg)
 	}
 	return out
+}
+
+func clampNonNegativeInt(v *int64) {
+	if *v < 0 {
+		*v = 0
+	}
+}
+
+func clampNonNegativeFloat(v *float64) {
+	if *v < 0 {
+		*v = 0
+	}
 }
 
 // normalizeSQL strips a leading block comment (e.g. "/* ApplicationName=… */"),

@@ -358,7 +358,7 @@ func TestPreparedInstanceChurnNoInflation(t *testing.T) {
 		"100": {digest: d, schemaName: &sch, queryCount: 5_000_007},
 	}
 
-	instanceRows, newPrev := buildDigestRows(prev, current, meta)
+	instanceRows, newPrev := buildPreparedRows(prev, current, meta)
 	out := aggregatePreparedRows(instanceRows, meta)
 
 	if len(out) != 1 {
@@ -370,6 +370,75 @@ func TestPreparedInstanceChurnNoInflation(t *testing.T) {
 	// Closed instance's baseline must be pruned (newPrev built from current only).
 	if _, ok := newPrev["200"]; ok {
 		t.Error("closed instance 200 must be pruned from newPrev, not retained")
+	}
+}
+
+// TestPreparedAddressReuseNoNegativeRows is the regression guard for the negative
+// rows_sent/rows_examined bug. OBJECT_INSTANCE_BEGIN is a memory address; after an
+// instance closes the address is reused by a NEW instance whose cumulative counters
+// are unrelated to the previous occupant's. Here the reused instance's COUNT_EXECUTE
+// happens to be HIGHER than the old baseline (positive count delta, so the old
+// buildDigestRows reset guard did NOT fire) while its rows counters are LOWER — which
+// previously produced negative deltas that summed to impossible negative ROWS values.
+// buildPreparedRows must seed+skip the whole instance instead.
+func TestPreparedAddressReuseNoNegativeRows(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "n1", now: time.Now(), periodSec: 300}
+	sch := "arbitrage"
+	d := sqlDigest("update deals set x = ?")
+
+	// Baseline: address 100 held an old instance with large cumulative counters.
+	prev := map[string]digestPrev{
+		"100": {queryCount: 50, queryTimeMs: 500, rowsSent: 500, rowsExamined: 5000, rowsAffected: 50},
+	}
+	// Address 100 reused: count went UP (no reset trigger on count) but rows went DOWN.
+	current := map[string]digestCurrent{
+		"100": {digest: d, schemaName: &sch, queryCount: 55, queryTimeMs: 60, rowsSent: 20, rowsExamined: 200, rowsAffected: 2},
+	}
+
+	instanceRows, newPrev := buildPreparedRows(prev, current, meta)
+	if len(instanceRows) != 0 {
+		t.Fatalf("address-reuse instance must seed+skip (emit nothing), got %d rows", len(instanceRows))
+	}
+	out := aggregatePreparedRows(instanceRows, meta)
+	if len(out) != 0 {
+		t.Fatalf("no aggregated rows expected, got %d", len(out))
+	}
+	// Baseline re-seeded to the reused instance's current values.
+	if newPrev["100"].rowsExamined != 200 {
+		t.Errorf("newPrev rowsExamined = %d, want 200 (re-seeded to current)", newPrev["100"].rowsExamined)
+	}
+}
+
+// TestPreparedWriteRowsSentStaysZero verifies a write statement (UPDATE/INSERT/DELETE),
+// whose SUM_ROWS_SENT is always 0, emits RowsSent == 0 across clean intervals — never a
+// negative or spurious value.
+func TestPreparedWriteRowsSentStaysZero(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "n1", now: time.Now(), periodSec: 300}
+	sch := "arbitrage"
+	d := sqlDigest("update deals set status = ?")
+
+	prev := map[string]digestPrev{
+		"100": {queryCount: 1000, queryTimeMs: 2000, rowsSent: 0, rowsExamined: 1000, rowsAffected: 1000},
+	}
+	current := map[string]digestCurrent{
+		"100": {digest: d, schemaName: &sch, queryCount: 1010, queryTimeMs: 2020, rowsSent: 0, rowsExamined: 1010, rowsAffected: 1010},
+	}
+
+	instanceRows, _ := buildPreparedRows(prev, current, meta)
+	out := aggregatePreparedRows(instanceRows, meta)
+	if len(out) != 1 {
+		t.Fatalf("expected 1 aggregated row, got %d", len(out))
+	}
+	if out[0].RowsSent != 0 {
+		t.Errorf("RowsSent = %d, want 0 for a write statement", out[0].RowsSent)
+	}
+	if out[0].RowsExamined != 10 {
+		t.Errorf("RowsExamined = %d, want 10", out[0].RowsExamined)
+	}
+	if out[0].QueryCount != 10 {
+		t.Errorf("QueryCount = %d, want 10", out[0].QueryCount)
 	}
 }
 

@@ -525,11 +525,11 @@ func (r *pgClusterRepo) SumQueryDigestMetrics(ctx context.Context, cluster, node
 		       THEN SUM(query_time_ms) / SUM(query_count)
 		       ELSE 0 END        AS query_time_avg_ms,
 		  MAX(query_time_max)    AS query_time_max_ms,
-		  SUM(lock_time_ms)      AS lock_time_ms,
-		  SUM(rows_sent)         AS rows_sent,
-		  SUM(rows_examined)     AS rows_examined,
-		  SUM(rows_affected)     AS rows_affected,
-		  SUM(no_index_used)     AS no_index_used,
+		  GREATEST(SUM(lock_time_ms), 0)  AS lock_time_ms,
+		  GREATEST(SUM(rows_sent), 0)     AS rows_sent,
+		  GREATEST(SUM(rows_examined), 0) AS rows_examined,
+		  GREATEST(SUM(rows_affected), 0) AS rows_affected,
+		  GREATEST(SUM(no_index_used), 0) AS no_index_used,
 		  ROUND((SUM(query_time_ms) * 100.0 /
 		    NULLIF(SUM(SUM(query_time_ms)) OVER (), 0))::numeric, 2)::float8 AS query_time_pct
 		FROM query_digest_metrics
@@ -562,10 +562,10 @@ func (r *pgClusterRepo) SumQueryDBMetrics(ctx context.Context, cluster, node str
 		  COALESCE(NULLIF(schema_name, ''), '(no schema)') AS schema_name,
 		  SUM(query_count)   AS query_count,
 		  SUM(query_time_ms) AS query_time_ms,
-		  SUM(lock_time_ms)  AS lock_time_ms,
-		  SUM(rows_sent)     AS rows_sent,
-		  SUM(rows_examined) AS rows_examined,
-		  SUM(rows_affected) AS rows_affected,
+		  GREATEST(SUM(lock_time_ms), 0)  AS lock_time_ms,
+		  GREATEST(SUM(rows_sent), 0)     AS rows_sent,
+		  GREATEST(SUM(rows_examined), 0) AS rows_examined,
+		  GREATEST(SUM(rows_affected), 0) AS rows_affected,
 		  ROUND((SUM(query_time_ms) * 100.0 /
 		    NULLIF(SUM(SUM(query_time_ms)) OVER (), 0))::numeric, 2)::float8 AS query_time_pct
 		FROM query_digest_metrics
@@ -596,10 +596,10 @@ func (r *pgClusterRepo) SumQueryUserMetrics(ctx context.Context, cluster, node s
 		  user_name,
 		  SUM(query_count)   AS query_count,
 		  SUM(query_time_ms) AS query_time_ms,
-		  SUM(lock_time_ms)  AS lock_time_ms,
-		  SUM(rows_sent)     AS rows_sent,
-		  SUM(rows_examined) AS rows_examined,
-		  SUM(rows_affected) AS rows_affected,
+		  GREATEST(SUM(lock_time_ms), 0)  AS lock_time_ms,
+		  GREATEST(SUM(rows_sent), 0)     AS rows_sent,
+		  GREATEST(SUM(rows_examined), 0) AS rows_examined,
+		  GREATEST(SUM(rows_affected), 0) AS rows_affected,
 		  ROUND((SUM(query_time_ms) * 100.0 /
 		    NULLIF(SUM(SUM(query_time_ms)) OVER (), 0))::numeric, 2)::float8 AS query_time_pct
 		FROM query_user_metrics
@@ -664,9 +664,9 @@ func (r *pgClusterRepo) QueryTimeseries(ctx context.Context, cluster, node, dime
 		  SUM(query_time_ms) AS query_time_ms,
 		  CASE WHEN SUM(query_count) > 0
 		       THEN SUM(query_time_ms) / SUM(query_count) ELSE 0 END AS query_time_avg_ms,
-		  SUM(lock_time_ms)  AS lock_time_ms,
-		  SUM(rows_sent)     AS rows_sent,
-		  SUM(rows_examined) AS rows_examined
+		  GREATEST(SUM(lock_time_ms), 0)  AS lock_time_ms,
+		  GREATEST(SUM(rows_sent), 0)     AS rows_sent,
+		  GREATEST(SUM(rows_examined), 0) AS rows_examined
 		FROM %s
 		WHERE cluster_name = $1 AND node_hostname = $2
 		  AND collected_at >= $3 AND collected_at < $4%s
