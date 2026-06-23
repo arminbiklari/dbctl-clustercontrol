@@ -682,6 +682,7 @@ export interface QueryAnalyticsItem {
   rows_affected: number;
   no_index_used?: number;
   query_time_pct: number;
+  stmt_type?: string;
 }
 
 export interface QueryAnalyticsResponse {

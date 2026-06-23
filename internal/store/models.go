@@ -382,6 +382,9 @@ type QueryDigestSummary struct {
 	RowsAffected   int64   `json:"rows_affected"`
 	NoIndexUsed    int64   `json:"no_index_used"`
 	QueryTimePct   float64 `json:"query_time_pct"`
+	// StmtType is the statement class (select/insert/update/delete/ddl/other) derived
+	// from QuerySample at read time. Not persisted; populated by the handler.
+	StmtType string `json:"stmt_type"`
 }
 
 // QueryDBSummary is the per-schema aggregation of query metrics over a time window.

@@ -2,7 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,10 +42,17 @@ type queryAnalyticsProbe struct {
 	interval time.Duration
 	log      *logger.Logger
 
-	mu       sync.Mutex
-	prev     map[string]map[string]digestPrev // nodeKey → digest → prev snapshot
-	prevUser map[string]map[string]userPrev   // nodeKey → userName → prev snapshot
-	prevAt   map[string]time.Time             // nodeKey → wall-clock of previous digest observation
+	mu         sync.Mutex
+	prev       map[string]map[string]digestPrev // nodeKey → digest → prev snapshot
+	prevUser   map[string]map[string]userPrev   // nodeKey → userName → prev snapshot
+	prevPrep   map[string]map[string]digestPrev // nodeKey → schema\x00digest → prev snapshot (prepared-stmt source)
+	prevAt     map[string]time.Time             // nodeKey → wall-clock of previous digest observation
+	prevAtPrep map[string]time.Time             // nodeKey → wall-clock of previous prepared-stmt observation
+
+	// prepUnsupported marks nodes whose performance_schema lacks
+	// prepared_statements_instances (e.g. older MariaDB), so the prepared-statement
+	// source is skipped after one logged failure instead of erroring every cycle.
+	prepUnsupported sync.Map // nodeKey → struct{}
 }
 
 // effectivePeriodSec returns the true elapsed seconds between the previous digest
@@ -185,7 +196,7 @@ func buildDigestRows(prevMap map[string]digestPrev, current map[string]digestCur
 			NodeHostname: meta.hostname,
 			CollectedAt:  meta.now,
 			PeriodSec:    meta.periodSec,
-			Digest:       digest,
+			Digest:       cur.digest,
 			SchemaName:   cur.schemaName,
 			QuerySample:  cur.querySample,
 			QueryTimeAvg: cur.queryTimeAvg,
@@ -267,12 +278,14 @@ func buildUserRows(prevMap map[string]userPrev, current map[string]userCurrent, 
 // NewQueryAnalyticsProbe returns the QAN background collection probe.
 func NewQueryAnalyticsProbe(repo store.ClusterRepo, interval time.Duration, log *logger.Logger) NodeCollector {
 	return &queryAnalyticsProbe{
-		repo:     repo,
-		interval: interval,
-		log:      log,
-		prev:     make(map[string]map[string]digestPrev),
-		prevUser: make(map[string]map[string]userPrev),
-		prevAt:   make(map[string]time.Time),
+		repo:       repo,
+		interval:   interval,
+		log:        log,
+		prev:       make(map[string]map[string]digestPrev),
+		prevUser:   make(map[string]map[string]userPrev),
+		prevPrep:   make(map[string]map[string]digestPrev),
+		prevAt:     make(map[string]time.Time),
+		prevAtPrep: make(map[string]time.Time),
 	}
 }
 
@@ -312,6 +325,23 @@ func (p *queryAnalyticsProbe) RunNode(ctx context.Context, run *Run, clusterName
 			p.log.Warn().Err(err).Str("node", node.Hostname).Msg("query_analytics: user insert failed")
 		} else {
 			run.AddRows(int64(len(userRows)))
+		}
+	}
+
+	// Second source: native prepared statements (the real app workload, invisible to
+	// the digest table). Feature-detected: skipped on servers without the table.
+	if _, skip := p.prepUnsupported.Load(nodeKey); !skip {
+		prepRows, err := p.collectPrepared(ctx, client, clusterName, node.Hostname, nodeKey, now)
+		if err != nil {
+			// One log per node, then stop trying (table absent on older MariaDB, etc.).
+			p.prepUnsupported.Store(nodeKey, struct{}{})
+			p.log.Warn().Err(err).Str("node", node.Hostname).Msg("query_analytics: prepared-statement source unavailable, skipping for this node")
+		} else if len(prepRows) > 0 {
+			if err := p.repo.InsertQueryDigestMetrics(ctx, prepRows); err != nil {
+				p.log.Warn().Err(err).Str("node", node.Hostname).Msg("query_analytics: prepared-statement insert failed")
+			} else {
+				run.AddRows(int64(len(prepRows)))
+			}
 		}
 	}
 
@@ -432,4 +462,160 @@ func (p *queryAnalyticsProbe) collectUsers(ctx context.Context, client *mysqlcli
 	p.mu.Unlock()
 
 	return out, nil
+}
+
+// collectPrepared reads performance_schema.prepared_statements_instances (joined to
+// threads for the schema) and emits delta buckets into the SAME query_digest_metrics
+// shape as collectDigests, so the QAN tabs/timeline/UI cover native-prepared app
+// queries the digest table cannot see. See queries.SelectPreparedStatements.
+//
+// Consistency: each row is a SEPARATE prepared-statement instance (one per backend
+// connection that prepared it), with its OWN cumulative counters since it was
+// prepared. Delta MUST be computed per-instance — keyed by OBJECT_INSTANCE_BEGIN —
+// because instances come and go constantly (COM_STMT_CLOSE on connection churn).
+// Aggregating across instances FIRST and then deltaing was the inflation bug: when
+// any instance closed, the cross-instance sum dropped, buildDigestRows saw a negative
+// delta and re-emitted the WHOLE current cumulative sum as one bucket (a multi-million
+// dump, the same class of bug fixed earlier for the user/digest paths).
+//
+// So: delta per instance via the shared buildDigestRows (closed instances vanish from
+// the current snapshot → buildDigestRows builds newPrev only from current keys, so
+// their baselines are pruned and never resurface; a brand-new instance seeds+skips one
+// interval; a reset/address-reuse negative delta is bounded to one instance's counters,
+// not the whole statement). THEN aggregate the per-instance delta rows by (schema,
+// digest) so the UI shows one row per logical statement.
+func (p *queryAnalyticsProbe) collectPrepared(ctx context.Context, client *mysqlclient.NodeClient, clusterName, hostname, nodeKey string, now time.Time) ([]*store.QueryDigestMetric, error) {
+	rows, err := client.QueryContext(ctx, queries.SelectPreparedStatements)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	// One entry per live instance, keyed by OBJECT_INSTANCE_BEGIN. Each carries its
+	// own per-instance cumulative counters plus the logical (schema, digest) identity.
+	current := make(map[string]digestCurrent)
+	for rows.Next() {
+		var instanceID sql.NullInt64
+		var schema, sqlText sql.NullString
+		var count, rowsSent, rowsExam, rowsAff, noIdx sql.NullInt64
+		var execMs, execMaxMs, lockMs sql.NullFloat64
+
+		if err := rows.Scan(&instanceID, &schema, &sqlText, &count, &execMs, &execMaxMs, &lockMs,
+			&rowsSent, &rowsExam, &rowsAff, &noIdx); err != nil {
+			continue
+		}
+		if !instanceID.Valid || !schema.Valid || schema.String == "" || !sqlText.Valid {
+			continue
+		}
+		norm := normalizeSQL(sqlText.String)
+		if norm == "" {
+			continue
+		}
+		digest := sqlDigest(norm)
+		sch := schema.String
+		sample := norm
+		instKey := strconv.FormatInt(instanceID.Int64, 10)
+		avg := 0.0
+		if count.Int64 > 0 {
+			avg = execMs.Float64 / float64(count.Int64)
+		}
+		current[instKey] = digestCurrent{
+			digest:       digest,
+			schemaName:   &sch,
+			querySample:  &sample,
+			queryCount:   count.Int64,
+			queryTimeMs:  execMs.Float64,
+			queryTimeAvg: avg,
+			queryTimeMax: execMaxMs.Float64,
+			lockTimeMs:   lockMs.Float64,
+			rowsSent:     rowsSent.Int64,
+			rowsExamined: rowsExam.Int64,
+			rowsAffected: rowsAff.Int64,
+			noIndexUsed:  noIdx.Int64,
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	prevMap, initialized := p.prevPrep[nodeKey]
+	prevAt, hasPrevAt := p.prevAtPrep[nodeKey]
+	periodSec := effectivePeriodSec(prevAt, hasPrevAt && initialized, now, int(p.interval.Seconds()))
+	meta := rowMeta{clusterName: clusterName, hostname: hostname, now: now, periodSec: periodSec}
+	// Per-instance delta. instanceRows are honest single-instance increments.
+	instanceRows, newPrev := buildDigestRows(prevMap, current, meta)
+	p.prevPrep[nodeKey] = newPrev
+	p.prevAtPrep[nodeKey] = now
+	p.mu.Unlock()
+
+	return aggregatePreparedRows(instanceRows, meta), nil
+}
+
+// aggregatePreparedRows collapses per-instance delta rows into one row per logical
+// (schema, digest) statement: counts/time/lock/rows/no-index are summed, QueryTimeMax
+// is the max across instances, and QueryTimeAvg is recomputed from the summed totals.
+func aggregatePreparedRows(instanceRows []*store.QueryDigestMetric, meta rowMeta) []*store.QueryDigestMetric {
+	if len(instanceRows) == 0 {
+		return nil
+	}
+	byStmt := make(map[string]*store.QueryDigestMetric, len(instanceRows))
+	order := make([]string, 0, len(instanceRows))
+	for _, r := range instanceRows {
+		schema := ""
+		if r.SchemaName != nil {
+			schema = *r.SchemaName
+		}
+		key := schema + "\x00" + r.Digest
+		agg, ok := byStmt[key]
+		if !ok {
+			cp := *r // copy: carries digest, schema, sample, period, meta
+			byStmt[key] = &cp
+			order = append(order, key)
+			continue
+		}
+		agg.QueryCount += r.QueryCount
+		agg.QueryTimeMs += r.QueryTimeMs
+		agg.LockTimeMs += r.LockTimeMs
+		agg.RowsSent += r.RowsSent
+		agg.RowsExamined += r.RowsExamined
+		agg.RowsAffected += r.RowsAffected
+		agg.NoIndexUsed += r.NoIndexUsed
+		if r.QueryTimeMax > agg.QueryTimeMax {
+			agg.QueryTimeMax = r.QueryTimeMax
+		}
+	}
+	out := make([]*store.QueryDigestMetric, 0, len(order))
+	for _, key := range order {
+		agg := byStmt[key]
+		if agg.QueryCount > 0 {
+			agg.QueryTimeAvg = agg.QueryTimeMs / float64(agg.QueryCount)
+		}
+		out = append(out, agg)
+	}
+	return out
+}
+
+// normalizeSQL strips a leading block comment (e.g. "/* ApplicationName=… */"),
+// then collapses all runs of whitespace to single spaces and trims. Prepared
+// statement text is already parameterised (literals are "?"), so the normalized
+// form is a stable grouping key across instances and across cosmetic formatting.
+func normalizeSQL(s string) string {
+	s = strings.TrimSpace(s)
+	for strings.HasPrefix(s, "/*") {
+		end := strings.Index(s, "*/")
+		if end < 0 {
+			break
+		}
+		s = strings.TrimSpace(s[end+2:])
+	}
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// sqlDigest is a synthetic digest for prepared statements (which MySQL leaves with
+// a NULL digest in events_statements_summary_by_digest): the sha256 of the
+// normalized SQL text. Stable and collision-free enough for grouping/keying.
+func sqlDigest(norm string) string {
+	sum := sha256.Sum256([]byte(norm))
+	return hex.EncodeToString(sum[:])
 }

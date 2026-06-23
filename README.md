@@ -36,6 +36,8 @@ License
 - **Replication Tracking**: Binlog position, GTID status, lag visualization
 - **User Management**: Create, modify, grant/revoke privileges
 - **Query Execution**: Safe remote query execution with whitelisting
+- **Performance Advisor**: Security, schema, index, workload and query recommendations from live state, history and PMM
+- **Query Analytics (QAN)**: Per-query / database / user load over time, computed from `performance_schema` deltas and stored as TimescaleDB time-series — click any row for a load-over-time trend chart
 - **Audit Logging**: Complete operation history with 90-day retention
 
 ### 🔒 Security Features
@@ -96,6 +98,7 @@ License
 | **Frontend**    | React 18 + TypeScript   | UI & state management          |
 | **HTTP Server** | Nginx                   | Reverse proxy, TLS termination |
 | **Backend API** | Go 1.26 + Chi Router    | REST API, cluster operations   |
+| **Metrics Store** | PostgreSQL 17 + TimescaleDB 2 | Config store + advisor/QAN time-series (hypertables, compression, retention) |
 | **Database**    | MySQL 5.7+ / 8.0        | Cluster management targets     |
 | **Container**   | Docker + Docker Compose | Orchestration & deployment     |
 

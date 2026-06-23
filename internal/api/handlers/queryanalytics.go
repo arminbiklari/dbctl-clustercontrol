@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -138,6 +139,9 @@ func (h *QueryAnalyticsHandler) GetQueryAnalytics(w http.ResponseWriter, r *http
 			}
 			if rows == nil {
 				rows = []*store.QueryDigestSummary{}
+			}
+			for _, row := range rows {
+				row.StmtType = classifyStmtType(row.QuerySample)
 			}
 			h.cache.Set(ck, rows)
 		}
@@ -286,6 +290,42 @@ func parseTimeRange(s string) time.Duration {
 		return 7 * 24 * time.Hour
 	default:
 		return 24 * time.Hour
+	}
+}
+
+// classifyStmtType maps a query sample to its statement class for the QAN Type
+// column and the per-schema breakdown (e.g. "60 select / 30 insert / 10 update").
+// Leading block comments (DBeaver/ORM markers) and whitespace are skipped first.
+func classifyStmtType(sample string) string {
+	s := strings.TrimSpace(sample)
+	for strings.HasPrefix(s, "/*") {
+		end := strings.Index(s, "*/")
+		if end < 0 {
+			break
+		}
+		s = strings.TrimSpace(s[end+2:])
+	}
+	kw := s
+	if i := strings.IndexAny(kw, " \t\r\n("); i >= 0 {
+		kw = kw[:i]
+	}
+	switch strings.ToUpper(kw) {
+	case "SELECT", "WITH", "TABLE", "VALUES":
+		return "select"
+	case "INSERT":
+		return "insert"
+	case "UPDATE":
+		return "update"
+	case "DELETE":
+		return "delete"
+	case "REPLACE":
+		return "replace"
+	case "SHOW", "EXPLAIN", "DESCRIBE", "DESC":
+		return "other"
+	case "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME":
+		return "ddl"
+	default:
+		return "other"
 	}
 }
 

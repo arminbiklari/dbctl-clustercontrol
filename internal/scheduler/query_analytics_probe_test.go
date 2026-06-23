@@ -266,3 +266,140 @@ func TestBuildUserRowsDelta(t *testing.T) {
 		t.Errorf("RowsExamined = %d, want 40", out[0].RowsExamined)
 	}
 }
+
+// TestNormalizeSQL checks comment-stripping and whitespace collapse so prepared
+// statements group stably across instances and cosmetic formatting.
+func TestNormalizeSQL(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"/* ApplicationName=DBeaver */ SELECT  *\n FROM  t": "SELECT * FROM t",
+		"  insert into\t`x` (a,b) values (?,?) ":            "insert into `x` (a,b) values (?,?)",
+		"SELECT 1":                                          "SELECT 1",
+	}
+	for in, want := range cases {
+		if got := normalizeSQL(in); got != want {
+			t.Errorf("normalizeSQL(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// Identical statements with different whitespace must share a digest.
+	if sqlDigest(normalizeSQL("SELECT  *  FROM t")) != sqlDigest(normalizeSQL("SELECT * FROM\nt")) {
+		t.Error("whitespace-only differences must produce the same digest")
+	}
+	// Different statements must not collide.
+	if sqlDigest("SELECT 1") == sqlDigest("SELECT 2") {
+		t.Error("distinct statements must produce distinct digests")
+	}
+}
+
+// TestAggregatePreparedRows verifies per-instance delta rows collapse into one row
+// per (schema, digest): counts/time/rows summed, QueryTimeMax is the max, avg recomputed.
+func TestAggregatePreparedRows(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "n1", now: time.Now(), periodSec: 300}
+	sch := "arbitrage"
+	d := sqlDigest("update deals set x = ?")
+	// Two instances of the same statement plus one of a different statement.
+	d2 := sqlDigest("select * from rate_logs where id = ?")
+	rows := []*store.QueryDigestMetric{
+		{Digest: d, SchemaName: &sch, QueryCount: 10, QueryTimeMs: 100, QueryTimeMax: 8, NoIndexUsed: 1},
+		{Digest: d, SchemaName: &sch, QueryCount: 30, QueryTimeMs: 270, QueryTimeMax: 12, NoIndexUsed: 2},
+		{Digest: d2, SchemaName: &sch, QueryCount: 5, QueryTimeMs: 50, QueryTimeMax: 20},
+	}
+
+	out := aggregatePreparedRows(rows, meta)
+	if len(out) != 2 {
+		t.Fatalf("expected 2 aggregated rows, got %d", len(out))
+	}
+	var deals *store.QueryDigestMetric
+	for _, r := range out {
+		if r.Digest == d {
+			deals = r
+		}
+	}
+	if deals == nil {
+		t.Fatal("update-deals digest missing from aggregate")
+	}
+	if deals.QueryCount != 40 {
+		t.Errorf("QueryCount = %d, want 40", deals.QueryCount)
+	}
+	if deals.QueryTimeMs != 370 {
+		t.Errorf("QueryTimeMs = %f, want 370", deals.QueryTimeMs)
+	}
+	if deals.QueryTimeMax != 12 {
+		t.Errorf("QueryTimeMax = %f, want 12 (max across instances)", deals.QueryTimeMax)
+	}
+	if deals.NoIndexUsed != 3 {
+		t.Errorf("NoIndexUsed = %d, want 3", deals.NoIndexUsed)
+	}
+	if deals.QueryTimeAvg != 370.0/40.0 {
+		t.Errorf("QueryTimeAvg = %f, want %f", deals.QueryTimeAvg, 370.0/40.0)
+	}
+}
+
+// TestPreparedInstanceChurnNoInflation is the regression guard for the inflation
+// bug: when one instance of a statement CLOSES (drops out of the snapshot) while
+// another still runs, the total must reflect ONLY the live instance's real delta —
+// NOT the whole cumulative sum re-emitted via the reset branch. This is what broke
+// when the old code aggregated instances first and deltaed second.
+func TestPreparedInstanceChurnNoInflation(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "n1", now: time.Now(), periodSec: 300}
+	sch := "arbitrage"
+	d := sqlDigest("update deals set x = ?")
+
+	// Cycle 1 baseline: two instances of the same statement, each with big lifetime
+	// cumulative counters (instances prepared long ago).
+	prev := map[string]digestPrev{
+		"100": {queryCount: 5_000_000},
+		"200": {queryCount: 8_000_000},
+	}
+	// Cycle 2: instance 200 closed (gone). Instance 100 advanced by 7.
+	current := map[string]digestCurrent{
+		"100": {digest: d, schemaName: &sch, queryCount: 5_000_007},
+	}
+
+	instanceRows, newPrev := buildDigestRows(prev, current, meta)
+	out := aggregatePreparedRows(instanceRows, meta)
+
+	if len(out) != 1 {
+		t.Fatalf("expected 1 aggregated row, got %d", len(out))
+	}
+	if out[0].QueryCount != 7 {
+		t.Errorf("QueryCount = %d, want 7 — closed instance must NOT dump its 8M cumulative", out[0].QueryCount)
+	}
+	// Closed instance's baseline must be pruned (newPrev built from current only).
+	if _, ok := newPrev["200"]; ok {
+		t.Error("closed instance 200 must be pruned from newPrev, not retained")
+	}
+}
+
+// TestBuildDigestRowsCompositeKey verifies the prepared-statement path: the map key
+// may be a composite (schema\x00digest) but the emitted row carries the real digest
+// from cur.digest, not the key — so different schemas keep their own buckets.
+func TestBuildDigestRowsCompositeKey(t *testing.T) {
+	t.Parallel()
+	meta := rowMeta{clusterName: "cl", hostname: "n1", now: time.Now(), periodSec: 300}
+	sch := "arbitrage"
+	digest := sqlDigest("update deals set x = ?")
+	key := sch + "\x00" + digest
+
+	prev := map[string]digestPrev{key: {queryCount: 1000, queryTimeMs: 500}}
+	cur := map[string]digestCurrent{key: {
+		digest: digest, schemaName: &sch,
+		queryCount: 1100, queryTimeMs: 560,
+	}}
+
+	out, _ := buildDigestRows(prev, cur, meta)
+	if len(out) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(out))
+	}
+	if out[0].Digest != digest {
+		t.Errorf("Digest = %q, want the real digest %q (not the composite key)", out[0].Digest, digest)
+	}
+	if out[0].SchemaName == nil || *out[0].SchemaName != sch {
+		t.Errorf("SchemaName = %v, want %q", out[0].SchemaName, sch)
+	}
+	if out[0].QueryCount != 100 {
+		t.Errorf("QueryCount = %d, want 100", out[0].QueryCount)
+	}
+}

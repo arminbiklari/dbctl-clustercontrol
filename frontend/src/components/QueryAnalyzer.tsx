@@ -19,7 +19,7 @@ interface QueryAnalyzerProps {
   onHostnameChange: (h: string) => void;
 }
 
-type GroupBy = 'query' | 'db' | 'user';
+type GroupBy = 'query' | 'db';
 type TimeRange = '1h' | '3h' | '12h' | '24h' | '7d';
 type SortKey = keyof Pick<
   QueryAnalyticsItem,
@@ -42,24 +42,33 @@ function fmtCount(n: number): string {
 }
 
 function rowKey(item: QueryAnalyticsItem, groupBy: GroupBy): string {
-  if (groupBy === 'user') return `u:${item.user_name ?? ''}`;
   if (groupBy === 'db') return `d:${item.schema_name ?? 'unknown'}`;
   return `q:${item.digest ?? ''}|${item.schema_name ?? ''}`;
 }
 
 function rowLabel(item: QueryAnalyticsItem, groupBy: GroupBy): string {
-  if (groupBy === 'user') return item.user_name ?? '(unknown)';
   if (groupBy === 'db') return item.schema_name ?? '(no schema)';
   return item.schema_name ?? '(no schema)';
 }
 
 // rowDimKey is the filter value passed to the timeseries endpoint for a row:
-// the digest (query), schema (db), or user_name (user). Matches the server's
-// dimension filter columns.
+// the digest (query) or schema (db). Matches the server's dimension filter columns.
 function rowDimKey(item: QueryAnalyticsItem, groupBy: GroupBy): string {
-  if (groupBy === 'user') return item.user_name ?? '';
   if (groupBy === 'db') return item.schema_name ?? '(no schema)';
   return item.digest ?? '';
+}
+
+// typeBadgeClass colours the statement-type chip.
+function typeBadgeClass(t: string): string {
+  switch (t) {
+    case 'select': return 'bg-sky-900/60 text-sky-300';
+    case 'insert': return 'bg-emerald-900/60 text-emerald-300';
+    case 'update': return 'bg-amber-900/60 text-amber-300';
+    case 'delete': return 'bg-red-900/60 text-red-300';
+    case 'replace': return 'bg-violet-900/60 text-violet-300';
+    case 'ddl': return 'bg-fuchsia-900/60 text-fuchsia-300';
+    default: return 'bg-gray-700 text-gray-300';
+  }
 }
 
 // QueryTrendChart plots how one digest/schema/user's load changed over the selected
@@ -171,11 +180,23 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
     if (schemaFilter && groupBy === 'query') {
       r = r.filter(i => i.schema_name === schemaFilter);
     }
-    if (minAvgTimeMs !== '' && groupBy !== 'user') {
+    if (minAvgTimeMs !== '') {
       r = r.filter(i => (i.query_time_avg_ms ?? 0) >= (minAvgTimeMs as number));
     }
     return r;
   }, [sorted, schemaFilter, minAvgTimeMs, groupBy]);
+
+  // Per-statement-type breakdown over the current (filtered) query rows — the
+  // "60 select / 30 insert / 10 update" view for the selected schema.
+  const typeBreakdown = useMemo(() => {
+    if (groupBy !== 'query') return [];
+    const m = new Map<string, number>();
+    for (const i of filtered) {
+      const t = i.stmt_type || 'other';
+      m.set(t, (m.get(t) ?? 0) + (i.query_count ?? 0));
+    }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [filtered, groupBy]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paged = filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
@@ -206,6 +227,14 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
         <span className="font-mono">{rowLabel(item, groupBy)}</span>
       ),
     },
+    ...(isQueryMode ? [{
+      key: 'stmt_type', label: 'Type',
+      render: (item: QueryAnalyticsItem) => (
+        <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium uppercase ${typeBadgeClass(item.stmt_type || 'other')}`}>
+          {item.stmt_type || 'other'}
+        </span>
+      ),
+    } as ColumnDef<QueryAnalyticsItem>] : []),
     { key: 'query_count',       label: 'Count',      align: 'right', sortable: true, render: (item) => <span className="tabular-nums">{fmtCount(item.query_count)}</span> },
     { key: 'query_time_ms',     label: 'Total Time', align: 'right', sortable: true, render: (item) => <span className="tabular-nums text-amber-300">{fmtMs(item.query_time_ms)}</span> },
     { key: 'query_time_avg_ms', label: 'Avg Time',   align: 'right', sortable: true, render: (item) => item.query_time_avg_ms != null ? <span className="tabular-nums">{fmtMs(item.query_time_avg_ms)}</span> : <span className="text-gray-600">—</span> },
@@ -247,17 +276,15 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
           </select>
         )}
 
-        {/* min avg time filter — not applicable for user grouping */}
-        {groupBy !== 'user' && (
-          <input
-            type="number"
-            min={0}
-            placeholder="Min avg ms"
-            value={minAvgTimeMs}
-            onChange={e => { setMinAvgTimeMs(e.target.value === '' ? '' : Number(e.target.value)); setPage(0); }}
-            className="w-28 px-2.5 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs h-7 placeholder-gray-500"
-          />
-        )}
+        {/* min avg time filter */}
+        <input
+          type="number"
+          min={0}
+          placeholder="Min avg ms"
+          value={minAvgTimeMs}
+          onChange={e => { setMinAvgTimeMs(e.target.value === '' ? '' : Number(e.target.value)); setPage(0); }}
+          className="w-28 px-2.5 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs h-7 placeholder-gray-500"
+        />
 
         {/* time range */}
         <div className="flex items-center gap-0 bg-gray-800 rounded p-0.5 h-7">
@@ -276,7 +303,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
 
         {/* group by */}
         <div className="flex items-center gap-0 bg-gray-800 rounded p-0.5 h-7">
-          {(['query', 'db', 'user'] as GroupBy[]).map(g => (
+          {(['query', 'db'] as GroupBy[]).map(g => (
             <button
               key={g}
               onClick={() => { setGroupBy(g); setExpanded(null); setSortKey(null); setSchemaFilter(''); setMinAvgTimeMs(''); setPage(0); }}
@@ -284,7 +311,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
                 groupBy === g ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'
               }`}
             >
-              {g === 'db' ? 'Database' : g === 'user' ? 'User' : 'Query'}
+              {g === 'db' ? 'Database' : 'Query'}
             </button>
           ))}
         </div>
@@ -293,6 +320,18 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
           <span className="text-xs text-gray-500 ml-auto">Updated {lastUpdated}</span>
         )}
       </div>
+
+      {/* per-statement-type breakdown (query mode) */}
+      {typeBreakdown.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 flex-shrink-0 text-xs">
+          <span className="text-gray-500 uppercase tracking-wider">Mix:</span>
+          {typeBreakdown.map(([t, n]) => (
+            <span key={t} className={`px-1.5 py-0.5 rounded font-medium ${typeBadgeClass(t)}`}>
+              {fmtCount(n)} {t}
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="flex-1 overflow-auto">
         <DataTable
@@ -345,7 +384,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
               {filtered.length !== items.length
                 ? `${filtered.length} of ${items.length}`
                 : filtered.length}{' '}
-              {groupBy === 'query' ? 'patterns' : groupBy === 'db' ? 'databases' : 'users'} •{' '}
+              {groupBy === 'query' ? 'patterns' : 'databases'} •{' '}
               Total query time: {fmtMs(data?.total_query_time_ms ?? 0)}
             </span>
           }

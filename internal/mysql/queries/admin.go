@@ -177,7 +177,55 @@ WHERE COUNT_STAR > 0
       ('mysql', 'information_schema', 'performance_schema', 'sys')
   AND COALESCE(DIGEST_TEXT, '') NOT REGEXP
       '^(START TRANSACTION|COMMIT|ROLLBACK|BEGIN|SAVEPOINT|RELEASE SAVEPOINT|SET TRANSACTION|SET |XA )'
+  AND COALESCE(DIGEST_TEXT, '') NOT REGEXP
+      'performance_schema|information_schema'
 ORDER BY SUM_TIMER_WAIT DESC
+`
+
+// SelectPreparedStatements is the second QAN ingestion source — it captures the
+// application workload that SelectQueryDigests CANNOT see.
+//
+// Apps that use native (binary-protocol) prepared statements through a connection
+// pooler (e.g. proxysql multiplexing) execute their real SELECT/INSERT/UPDATE/DELETE
+// as COM_STMT_EXECUTE. MySQL assigns NO digest to those executes, so they never
+// appear in events_statements_summary_by_digest — the digest tabs are blind to the
+// app (only text-protocol clients like IDEs/admin/monitoring show up there).
+//
+// performance_schema.prepared_statements_instances is a SEPARATE instrumentation
+// that DOES track every prepared statement with its SQL_TEXT and per-statement
+// counters (executes, timers, rows, no-index). It has no schema column, so the
+// schema is resolved by joining the owning thread to threads.PROCESSLIST_DB.
+//
+// The same statement appears once per backend connection that prepared it (the
+// pooler keeps it prepared on each). OBJECT_INSTANCE_BEGIN uniquely identifies each
+// such instance: the probe deltas per-instance (counters are cumulative since the
+// instance was prepared) and only THEN aggregates rows sharing the same normalized
+// SQL_TEXT, so connection churn cannot inflate the totals.
+//
+// Timers are in picoseconds; divided to milliseconds here to match SelectQueryDigests.
+// System schemas and the connection-setup SET/TCL noise are excluded so this source
+// ranks the same population as the digest tabs. Feature-detected by the caller: on
+// servers without this table (older MariaDB) the query errors and the probe skips it.
+const SelectPreparedStatements = `
+SELECT
+  p.OBJECT_INSTANCE_BEGIN           AS instance_id,
+  t.PROCESSLIST_DB                  AS schema_name,
+  p.SQL_TEXT                        AS sql_text,
+  p.COUNT_EXECUTE                   AS exec_count,
+  p.SUM_TIMER_EXECUTE/1e9           AS exec_time_ms,
+  p.MAX_TIMER_EXECUTE/1e9           AS exec_time_max_ms,
+  p.SUM_LOCK_TIME/1e9              AS lock_time_ms,
+  p.SUM_ROWS_SENT                  AS rows_sent,
+  p.SUM_ROWS_EXAMINED              AS rows_examined,
+  p.SUM_ROWS_AFFECTED             AS rows_affected,
+  p.SUM_NO_INDEX_USED             AS no_index_used
+FROM performance_schema.prepared_statements_instances p
+JOIN performance_schema.threads t ON t.THREAD_ID = p.OWNER_THREAD_ID
+WHERE p.COUNT_EXECUTE > 0
+  AND t.PROCESSLIST_DB IS NOT NULL
+  AND t.PROCESSLIST_DB NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
+  AND COALESCE(p.SQL_TEXT, '') NOT REGEXP
+      '^(START TRANSACTION|COMMIT|ROLLBACK|BEGIN|SAVEPOINT|RELEASE SAVEPOINT|SET TRANSACTION|SET |XA )'
 `
 
 // SelectUserMetrics fetches per-user aggregate counters from the dedicated
