@@ -151,24 +151,21 @@ func (h *NodeHandler) NodeAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Require live DB superuser credentials before goroutine; no fallback to the
+	// stored management password for write operations.
+	mgmtUser, mgmtPwd, ok := requireSuperuser(w, r)
+	if !ok {
+		return
+	}
+
 	job := h.jobsMgr.Create("node_"+req.Action, clusterName)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		defer credentials.ZeroBytes(mgmtPwd)
 
 		h.jobsMgr.Start(job.ID)
-
-		// Get management credentials
-		mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(ctx, c)
-		if err != nil {
-			h.jobsMgr.AddStep(job.ID, jobs.Step{
-				Number: 1, Name: "Credential error", Target: hostname, Status: "failed", Detail: err.Error(),
-			})
-			h.jobsMgr.Fail(job.ID, err)
-			return
-		}
-		defer credentials.ZeroBytes(mgmtPwd)
 
 		// Connect to node
 		client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
@@ -353,7 +350,7 @@ func (h *NodeHandler) GetVariables(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get credentials
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
@@ -437,34 +434,31 @@ func (h *NodeHandler) SetVariable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Require live DB superuser credentials before goroutine; no fallback to the
+	// stored management password for write operations.
+	svMgmtUser, svMgmtPwd, ok := requireSuperuser(w, r)
+	if !ok {
+		return
+	}
+
 	job := h.jobsMgr.Create("set_variable", clusterName)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		defer credentials.ZeroBytes(svMgmtPwd)
 
 		h.jobsMgr.Start(job.ID)
 		h.jobsMgr.AddStep(job.ID, jobs.Step{
 			Number: 1, Name: "Retrieving current value", Target: hostname, Status: "running",
 		})
 
-		// Get credentials
-		mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(ctx, c)
-		if err != nil {
-			h.jobsMgr.AddStep(job.ID, jobs.Step{
-				Number: 1, Name: "Credential error", Target: hostname, Status: "failed", Detail: err.Error(),
-			})
-			h.jobsMgr.Fail(job.ID, err)
-			return
-		}
-		defer credentials.ZeroBytes(mgmtPwd)
-
 		// Connect to node
 		client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
 			Hostname: targetNode.Hostname,
 			Host:     targetNode.Host,
 			Port:     targetNode.Port,
-		}, mgmtUser, mgmtPwd)
+		}, svMgmtUser, svMgmtPwd)
 		if err != nil {
 			h.jobsMgr.AddStep(job.ID, jobs.Step{
 				Number: 1, Name: "Connection error", Target: hostname, Status: "failed", Detail: err.Error(),
@@ -625,7 +619,7 @@ func (h *NodeHandler) PingNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return

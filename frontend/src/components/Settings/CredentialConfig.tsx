@@ -11,6 +11,8 @@ export default function CredentialConfig({ cluster, onSaved }: Props) {
   const [backend, setBackend] = useState<CredBackend>(cluster.cred_backend);
   const [replPwd, setReplPwd] = useState('');
   const [mgmtPwd, setMgmtPwd] = useState('');
+  const [monitorUser, setMonitorUser] = useState(cluster.monitor_user || '');
+  const [monitorPwd, setMonitorPwd] = useState('');
   const [vaultReplRole, setVaultReplRole] = useState(cluster.vault_db_repl_role || '');
   const [vaultMgmtRole, setVaultMgmtRole] = useState(cluster.vault_db_mgmt_role || '');
   const [saving, setSaving] = useState(false);
@@ -31,6 +33,8 @@ export default function CredentialConfig({ cluster, onSaved }: Props) {
       // The backend distinguishes null (don't change) from "" (set to empty).
       payload.replication_password = replPwd;
       payload.management_password = mgmtPwd;
+      if (monitorUser !== '') payload.monitor_user = monitorUser;
+      if (monitorPwd !== '') payload.monitor_password = monitorPwd;
     } else {
       payload.vault_db_repl_role = vaultReplRole;
       payload.vault_db_mgmt_role = vaultMgmtRole;
@@ -41,6 +45,7 @@ export default function CredentialConfig({ cluster, onSaved }: Props) {
       setSuccess('Credentials saved successfully.');
       setReplPwd('');
       setMgmtPwd('');
+      setMonitorPwd('');
       onSaved();
     } catch (e: any) {
       setError(e?.response?.data?.error || e.message || 'Failed to save credentials');
@@ -126,6 +131,35 @@ export default function CredentialConfig({ cluster, onSaved }: Props) {
               placeholder="Leave blank to keep existing"
               className="w-full px-2 py-1.5 text-sm bg-db-surface border border-db-border rounded text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent"
             />
+          </div>
+          <div className="pt-1 border-t border-db-border">
+            <p className="text-xs text-db-muted mb-2">
+              Monitor User — read-only MySQL account for monitoring probes and dashboards.
+              Leave username blank to fall back to management user.
+            </p>
+            <div className="flex gap-2">
+              <div className="flex-1">
+                <label className="block text-xs text-db-muted mb-1">Monitor Username</label>
+                <input
+                  type="text"
+                  value={monitorUser}
+                  onChange={(e) => setMonitorUser(e.target.value)}
+                  placeholder={cluster.monitor_user || 'dbctl_monitor'}
+                  className="w-full px-2 py-1.5 text-sm bg-db-surface border border-db-border rounded text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent"
+                  spellCheck={false}
+                />
+              </div>
+              <div className="flex-1">
+                <label className="block text-xs text-db-muted mb-1">Monitor Password</label>
+                <input
+                  type="password"
+                  value={monitorPwd}
+                  onChange={(e) => setMonitorPwd(e.target.value)}
+                  placeholder="Leave blank to keep existing"
+                  className="w-full px-2 py-1.5 text-sm bg-db-surface border border-db-border rounded text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent"
+                />
+              </div>
+            </div>
           </div>
         </div>
       )}

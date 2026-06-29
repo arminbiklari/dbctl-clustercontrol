@@ -37,9 +37,9 @@ func NewUserHandler(
 }
 
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
-	client, clusterName, err := h.mgmtClient(r)
+	client, clusterName, err := h.monitorClient(r)
 	if err != nil {
-		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -57,9 +57,9 @@ func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UserHandler) Grants(w http.ResponseWriter, r *http.Request) {
-	client, clusterName, err := h.mgmtClient(r)
+	client, clusterName, err := h.monitorClient(r)
 	if err != nil {
-		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -93,7 +93,7 @@ type createUserRequest struct {
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -139,7 +139,7 @@ func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) Drop(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -172,7 +172,7 @@ type grantRequest struct {
 func (h *UserHandler) Grant(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -203,7 +203,7 @@ func (h *UserHandler) Grant(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -260,7 +260,7 @@ func (h *UserHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	client, _, err := h.mgmtClient(r)
 	if err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Msg("mgmt client error")
-		respondError(w, http.StatusInternalServerError, err.Error())
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -282,7 +282,7 @@ func (h *UserHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) LockUser(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -324,7 +324,7 @@ func (h *UserHandler) LockUser(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) SetResourceLimits(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -361,7 +361,7 @@ func (h *UserHandler) SetResourceLimits(w http.ResponseWriter, r *http.Request) 
 func (h *UserHandler) RenameUser(w http.ResponseWriter, r *http.Request) {
 	client, clusterName, err := h.mgmtClient(r)
 	if err != nil {
-		respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+		h.respondMgmtErr(w, err)
 		return
 	}
 	defer client.Close()
@@ -410,7 +410,20 @@ func (h *UserHandler) RenameUser(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// mgmtClient opens a connection to the cluster writer node using management credentials.
+// respondMgmtErr maps a mgmtClient error to the right HTTP status: 403 when DB
+// superuser credentials are missing, 502 otherwise.
+func (h *UserHandler) respondMgmtErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, errSuperuserRequired) {
+		respondError(w, http.StatusForbidden, errSuperuserRequired.Error())
+		return
+	}
+	respondInternal(w, h.log, http.StatusBadGateway, "unable to connect to cluster node", err)
+}
+
+// mgmtClient opens a connection to the cluster writer node using on-demand DB
+// superuser credentials supplied via X-DB-Username / X-DB-Password headers.
+// Write operations require these; there is no fallback to the stored management
+// user. Returns errSuperuserRequired when the headers are absent.
 func (h *UserHandler) mgmtClient(r *http.Request) (*mysqlclient.NodeClient, string, error) {
 	name := chi.URLParam(r, "cluster")
 	c, err := h.repo.Get(r.Context(), name)
@@ -421,9 +434,11 @@ func (h *UserHandler) mgmtClient(r *http.Request) (*mysqlclient.NodeClient, stri
 		return nil, name, err
 	}
 
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
-	if err != nil {
-		return nil, name, fmt.Errorf("management credential error: %w", err)
+	// Require live DB superuser credentials; no fallback to the stored management
+	// password for write operations. Callers map errSuperuserRequired to 403.
+	mgmtUser, mgmtPwd, ok := superuserCreds(r)
+	if !ok {
+		return nil, name, errSuperuserRequired
 	}
 	defer credentials.ZeroBytes(mgmtPwd)
 
@@ -442,6 +457,41 @@ func (h *UserHandler) mgmtClient(r *http.Request) (*mysqlclient.NodeClient, stri
 	}, mgmtUser, mgmtPwd)
 	if connErr != nil {
 		return nil, name, fmt.Errorf("connecting to %s as management user: %w", node.Hostname, connErr)
+	}
+	return client, name, nil
+}
+
+func (h *UserHandler) monitorClient(r *http.Request) (*mysqlclient.NodeClient, string, error) {
+	name := chi.URLParam(r, "cluster")
+	c, err := h.repo.Get(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, name, fmt.Errorf("cluster not found: %s", name)
+		}
+		return nil, name, err
+	}
+
+	monUser, monPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
+	if err != nil {
+		return nil, name, fmt.Errorf("monitor credential error: %w", err)
+	}
+	defer credentials.ZeroBytes(monPwd)
+
+	node := writerNodeForStore(c)
+	if node == nil {
+		return nil, name, fmt.Errorf("no nodes in cluster %s", name)
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	client, connErr := h.factory.Connect(ctx, mysqlclient.NodeAddr{
+		Hostname: node.Hostname,
+		Host:     node.Host,
+		Port:     node.Port,
+	}, monUser, monPwd)
+	if connErr != nil {
+		return nil, name, fmt.Errorf("connecting to %s as monitor user: %w", node.Hostname, connErr)
 	}
 	return client, name, nil
 }

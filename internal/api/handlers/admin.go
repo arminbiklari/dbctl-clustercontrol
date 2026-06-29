@@ -43,6 +43,7 @@ type createClusterRequest struct {
 	MySQLPort       int    `json:"mysql_port"`
 	ReplicationUser string `json:"replication_user"`
 	ManagementUser  string `json:"management_user"`
+	MonitorUser     string `json:"monitor_user"`
 	CredBackend     string `json:"cred_backend"` // "store" | "vault_db_engine"
 	VaultDBReplRole string `json:"vault_db_repl_role"`
 	VaultDBMgmtRole string `json:"vault_db_mgmt_role"`
@@ -80,6 +81,7 @@ func (h *ClusterAdminHandler) CreateCluster(w http.ResponseWriter, r *http.Reque
 		MySQLPort:       req.MySQLPort,
 		ReplicationUser: req.ReplicationUser,
 		ManagementUser:  req.ManagementUser,
+		MonitorUser:     req.MonitorUser,
 		CredBackend:     backend,
 		VaultDBReplRole: req.VaultDBReplRole,
 		VaultDBMgmtRole: req.VaultDBMgmtRole,
@@ -97,6 +99,7 @@ type updateClusterRequest struct {
 	MySQLPort       *int    `json:"mysql_port,omitempty"`
 	ReplicationUser *string `json:"replication_user,omitempty"`
 	ManagementUser  *string `json:"management_user,omitempty"`
+	MonitorUser     *string `json:"monitor_user,omitempty"`
 	CredBackend     *string `json:"cred_backend,omitempty"`
 	VaultDBReplRole *string `json:"vault_db_repl_role,omitempty"`
 	VaultDBMgmtRole *string `json:"vault_db_mgmt_role,omitempty"`
@@ -117,6 +120,7 @@ func (h *ClusterAdminHandler) UpdateCluster(w http.ResponseWriter, r *http.Reque
 		MySQLPort:       req.MySQLPort,
 		ReplicationUser: req.ReplicationUser,
 		ManagementUser:  req.ManagementUser,
+		MonitorUser:     req.MonitorUser,
 		VaultDBReplRole: req.VaultDBReplRole,
 		VaultDBMgmtRole: req.VaultDBMgmtRole,
 	}
@@ -269,6 +273,7 @@ type setCredentialsRequest struct {
 	// *string: nil = don't change; "" = set to empty (passwordless MySQL)
 	ReplicationPassword *string `json:"replication_password,omitempty"`
 	ManagementPassword  *string `json:"management_password,omitempty"`
+	MonitorPassword     *string `json:"monitor_password,omitempty"`
 	VaultDBReplRole     string  `json:"vault_db_repl_role,omitempty"`
 	VaultDBMgmtRole     string  `json:"vault_db_mgmt_role,omitempty"`
 }
@@ -336,6 +341,15 @@ func (h *ClusterAdminHandler) SetCredentials(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			credentials.ZeroBytes(mgmtPwd)
+		}
+		if req.MonitorPassword != nil {
+			monPwd := []byte(*req.MonitorPassword)
+			if err := h.creds.SetMonitorPassword(r.Context(), c, monPwd); err != nil {
+				credentials.ZeroBytes(monPwd)
+				respondError(w, http.StatusInternalServerError, "store monitor password: "+err.Error())
+				return
+			}
+			credentials.ZeroBytes(monPwd)
 		}
 	}
 

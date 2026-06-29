@@ -34,6 +34,8 @@ type ClusterRepo interface {
 	SetEncryptedReplicationPassword(ctx context.Context, clusterID uuid.UUID, enc []byte) error
 	SetEncryptedManagementPassword(ctx context.Context, clusterID uuid.UUID, enc []byte) error
 	GetEncryptedPasswords(ctx context.Context, clusterID uuid.UUID) (replEnc, mgmtEnc []byte, err error)
+	SetEncryptedMonitorPassword(ctx context.Context, clusterID uuid.UUID, enc []byte) error
+	GetEncryptedMonitorPassword(ctx context.Context, clusterID uuid.UUID) ([]byte, error)
 
 	InsertVariableChange(ctx context.Context, vc *VariableChange) error
 	ListVariableChanges(ctx context.Context, clusterName, nodeHostname string, limit int) ([]*VariableChange, error)
@@ -196,6 +198,7 @@ func (r *pgClusterRepo) Create(ctx context.Context, in *CreateClusterInput) (*Cl
 		MysqlPort:       int32(mysqlPort),
 		ReplicationUser: replUser,
 		ManagementUser:  in.ManagementUser,
+		MonitorUser:     in.MonitorUser,
 		CredBackend:     string(backend),
 		VaultDbReplRole: in.VaultDBReplRole,
 		VaultDbMgmtRole: in.VaultDBMgmtRole,
@@ -233,6 +236,9 @@ func (r *pgClusterRepo) Update(ctx context.Context, name string, in *UpdateClust
 	if in.ManagementUser != nil {
 		c.ManagementUser = *in.ManagementUser
 	}
+	if in.MonitorUser != nil {
+		c.MonitorUser = *in.MonitorUser
+	}
 	if in.CredBackend != nil {
 		c.CredBackend = *in.CredBackend
 	}
@@ -248,6 +254,7 @@ func (r *pgClusterRepo) Update(ctx context.Context, name string, in *UpdateClust
 		MysqlPort:       int32(c.MySQLPort),
 		ReplicationUser: c.ReplicationUser,
 		ManagementUser:  c.ManagementUser,
+		MonitorUser:     c.MonitorUser,
 		CredBackend:     string(c.CredBackend),
 		VaultDbReplRole: c.VaultDBReplRole,
 		VaultDbMgmtRole: c.VaultDBMgmtRole,
@@ -396,6 +403,21 @@ func (r *pgClusterRepo) GetEncryptedPasswords(ctx context.Context, clusterID uui
 		return nil, nil, err
 	}
 	return row.ReplPwdEnc, row.MgmtPwdEnc, nil
+}
+
+func (r *pgClusterRepo) SetEncryptedMonitorPassword(ctx context.Context, clusterID uuid.UUID, enc []byte) error {
+	return r.q.SetMonitorPassword(ctx, storedb.SetMonitorPasswordParams{
+		MonitorPwdEnc: enc,
+		ID:            pgtype.UUID{Bytes: clusterID, Valid: true},
+	})
+}
+
+func (r *pgClusterRepo) GetEncryptedMonitorPassword(ctx context.Context, clusterID uuid.UUID) ([]byte, error) {
+	enc, err := r.q.GetMonitorPassword(ctx, pgtype.UUID{Bytes: clusterID, Valid: true})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("cluster id %s: %w", clusterID, ErrNotFound)
+	}
+	return enc, err
 }
 
 // ── Variable Changes ──────────────────────────────────────────────────────────
@@ -814,6 +836,7 @@ func clusterFromRow(row storedb.GetClusterByNameRow) *Cluster {
 		MySQLPort:       int(row.MysqlPort),
 		ReplicationUser: row.ReplicationUser,
 		ManagementUser:  row.ManagementUser,
+		MonitorUser:     row.MonitorUser,
 		CredBackend:     CredBackend(row.CredBackend),
 		VaultDBReplRole: row.VaultDbReplRole,
 		VaultDBMgmtRole: row.VaultDbMgmtRole,
@@ -831,6 +854,7 @@ func clusterFromIDRow(row storedb.GetClusterByIDRow) *Cluster {
 		MySQLPort:       int(row.MysqlPort),
 		ReplicationUser: row.ReplicationUser,
 		ManagementUser:  row.ManagementUser,
+		MonitorUser:     row.MonitorUser,
 		CredBackend:     CredBackend(row.CredBackend),
 		VaultDBReplRole: row.VaultDbReplRole,
 		VaultDBMgmtRole: row.VaultDbMgmtRole,

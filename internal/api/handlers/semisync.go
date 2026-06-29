@@ -136,9 +136,10 @@ func (h *SemiSyncHandler) Configure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
-	if err != nil {
-		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
+	// Require live DB superuser credentials; no fallback to the stored management
+	// password for write operations.
+	mgmtUser, mgmtPwd, ok := requireSuperuser(w, r)
+	if !ok {
 		return
 	}
 	defer credentials.ZeroBytes(mgmtPwd)

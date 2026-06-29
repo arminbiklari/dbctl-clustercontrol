@@ -271,7 +271,7 @@ func (p *slowQueryProbe) Description() string {
 }
 func (p *slowQueryProbe) Type() string                   { return TypeCollection }
 func (p *slowQueryProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *slowQueryProbe) Cred() CredKind                 { return CredManagement }
+func (p *slowQueryProbe) Cred() CredKind                 { return CredMonitor }
 
 func (p *slowQueryProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -339,7 +339,7 @@ func (p *longRunningQueryProbe) Description() string {
 }
 func (p *longRunningQueryProbe) Type() string                   { return TypeCollection }
 func (p *longRunningQueryProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *longRunningQueryProbe) Cred() CredKind                 { return CredManagement }
+func (p *longRunningQueryProbe) Cred() CredKind                 { return CredMonitor }
 
 func (p *longRunningQueryProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -401,7 +401,7 @@ func (p *tableStatProbe) Description() string {
 }
 func (p *tableStatProbe) Type() string                   { return TypeCollection }
 func (p *tableStatProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *tableStatProbe) Cred() CredKind                 { return CredManagement }
+func (p *tableStatProbe) Cred() CredKind                 { return CredMonitor }
 
 func (p *tableStatProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -438,7 +438,7 @@ func (p *indexUsageProbe) Description() string {
 }
 func (p *indexUsageProbe) Type() string                   { return TypeCollection }
 func (p *indexUsageProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *indexUsageProbe) Cred() CredKind                 { return CredManagement }
+func (p *indexUsageProbe) Cred() CredKind                 { return CredMonitor }
 
 func (p *indexUsageProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -627,7 +627,7 @@ func (p *lockMonitorProbe) Description() string {
 }
 func (p *lockMonitorProbe) Type() string                   { return TypeMonitoring }
 func (p *lockMonitorProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *lockMonitorProbe) Cred() CredKind                 { return CredManagement }
+func (p *lockMonitorProbe) Cred() CredKind                 { return CredMonitor }
 
 func (p *lockMonitorProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {

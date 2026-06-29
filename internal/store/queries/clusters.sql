@@ -7,21 +7,21 @@ GROUP BY c.id
 ORDER BY c.name;
 
 -- name: GetClusterByName :one
-SELECT id, name, instance_name, mysql_port, replication_user, management_user,
+SELECT id, name, instance_name, mysql_port, replication_user, management_user, monitor_user,
        cred_backend, vault_db_repl_role, vault_db_mgmt_role, created_at, updated_at
 FROM clusters
 WHERE name = $1;
 
 -- name: GetClusterByID :one
-SELECT id, name, instance_name, mysql_port, replication_user, management_user,
+SELECT id, name, instance_name, mysql_port, replication_user, management_user, monitor_user,
        cred_backend, vault_db_repl_role, vault_db_mgmt_role, created_at, updated_at
 FROM clusters
 WHERE id = $1;
 
 -- name: CreateCluster :one
-INSERT INTO clusters (name, instance_name, mysql_port, replication_user, management_user,
+INSERT INTO clusters (name, instance_name, mysql_port, replication_user, management_user, monitor_user,
                       cred_backend, vault_db_repl_role, vault_db_mgmt_role)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING id;
 
 -- name: UpdateCluster :exec
@@ -30,11 +30,12 @@ SET instance_name      = $1,
     mysql_port         = $2,
     replication_user   = $3,
     management_user    = $4,
-    cred_backend       = $5,
-    vault_db_repl_role = $6,
-    vault_db_mgmt_role = $7,
+    monitor_user       = $5,
+    cred_backend       = $6,
+    vault_db_repl_role = $7,
+    vault_db_mgmt_role = $8,
     updated_at         = NOW()
-WHERE id = $8;
+WHERE id = $9;
 
 -- name: DeleteCluster :execrows
 DELETE FROM clusters WHERE name = $1;
@@ -47,3 +48,9 @@ UPDATE clusters SET mgmt_pwd_enc = $1, updated_at = NOW() WHERE id = $2;
 
 -- name: GetEncryptedPasswords :one
 SELECT repl_pwd_enc, mgmt_pwd_enc FROM clusters WHERE id = $1;
+
+-- name: SetMonitorPassword :exec
+UPDATE clusters SET monitor_pwd_enc = $1, updated_at = NOW() WHERE id = $2;
+
+-- name: GetMonitorPassword :one
+SELECT monitor_pwd_enc FROM clusters WHERE id = $1;

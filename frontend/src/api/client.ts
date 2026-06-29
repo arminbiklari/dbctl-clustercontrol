@@ -19,6 +19,9 @@ class APIClient {
   private onAuthFailure: (() => void) | null = null;
   // Guards against concurrent refreshes — all 401s share one in-flight refresh.
   private refreshing: Promise<string | null> | null = null;
+  // getSuperuserCreds is registered by the superuser store after init.
+  // Returns current in-memory DB superuser creds or null when not set / expired.
+  private getSuperuserCreds: (() => { username: string; password: string } | null) | null = null;
 
   constructor(config: ClientConfig = {}) {
     this.axiosInstance = axios.create({
@@ -32,11 +35,19 @@ class APIClient {
       withCredentials: true,
     });
 
-    // Request interceptor: attach the Bearer access token.
+    // Request interceptor: attach Bearer token; attach DB superuser creds on write requests.
     this.axiosInstance.interceptors.request.use(
       (config) => {
         if (this.accessToken) {
           config.headers['Authorization'] = `Bearer ${this.accessToken}`;
+        }
+        const method = (config.method || '').toLowerCase();
+        if (method !== 'get' && method !== 'head' && this.getSuperuserCreds) {
+          const su = this.getSuperuserCreds();
+          if (su) {
+            config.headers['X-DB-Username'] = su.username;
+            config.headers['X-DB-Password'] = su.password;
+          }
         }
         return config;
       },
@@ -131,6 +142,12 @@ class APIClient {
   // setOnAuthFailure registers a callback invoked when re-authentication fails.
   setOnAuthFailure(fn: (() => void) | null) {
     this.onAuthFailure = fn;
+  }
+
+  // setSuperuserCredsGetter registers the function that returns the current in-memory
+  // DB superuser credentials (from the superuser Zustand store). Called once at startup.
+  setSuperuserCredsGetter(fn: (() => { username: string; password: string } | null) | null) {
+    this.getSuperuserCreds = fn;
   }
 
   // ── Cluster CRUD ────────────────────────────────────────────────────────────

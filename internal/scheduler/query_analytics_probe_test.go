@@ -19,8 +19,8 @@ func TestQueryAnalyticsProbeMetadata(t *testing.T) {
 	if got := p.Type(); got != TypeCollection {
 		t.Errorf("Type() = %q, want %q", got, TypeCollection)
 	}
-	if got := p.Cred(); got != CredManagement {
-		t.Errorf("Cred() = %v, want %v", got, CredManagement)
+	if got := p.Cred(); got != CredMonitor {
+		t.Errorf("Cred() = %v, want %v", got, CredMonitor)
 	}
 	if got := p.DefaultInterval(); got != interval {
 		t.Errorf("DefaultInterval() = %v, want %v", got, interval)

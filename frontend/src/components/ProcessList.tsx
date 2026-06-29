@@ -5,6 +5,7 @@ import { processlistAPI, clustersAPI } from '@/api/endpoints';
 import type { ProcessEntry } from '@/types';
 import { DataTable, type ColumnDef } from './ui/DataTable';
 import { useConfirm } from './ui/ConfirmProvider';
+import { useSuperuserPrompt, ensureSuperuser } from './ui/SuperuserModal';
 
 interface ProcessListProps {
   cluster: string;
@@ -13,6 +14,7 @@ interface ProcessListProps {
 
 export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
   const confirmDialog = useConfirm();
+  const promptSuperuser = useSuperuserPrompt();
   const [hostname, setHostname] = useState<string>(initialHostname ?? '');
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [userFilter, setUserFilter] = useState('');
@@ -191,7 +193,9 @@ export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
                     action: 'Kill Connection',
                     variant: 'standard',
                   });
-                  if (ok) killMutation.mutate({ id: p.id, killType: 'connection' });
+                  if (!ok) return;
+                  if (!await ensureSuperuser(promptSuperuser)) return;
+                  killMutation.mutate({ id: p.id, killType: 'connection' });
                 }}
                 className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs"
               >
@@ -205,7 +209,9 @@ export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
                     action: 'Kill Query',
                     variant: 'standard',
                   });
-                  if (ok) killMutation.mutate({ id: p.id, killType: 'query' });
+                  if (!ok) return;
+                  if (!await ensureSuperuser(promptSuperuser)) return;
+                  killMutation.mutate({ id: p.id, killType: 'query' });
                 }}
                 className="px-3 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs"
               >

@@ -47,7 +47,7 @@ func (q *Queries) ListClusters(ctx context.Context) ([]ListClustersRow, error) {
 }
 
 const getClusterByName = `-- name: GetClusterByName :one
-SELECT id, name, instance_name, mysql_port, replication_user, management_user,
+SELECT id, name, instance_name, mysql_port, replication_user, management_user, monitor_user,
        cred_backend, vault_db_repl_role, vault_db_mgmt_role, created_at, updated_at
 FROM clusters
 WHERE name = $1
@@ -60,6 +60,7 @@ type GetClusterByNameRow struct {
 	MysqlPort       int32              `db:"mysql_port" json:"mysql_port"`
 	ReplicationUser string             `db:"replication_user" json:"replication_user"`
 	ManagementUser  string             `db:"management_user" json:"management_user"`
+	MonitorUser     string             `db:"monitor_user" json:"monitor_user"`
 	CredBackend     string             `db:"cred_backend" json:"cred_backend"`
 	VaultDbReplRole string             `db:"vault_db_repl_role" json:"vault_db_repl_role"`
 	VaultDbMgmtRole string             `db:"vault_db_mgmt_role" json:"vault_db_mgmt_role"`
@@ -71,13 +72,13 @@ func (q *Queries) GetClusterByName(ctx context.Context, name string) (GetCluster
 	row := q.db.QueryRow(ctx, getClusterByName, name)
 	var i GetClusterByNameRow
 	err := row.Scan(&i.ID, &i.Name, &i.InstanceName, &i.MysqlPort,
-		&i.ReplicationUser, &i.ManagementUser, &i.CredBackend,
+		&i.ReplicationUser, &i.ManagementUser, &i.MonitorUser, &i.CredBackend,
 		&i.VaultDbReplRole, &i.VaultDbMgmtRole, &i.CreatedAt, &i.UpdatedAt)
 	return i, err
 }
 
 const getClusterByID = `-- name: GetClusterByID :one
-SELECT id, name, instance_name, mysql_port, replication_user, management_user,
+SELECT id, name, instance_name, mysql_port, replication_user, management_user, monitor_user,
        cred_backend, vault_db_repl_role, vault_db_mgmt_role, created_at, updated_at
 FROM clusters
 WHERE id = $1
@@ -90,6 +91,7 @@ type GetClusterByIDRow struct {
 	MysqlPort       int32              `db:"mysql_port" json:"mysql_port"`
 	ReplicationUser string             `db:"replication_user" json:"replication_user"`
 	ManagementUser  string             `db:"management_user" json:"management_user"`
+	MonitorUser     string             `db:"monitor_user" json:"monitor_user"`
 	CredBackend     string             `db:"cred_backend" json:"cred_backend"`
 	VaultDbReplRole string             `db:"vault_db_repl_role" json:"vault_db_repl_role"`
 	VaultDbMgmtRole string             `db:"vault_db_mgmt_role" json:"vault_db_mgmt_role"`
@@ -101,15 +103,15 @@ func (q *Queries) GetClusterByID(ctx context.Context, id pgtype.UUID) (GetCluste
 	row := q.db.QueryRow(ctx, getClusterByID, id)
 	var i GetClusterByIDRow
 	err := row.Scan(&i.ID, &i.Name, &i.InstanceName, &i.MysqlPort,
-		&i.ReplicationUser, &i.ManagementUser, &i.CredBackend,
+		&i.ReplicationUser, &i.ManagementUser, &i.MonitorUser, &i.CredBackend,
 		&i.VaultDbReplRole, &i.VaultDbMgmtRole, &i.CreatedAt, &i.UpdatedAt)
 	return i, err
 }
 
 const createCluster = `-- name: CreateCluster :one
-INSERT INTO clusters (name, instance_name, mysql_port, replication_user, management_user,
+INSERT INTO clusters (name, instance_name, mysql_port, replication_user, management_user, monitor_user,
                       cred_backend, vault_db_repl_role, vault_db_mgmt_role)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING id
 `
 
@@ -119,6 +121,7 @@ type CreateClusterParams struct {
 	MysqlPort       int32  `db:"mysql_port" json:"mysql_port"`
 	ReplicationUser string `db:"replication_user" json:"replication_user"`
 	ManagementUser  string `db:"management_user" json:"management_user"`
+	MonitorUser     string `db:"monitor_user" json:"monitor_user"`
 	CredBackend     string `db:"cred_backend" json:"cred_backend"`
 	VaultDbReplRole string `db:"vault_db_repl_role" json:"vault_db_repl_role"`
 	VaultDbMgmtRole string `db:"vault_db_mgmt_role" json:"vault_db_mgmt_role"`
@@ -127,7 +130,7 @@ type CreateClusterParams struct {
 func (q *Queries) CreateCluster(ctx context.Context, arg CreateClusterParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, createCluster,
 		arg.Name, arg.InstanceName, arg.MysqlPort, arg.ReplicationUser,
-		arg.ManagementUser, arg.CredBackend, arg.VaultDbReplRole, arg.VaultDbMgmtRole)
+		arg.ManagementUser, arg.MonitorUser, arg.CredBackend, arg.VaultDbReplRole, arg.VaultDbMgmtRole)
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err
@@ -139,11 +142,12 @@ SET instance_name      = $1,
     mysql_port         = $2,
     replication_user   = $3,
     management_user    = $4,
-    cred_backend       = $5,
-    vault_db_repl_role = $6,
-    vault_db_mgmt_role = $7,
+    monitor_user       = $5,
+    cred_backend       = $6,
+    vault_db_repl_role = $7,
+    vault_db_mgmt_role = $8,
     updated_at         = NOW()
-WHERE id = $8
+WHERE id = $9
 `
 
 type UpdateClusterParams struct {
@@ -151,6 +155,7 @@ type UpdateClusterParams struct {
 	MysqlPort       int32       `db:"mysql_port" json:"mysql_port"`
 	ReplicationUser string      `db:"replication_user" json:"replication_user"`
 	ManagementUser  string      `db:"management_user" json:"management_user"`
+	MonitorUser     string      `db:"monitor_user" json:"monitor_user"`
 	CredBackend     string      `db:"cred_backend" json:"cred_backend"`
 	VaultDbReplRole string      `db:"vault_db_repl_role" json:"vault_db_repl_role"`
 	VaultDbMgmtRole string      `db:"vault_db_mgmt_role" json:"vault_db_mgmt_role"`
@@ -160,7 +165,7 @@ type UpdateClusterParams struct {
 func (q *Queries) UpdateCluster(ctx context.Context, arg UpdateClusterParams) error {
 	_, err := q.db.Exec(ctx, updateCluster,
 		arg.InstanceName, arg.MysqlPort, arg.ReplicationUser, arg.ManagementUser,
-		arg.CredBackend, arg.VaultDbReplRole, arg.VaultDbMgmtRole, arg.ID)
+		arg.MonitorUser, arg.CredBackend, arg.VaultDbReplRole, arg.VaultDbMgmtRole, arg.ID)
 	return err
 }
 
@@ -218,4 +223,29 @@ func (q *Queries) GetEncryptedPasswords(ctx context.Context, id pgtype.UUID) (Ge
 	var i GetEncryptedPasswordsRow
 	err := row.Scan(&i.ReplPwdEnc, &i.MgmtPwdEnc)
 	return i, err
+}
+
+const setMonitorPassword = `-- name: SetMonitorPassword :exec
+UPDATE clusters SET monitor_pwd_enc = $1, updated_at = NOW() WHERE id = $2
+`
+
+type SetMonitorPasswordParams struct {
+	MonitorPwdEnc []byte      `db:"monitor_pwd_enc" json:"monitor_pwd_enc"`
+	ID            pgtype.UUID `db:"id" json:"id"`
+}
+
+func (q *Queries) SetMonitorPassword(ctx context.Context, arg SetMonitorPasswordParams) error {
+	_, err := q.db.Exec(ctx, setMonitorPassword, arg.MonitorPwdEnc, arg.ID)
+	return err
+}
+
+const getMonitorPassword = `-- name: GetMonitorPassword :one
+SELECT monitor_pwd_enc FROM clusters WHERE id = $1
+`
+
+func (q *Queries) GetMonitorPassword(ctx context.Context, id pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getMonitorPassword, id)
+	var monitorPwdEnc []byte
+	err := row.Scan(&monitorPwdEnc)
+	return monitorPwdEnc, err
 }

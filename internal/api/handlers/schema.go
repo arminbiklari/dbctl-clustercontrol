@@ -136,7 +136,7 @@ func (h *SchemaHandler) ListSchemas(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get credentials
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
@@ -215,7 +215,7 @@ func (h *SchemaHandler) ListTables(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get credentials
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
@@ -304,7 +304,7 @@ func (h *SchemaHandler) GetIndexes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get credentials
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
@@ -407,7 +407,7 @@ func (h *SchemaHandler) GetTableDDL(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get credentials
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
@@ -477,7 +477,7 @@ func (h *SchemaHandler) SnapshotTables(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return

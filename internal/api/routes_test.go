@@ -58,6 +58,12 @@ func (stubRepo) SetEncryptedManagementPassword(ctx context.Context, id uuid.UUID
 func (stubRepo) GetEncryptedPasswords(ctx context.Context, id uuid.UUID) ([]byte, []byte, error) {
 	return nil, nil, nil
 }
+func (stubRepo) SetEncryptedMonitorPassword(ctx context.Context, id uuid.UUID, enc []byte) error {
+	return nil
+}
+func (stubRepo) GetEncryptedMonitorPassword(ctx context.Context, id uuid.UUID) ([]byte, error) {
+	return nil, nil
+}
 func (stubRepo) InsertVariableChange(ctx context.Context, vc *store.VariableChange) error {
 	return nil
 }
@@ -297,10 +303,16 @@ func (stubCreds) GetReplicationPassword(ctx context.Context, c *store.Cluster) (
 func (stubCreds) GetManagementPassword(ctx context.Context, c *store.Cluster) (string, []byte, error) {
 	return "", nil, credentials.ErrNotSupported
 }
+func (stubCreds) GetMonitorPassword(ctx context.Context, c *store.Cluster) (string, []byte, error) {
+	return "", nil, credentials.ErrNotSupported
+}
 func (stubCreds) SetReplicationPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {
 	return credentials.ErrNotSupported
 }
 func (stubCreds) SetManagementPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {
+	return credentials.ErrNotSupported
+}
+func (stubCreds) SetMonitorPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {
 	return credentials.ErrNotSupported
 }
 

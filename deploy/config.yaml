@@ -77,6 +77,7 @@ mysql:
 
 server:
   listen: "0.0.0.0:8082"
+  write_mode: true
 
   # api_key (X-API-Key) and jwt_secret are supplied via DBCTL_SERVER_API_KEY /
   # DBCTL_SERVER_JWT_SECRET (auto-generated on first boot). Not configured here.

@@ -375,7 +375,7 @@ func (p *queryAnalyticsProbe) Description() string {
 }
 func (p *queryAnalyticsProbe) Type() string                   { return TypeCollection }
 func (p *queryAnalyticsProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *queryAnalyticsProbe) Cred() CredKind                 { return CredManagement }
+func (p *queryAnalyticsProbe) Cred() CredKind                 { return CredMonitor }
 
 func (p *queryAnalyticsProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {

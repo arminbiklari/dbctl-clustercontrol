@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { replicationAPI, binlogAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
 import { useConfirm } from '@/components/ui/ConfirmProvider';
+import { useSuperuserPrompt, ensureSuperuser } from '@/components/ui/SuperuserModal';
 import Warning from '@mui/icons-material/Warning';
 import FlashOn from '@mui/icons-material/FlashOn';
 import OperationsList from './OperationsList';
@@ -18,6 +19,7 @@ type FailoverMode = 'planned' | 'emergency';
 
 function ReplicationPanel({ cluster }: ReplicationPanelProps) {
   const confirmDialog = useConfirm();
+  const promptSuperuser = useSuperuserPrompt();
   const [selectedMaster, setSelectedMaster] = useState('');
   const [mode, setMode] = useState<FailoverMode>('planned');
   const [allowBackup, setAllowBackup] = useState(false);
@@ -63,7 +65,10 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
     },
   });
 
-  const handleDryRun = () => changeMasterMutation.mutate(true);
+  const handleDryRun = async () => {
+    if (!await ensureSuperuser(promptSuperuser)) return;
+    changeMasterMutation.mutate(true);
+  };
 
   const handleExecute = async () => {
     const modeLabel = mode === 'planned' ? 'Planned Switchover' : 'Emergency Failover';
@@ -78,6 +83,7 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
       confirmPhrase: 'failover',
     });
     if (!ok) return;
+    if (!await ensureSuperuser(promptSuperuser)) return;
     changeMasterMutation.mutate(false);
   };
 

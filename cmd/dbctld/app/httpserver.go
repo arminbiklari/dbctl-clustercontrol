@@ -133,6 +133,7 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 	srvCfg.AllowedOrigins = cfg.Server.AllowedOrigins
 	srvCfg.RateLimitRPS = cfg.Server.RateLimitRPS
 	srvCfg.RateLimitBurst = cfg.Server.RateLimitBurst
+	srvCfg.WriteMode = cfg.Server.WriteMode
 
 	cipher := loadCipher(cfg.Credentials.EncryptionKey, cfg.Credentials.EncryptionKeyEnv, log)
 

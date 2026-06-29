@@ -51,6 +51,11 @@ type ServerConfig struct {
 	// RateLimitRPS / RateLimitBurst bound requests per client IP.
 	RateLimitRPS   float64
 	RateLimitBurst int
+
+	// WriteMode gates all write/admin MySQL operations at the middleware level.
+	// When false, every non-GET handler that modifies MySQL state returns 403.
+	// Default: true (write operations permitted).
+	WriteMode bool
 }
 
 // DefaultServerConfig returns sensible defaults.
@@ -62,6 +67,7 @@ func DefaultServerConfig() ServerConfig {
 		IdleTimeout:    120 * time.Second,
 		RateLimitRPS:   20,
 		RateLimitBurst: 40,
+		WriteMode:      true,
 	}
 }
 
@@ -153,8 +159,10 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		if deps.AuditLog != nil {
 			r.Use(apimiddleware.AuditMiddleware(deps.AuditLog, deps.AuditConfig.LogReads))
 		}
+		r.Use(apimiddleware.WriteModeGate(cfg.WriteMode))
 
 		r.Get("/health", makeHealthHandler(deps.OIDC != nil))
+		r.Get("/server/capabilities", makeCapabilitiesHandler(cfg.WriteMode))
 
 		// ── Authentication ────────────────────────────────────────────────
 		// login/refresh/logout are public (see middleware isPublicPath); me and
@@ -251,7 +259,9 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 				r.With(dbaUp).Get("/binlog/checkpoints", binlogH.GetCheckpoints)
 				r.With(dbaUp).Get("/binlog/gtid-gap", binlogH.GetGTIDGap)
 				r.Get("/semi-sync/status", semiSyncH.GetStatus)
-				r.With(dbaUp).Post("/semi-sync/configure", semiSyncH.Configure)
+				// Write/admin MySQL operations are admin-only AND require live DB
+				// superuser credentials (X-DB-* headers); see handlers/superuser.go.
+				r.With(adminOnly).Post("/semi-sync/configure", semiSyncH.Configure)
 
 				r.Route("/nodes", func(r chi.Router) {
 					r.Get("/", clusterH.ListNodes)
@@ -259,13 +269,13 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 					r.Get("/{hostname}", nodeH.GetNodeDetail)
 					r.With(adminOnly).Put("/{hostname}", adminClusterH.UpdateNode)
 					r.With(adminOnly).Delete("/{hostname}", adminClusterH.DeleteNode)
-					r.With(opUp).Post("/{hostname}/action", nodeH.NodeAction)
+					r.With(adminOnly).Post("/{hostname}/action", nodeH.NodeAction)
 					r.Get("/{hostname}/variables", nodeH.GetVariables)
-					r.With(opUp).Post("/{hostname}/variables", nodeH.SetVariable)
+					r.With(adminOnly).Post("/{hostname}/variables", nodeH.SetVariable)
 					r.Get("/{hostname}/variables/history", nodeH.GetVariableHistory)
 					r.With(dbaUp).Post("/{hostname}/query", queryH.ExecuteQuery)
 					r.Get("/{hostname}/processlist", processlistH.GetProcessList)
-					r.With(opUp).Post("/{hostname}/processlist/{id}/kill", processlistH.KillProcess)
+					r.With(adminOnly).Post("/{hostname}/processlist/{id}/kill", processlistH.KillProcess)
 					r.Get("/{hostname}/schemas", schemaH.ListSchemas)
 					r.Get("/{hostname}/innodb-status", metricsH.GetInnoDBStatus)
 					r.Get("/{hostname}/slow-queries", slowQueryH.GetSlowQueries)
@@ -300,30 +310,30 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Use(clusterAccess)
 			r.Get("/", replH.Status)
 			r.Get("/candidates", replH.Candidates)
-			r.With(opUp).Post("/change-master", replH.ChangeMaster)
+			r.With(adminOnly).Post("/change-master", replH.ChangeMaster)
 			r.Post("/change-master/dry-run", replH.ChangeMasterDryRun)
 		})
 
 		r.Route("/clusters/{cluster}/nodes/{hostname}/replication", func(r chi.Router) {
 			r.Use(clusterAccess)
-			r.With(opUp).Post("/delay", replH.SetReplicationDelay)
-			r.With(opUp).Post("/stop", replH.StopReplica)
-			r.With(opUp).Post("/start", replH.StartReplica)
+			r.With(adminOnly).Post("/delay", replH.SetReplicationDelay)
+			r.With(adminOnly).Post("/stop", replH.StopReplica)
+			r.With(adminOnly).Post("/start", replH.StartReplica)
 		})
 
 		userH := handlers.NewUserHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		r.Route("/clusters/{cluster}/users", func(r chi.Router) {
 			r.Use(clusterAccess)
 			r.Get("/", userH.List)
-			r.With(opUp).Post("/", userH.Create)
+			r.With(adminOnly).Post("/", userH.Create)
 			r.Get("/{username}/grants", userH.Grants)
-			r.With(opUp).Put("/{username}", userH.RenameUser)
-			r.With(opUp).Delete("/{username}", userH.Drop)
-			r.With(opUp).Post("/{username}/grants", userH.Grant)
-			r.With(opUp).Delete("/{username}/grants", userH.Revoke)
-			r.With(opUp).Put("/{username}/password", userH.ChangePassword)
-			r.With(opUp).Put("/{username}/lock", userH.LockUser)
-			r.With(opUp).Put("/{username}/limits", userH.SetResourceLimits)
+			r.With(adminOnly).Put("/{username}", userH.RenameUser)
+			r.With(adminOnly).Delete("/{username}", userH.Drop)
+			r.With(adminOnly).Post("/{username}/grants", userH.Grant)
+			r.With(adminOnly).Delete("/{username}/grants", userH.Revoke)
+			r.With(adminOnly).Put("/{username}/password", userH.ChangePassword)
+			r.With(adminOnly).Put("/{username}/lock", userH.LockUser)
+			r.With(adminOnly).Put("/{username}/limits", userH.SetResourceLimits)
 		})
 
 		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo, deps.Tasks)
@@ -439,6 +449,15 @@ func (v tokenVerifier) VerifyAccessToken(token string) (role string, clusters []
 		return "", nil, "", err
 	}
 	return string(c.Role), c.Clusters, c.Subject, nil
+}
+
+func makeCapabilitiesHandler(writeMode bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+			"write_mode": writeMode,
+		})
+	}
 }
 
 func makeHealthHandler(oidcEnabled bool) http.HandlerFunc {

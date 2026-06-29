@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { usersAPI } from '@/api/endpoints';
 import type { UserAccount } from '@/types';
 import { useConfirm } from '@/components/ui/ConfirmProvider';
+import { useSuperuserPrompt, ensureSuperuser } from '@/components/ui/SuperuserModal';
 
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
@@ -94,6 +95,7 @@ interface CreateDialogProps {
 }
 function CreateUserDialog({ open, cluster, onClose }: CreateDialogProps) {
   const qc = useQueryClient();
+  const promptSuperuser = useSuperuserPrompt();
   const [form, setForm] = useState({ username: '', host: '%', password: '', maxConn: 0 });
   const [err, setErr] = useState('');
 
@@ -127,7 +129,7 @@ function CreateUserDialog({ open, cluster, onClose }: CreateDialogProps) {
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
         <Button onClick={onClose} color="inherit" size="small">Cancel</Button>
-        <Button onClick={() => mut.mutate()} variant="contained" size="small"
+        <Button onClick={async () => { if (!await ensureSuperuser(promptSuperuser)) return; mut.mutate(); }} variant="contained" size="small"
           disabled={mut.isPending || !form.username || !form.password}>
           {mut.isPending ? 'Creating…' : 'Create'}
         </Button>
@@ -146,6 +148,7 @@ interface RenameDialogProps {
 }
 function RenameUserDialog({ open, cluster, user, onClose }: RenameDialogProps) {
   const qc = useQueryClient();
+  const promptSuperuser = useSuperuserPrompt();
   const [form, setForm] = useState({ newUsername: '', newHost: '' });
   const [err, setErr] = useState('');
 
@@ -181,7 +184,7 @@ function RenameUserDialog({ open, cluster, user, onClose }: RenameDialogProps) {
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2 }}>
         <Button onClick={handleClose} color="inherit" size="small">Cancel</Button>
-        <Button onClick={() => mut.mutate()} variant="contained" size="small"
+        <Button onClick={async () => { if (!await ensureSuperuser(promptSuperuser)) return; mut.mutate(); }} variant="contained" size="small"
           disabled={mut.isPending || !form.newUsername || !form.newHost}>
           {mut.isPending ? 'Renaming…' : 'Rename'}
         </Button>
@@ -198,6 +201,7 @@ interface GrantFormProps {
   onDone: () => void;
 }
 function GrantForm({ cluster, user, onDone }: GrantFormProps) {
+  const promptSuperuser = useSuperuserPrompt();
   const [db, setDb] = useState('*');
   const [table, setTable] = useState('*');
   const [privs, setPrivs] = useState<string[]>(['SELECT']);
@@ -223,7 +227,9 @@ function GrantForm({ cluster, user, onDone }: GrantFormProps) {
       <PrivilegeToggle selected={privs} onChange={setPrivs} />
       {err && <Alert severity="error" sx={{ py: 0, mt: 1, fontSize: '0.75rem' }}>{err}</Alert>}
       <Box sx={{ display: 'flex', gap: 1, mt: 1.5 }}>
-        <Button size="small" variant="contained" onClick={() => mut.mutate()} disabled={mut.isPending || privs.length === 0}>
+        <Button size="small" variant="contained"
+          onClick={async () => { if (!await ensureSuperuser(promptSuperuser)) return; mut.mutate(); }}
+          disabled={mut.isPending || privs.length === 0}>
           {mut.isPending ? 'Granting…' : 'Grant'}
         </Button>
         <Button size="small" color="inherit" onClick={onDone}>Cancel</Button>
@@ -274,6 +280,7 @@ interface UserDrawerProps {
 }
 function UserDetailDrawer({ cluster, user, onClose }: UserDrawerProps) {
   const qc = useQueryClient();
+  const promptSuperuser = useSuperuserPrompt();
   const [tab, setTab] = useState(0);
   const [showGrantForm, setShowGrantForm] = useState(false);
   const [selectedIdxs, setSelectedIdxs] = useState<Set<number>>(new Set());
@@ -375,7 +382,8 @@ function UserDetailDrawer({ cluster, user, onClose }: UserDrawerProps) {
                   )}
                   {selectedIdxs.size > 0 && (
                     <Button size="small" variant="contained" color="error"
-                      onClick={() => revokeMut.mutate()} disabled={revokeMut.isPending}>
+                      onClick={async () => { if (!await ensureSuperuser(promptSuperuser)) return; revokeMut.mutate(); }}
+                      disabled={revokeMut.isPending}>
                       {revokeMut.isPending ? 'Revoking…' : `Revoke Selected (${selectedIdxs.size})`}
                     </Button>
                   )}
@@ -449,7 +457,8 @@ function UserDetailDrawer({ cluster, user, onClose }: UserDrawerProps) {
                       slotProps={{ htmlInput: { min: 0, style: { width: 80 } } }}
                       onChange={e => setMaxConn(Math.max(0, parseInt(e.target.value) || 0))} />
                     <Button size="small" variant="contained"
-                      onClick={() => limitsMut.mutate()} disabled={limitsMut.isPending}>
+                      onClick={async () => { if (!await ensureSuperuser(promptSuperuser)) return; limitsMut.mutate(); }}
+                      disabled={limitsMut.isPending}>
                       {limitsMut.isPending ? 'Saving…' : 'Save'}
                     </Button>
                   </Box>
@@ -467,7 +476,8 @@ function UserDetailDrawer({ cluster, user, onClose }: UserDrawerProps) {
                       sx={{ flex: 1 }}
                       onChange={e => setNewPwd(e.target.value)} />
                     <Button size="small" variant="contained"
-                      onClick={() => pwdMut.mutate()} disabled={pwdMut.isPending || !newPwd}>
+                      onClick={async () => { if (!await ensureSuperuser(promptSuperuser)) return; pwdMut.mutate(); }}
+                      disabled={pwdMut.isPending || !newPwd}>
                       {pwdMut.isPending ? 'Saving…' : 'Save'}
                     </Button>
                   </Box>
@@ -491,6 +501,7 @@ interface Props {
 
 export const UserManagement: React.FC<Props> = ({ cluster }) => {
   const confirmDialog = useConfirm();
+  const promptSuperuser = useSuperuserPrompt();
   const qc = useQueryClient();
   const [drawerUser, setDrawerUser] = useState<UserAccount | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -526,11 +537,13 @@ export const UserManagement: React.FC<Props> = ({ cluster }) => {
       confirmPhrase: `drop ${u.username}`,
     });
     if (!ok) return;
+    if (!await ensureSuperuser(promptSuperuser)) return;
     dropMut.mutate(u);
   };
 
-  const handleLockToggle = (u: UserAccount, e: React.MouseEvent) => {
+  const handleLockToggle = async (u: UserAccount, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (!await ensureSuperuser(promptSuperuser)) return;
     lockMut.mutate({ u, lock: !u.account_locked });
   };
 

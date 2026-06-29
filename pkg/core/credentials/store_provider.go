@@ -116,6 +116,36 @@ func (p *storeProvider) SetManagementPassword(ctx context.Context, c *store.Clus
 	return p.repo.SetEncryptedManagementPassword(ctx, c.ID, enc)
 }
 
+func (p *storeProvider) GetMonitorPassword(ctx context.Context, c *store.Cluster) (string, []byte, error) {
+	// Fall back to management credentials when monitor_user is not configured.
+	// This preserves backward compatibility for clusters not yet migrated.
+	if c.MonitorUser == "" {
+		return p.GetManagementPassword(ctx, c)
+	}
+	enc, err := p.repo.GetEncryptedMonitorPassword(ctx, c.ID)
+	if err != nil {
+		return "", nil, fmt.Errorf("store backend: get encrypted monitor password: %w", err)
+	}
+	if len(enc) == 0 {
+		// monitor_user set but no password stored yet — fall back with a warning embedded in error context.
+		// Callers that log the fallback should use mgmtWarning()-style output.
+		return p.GetManagementPassword(ctx, c)
+	}
+	pwd, err := decrypt(p.key, enc)
+	if err != nil {
+		return "", nil, fmt.Errorf("store backend: decrypt monitor password: %w", err)
+	}
+	return c.MonitorUser, pwd, nil
+}
+
+func (p *storeProvider) SetMonitorPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {
+	enc, err := encrypt(p.key, pwd)
+	if err != nil {
+		return fmt.Errorf("store backend: encrypt monitor password: %w", err)
+	}
+	return p.repo.SetEncryptedMonitorPassword(ctx, c.ID, enc)
+}
+
 // encrypt encrypts plaintext with AES-256-GCM.
 // Output format: nonce (12 bytes) || ciphertext.
 func encrypt(key, plaintext []byte) ([]byte, error) {

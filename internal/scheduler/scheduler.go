@@ -50,6 +50,7 @@ type CredKind int
 const (
 	CredReplication CredKind = iota
 	CredManagement
+	CredMonitor // read-only monitoring user (SELECT on perf_schema + PROCESS + REPLICATION CLIENT)
 )
 
 // Task types, surfaced to the UI for grouping/iconography.
@@ -550,10 +551,14 @@ func (s *Scheduler) withNode(parent context.Context, node *store.Node, user stri
 }
 
 func (s *Scheduler) credsFor(ctx context.Context, kind CredKind, cl *store.Cluster) (string, []byte, error) {
-	if kind == CredManagement {
+	switch kind {
+	case CredManagement:
 		return s.creds.GetManagementPassword(ctx, cl)
+	case CredMonitor:
+		return s.creds.GetMonitorPassword(ctx, cl)
+	default:
+		return s.creds.GetReplicationPassword(ctx, cl)
 	}
-	return s.creds.GetReplicationPassword(ctx, cl)
 }
 
 // ── running guard ───────────────────────────────────────────────────────────────

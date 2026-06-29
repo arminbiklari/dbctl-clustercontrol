@@ -96,7 +96,7 @@ func (h *ProcessListHandler) GetProcessList(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Get credentials
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
@@ -207,24 +207,22 @@ func (h *ProcessListHandler) KillProcess(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Require live DB superuser credentials before goroutine (request context is
+	// unavailable inside the goroutine). No fallback to the stored management
+	// password for write operations.
+	mgmtUser, mgmtPwd, ok := requireSuperuser(w, r)
+	if !ok {
+		return
+	}
+
 	job := h.jobsMgr.Create("kill_"+req.KillType, clusterName)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		defer credentials.ZeroBytes(mgmtPwd)
 
 		h.jobsMgr.Start(job.ID)
-
-		// Get credentials
-		mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(ctx, c)
-		if err != nil {
-			h.jobsMgr.AddStep(job.ID, jobs.Step{
-				Number: 1, Name: "Credential error", Target: hostname, Status: "failed", Detail: err.Error(),
-			})
-			h.jobsMgr.Fail(job.ID, err)
-			return
-		}
-		defer credentials.ZeroBytes(mgmtPwd)
 
 		// Connect to node
 		client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{

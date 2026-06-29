@@ -385,6 +385,12 @@ type ServerConfig struct {
 	// reachable off-host — intended for load testing and debugging.
 	PprofEnabled bool   `mapstructure:"pprof_enabled"` // default: false
 	PprofListen  string `mapstructure:"pprof_listen"`  // default: 127.0.0.1:6060
+
+	// WriteMode controls whether write/admin MySQL operations are permitted.
+	// Set to false to put the server into read-only monitoring mode — all
+	// non-GET API requests that modify MySQL state are rejected with 403.
+	// Requires restart to change. Default: true.
+	WriteMode bool `mapstructure:"write_mode"`
 }
 
 // LogConfig configures structured log output.
@@ -395,6 +401,7 @@ type LogConfig struct {
 }
 
 func defaults() {
+	viper.SetDefault("server.write_mode", true)
 	viper.SetDefault("oidc.enabled", false)
 	viper.SetDefault("oidc.scopes", []string{"openid", "email", "profile"})
 	viper.SetDefault("oidc.default_role", "viewer")

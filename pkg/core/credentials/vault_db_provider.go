@@ -62,3 +62,15 @@ func (p *vaultDBProvider) SetManagementPassword(_ context.Context, c *store.Clus
 	return fmt.Errorf("cluster %q uses vault_db_engine backend: %w — manage credentials in Vault directly",
 		c.Name, ErrNotSupported)
 }
+
+// GetMonitorPassword for vault_db_engine falls back to management credentials
+// (Vault roles don't have a separate monitor tier today).
+func (p *vaultDBProvider) GetMonitorPassword(ctx context.Context, c *store.Cluster) (string, []byte, error) {
+	return p.GetManagementPassword(ctx, c)
+}
+
+// SetMonitorPassword is not supported for the vault_db_engine backend.
+func (p *vaultDBProvider) SetMonitorPassword(_ context.Context, c *store.Cluster, _ []byte) error {
+	return fmt.Errorf("cluster %q uses vault_db_engine backend: %w — manage credentials in Vault directly",
+		c.Name, ErrNotSupported)
+}

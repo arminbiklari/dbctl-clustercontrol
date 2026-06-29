@@ -84,7 +84,7 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Msg("management credential lookup failed")
 		respondError(w, http.StatusServiceUnavailable, "credentials unavailable for cluster")

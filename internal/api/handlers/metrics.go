@@ -265,7 +265,7 @@ func (h *MetricsHandler) GetInnoDBStatus(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Get credentials
-	mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(r.Context(), c)
+	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return

@@ -152,11 +152,12 @@ func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
 	}
-	mgmtUser, mgmtPwd, mgmtErr := h.creds.GetManagementPassword(r.Context(), c)
-	if mgmtErr != nil {
-		// Non-fatal: fall back to replication credentials with a warning in job steps.
-		mgmtUser = ""
-		mgmtPwd = nil
+	// Require live DB superuser credentials; no fallback to the stored management
+	// password for write operations.
+	mgmtUser, mgmtPwd, ok := requireSuperuser(w, r)
+	if !ok {
+		credentials.ZeroBytes(replPwd)
+		return
 	}
 
 	job := h.jobs.Create("change_master", name)
@@ -253,34 +254,31 @@ func (h *ReplicationHandler) SetReplicationDelay(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Require live DB superuser credentials before goroutine; no fallback to the
+	// stored management password for write operations.
+	rdMgmtUser, rdMgmtPwd, ok := requireSuperuser(w, r)
+	if !ok {
+		return
+	}
+
 	job := h.jobs.Create("set_replication_delay", clusterName)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		defer credentials.ZeroBytes(rdMgmtPwd)
 
 		h.jobs.Start(job.ID)
 		h.jobs.AddStep(job.ID, jobs.Step{
 			Number: 1, Name: "Setting replication delay", Target: hostname, Status: "running",
 		})
 
-		// Get management credentials
-		mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(ctx, c)
-		if err != nil {
-			h.jobs.AddStep(job.ID, jobs.Step{
-				Number: 1, Name: "Credential error", Target: hostname, Status: "failed", Detail: err.Error(),
-			})
-			h.jobs.Fail(job.ID, err)
-			return
-		}
-		defer credentials.ZeroBytes(mgmtPwd)
-
 		// Connect to node
 		client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
 			Hostname: targetNode.Hostname,
 			Host:     targetNode.Host,
 			Port:     targetNode.Port,
-		}, mgmtUser, mgmtPwd)
+		}, rdMgmtUser, rdMgmtPwd)
 		if err != nil {
 			h.jobs.AddStep(job.ID, jobs.Step{
 				Number: 1, Name: "Connection error", Target: hostname, Status: "failed", Detail: err.Error(),
@@ -362,34 +360,31 @@ func (h *ReplicationHandler) StopReplica(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Require live DB superuser credentials before goroutine; no fallback to the
+	// stored management password for write operations.
+	srMgmtUser, srMgmtPwd, ok := requireSuperuser(w, r)
+	if !ok {
+		return
+	}
+
 	job := h.jobs.Create("stop_replica", clusterName)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		defer credentials.ZeroBytes(srMgmtPwd)
 
 		h.jobs.Start(job.ID)
 		h.jobs.AddStep(job.ID, jobs.Step{
 			Number: 1, Name: "Stopping replication", Target: hostname, Status: "running",
 		})
 
-		// Get management credentials
-		mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(ctx, c)
-		if err != nil {
-			h.jobs.AddStep(job.ID, jobs.Step{
-				Number: 1, Name: "Credential error", Target: hostname, Status: "failed", Detail: err.Error(),
-			})
-			h.jobs.Fail(job.ID, err)
-			return
-		}
-		defer credentials.ZeroBytes(mgmtPwd)
-
 		// Connect to node
 		client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
 			Hostname: targetNode.Hostname,
 			Host:     targetNode.Host,
 			Port:     targetNode.Port,
-		}, mgmtUser, mgmtPwd)
+		}, srMgmtUser, srMgmtPwd)
 		if err != nil {
 			h.jobs.AddStep(job.ID, jobs.Step{
 				Number: 1, Name: "Connection error", Target: hostname, Status: "failed", Detail: err.Error(),
@@ -464,34 +459,31 @@ func (h *ReplicationHandler) StartReplica(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// Require live DB superuser credentials before goroutine; no fallback to the
+	// stored management password for write operations.
+	stMgmtUser, stMgmtPwd, ok := requireSuperuser(w, r)
+	if !ok {
+		return
+	}
+
 	job := h.jobs.Create("start_replica", clusterName)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		defer credentials.ZeroBytes(stMgmtPwd)
 
 		h.jobs.Start(job.ID)
 		h.jobs.AddStep(job.ID, jobs.Step{
 			Number: 1, Name: "Starting replication", Target: hostname, Status: "running",
 		})
 
-		// Get management credentials
-		mgmtUser, mgmtPwd, err := h.creds.GetManagementPassword(ctx, c)
-		if err != nil {
-			h.jobs.AddStep(job.ID, jobs.Step{
-				Number: 1, Name: "Credential error", Target: hostname, Status: "failed", Detail: err.Error(),
-			})
-			h.jobs.Fail(job.ID, err)
-			return
-		}
-		defer credentials.ZeroBytes(mgmtPwd)
-
 		// Connect to node
 		client, err := h.factory.Connect(ctx, mysqlclient.NodeAddr{
 			Hostname: targetNode.Hostname,
 			Host:     targetNode.Host,
 			Port:     targetNode.Port,
-		}, mgmtUser, mgmtPwd)
+		}, stMgmtUser, stMgmtPwd)
 		if err != nil {
 			h.jobs.AddStep(job.ID, jobs.Step{
 				Number: 1, Name: "Connection error", Target: hostname, Status: "failed", Detail: err.Error(),

@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { nodesAPI, clustersAPI } from '@/api/endpoints';
 import RefreshButton from './RefreshButton';
+import { useSuperuserPrompt, ensureSuperuser } from '@/components/ui/SuperuserModal';
 
 interface VariablesEditorProps {
   cluster: string;
@@ -54,6 +55,7 @@ export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster, initi
     enabled: !!cluster && !!selectedHostname && showHistory,
   });
 
+  const promptSuperuser = useSuperuserPrompt();
   const setVariableMutation = useMutation({
     mutationFn: (data: { varName: string; val: string }) =>
       nodesAPI.setVariable(cluster, selectedHostname, data.varName, data.val),
@@ -79,6 +81,7 @@ export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster, initi
 
   const handleSaveVariable = async (varName: string) => {
     if (!newValue) return;
+    if (!await ensureSuperuser(promptSuperuser)) return;
     await setVariableMutation.mutateAsync({ varName, val: newValue });
     setEditingVar(null);
     setNewValue('');

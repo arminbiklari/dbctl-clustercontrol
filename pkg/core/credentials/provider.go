@@ -24,9 +24,13 @@ var ErrNotSupported = errors.New("operation not supported by this credential bac
 type Provider interface {
 	GetReplicationPassword(ctx context.Context, c *store.Cluster) (username string, password []byte, err error)
 	GetManagementPassword(ctx context.Context, c *store.Cluster) (username string, password []byte, err error)
+	// GetMonitorPassword returns the monitoring user credentials (read-only, minimum-privilege).
+	// Falls back to management credentials when monitor_user is not configured.
+	GetMonitorPassword(ctx context.Context, c *store.Cluster) (username string, password []byte, err error)
 	// SetXxx writes credentials. Only works for store backend; returns ErrNotSupported on vault.
 	SetReplicationPassword(ctx context.Context, c *store.Cluster, pwd []byte) error
 	SetManagementPassword(ctx context.Context, c *store.Cluster, pwd []byte) error
+	SetMonitorPassword(ctx context.Context, c *store.Cluster, pwd []byte) error
 }
 
 // Config selects the default credential backend and encryption settings.
@@ -96,12 +100,20 @@ func (p *routingProvider) GetManagementPassword(ctx context.Context, c *store.Cl
 	return p.backendFor(c).GetManagementPassword(ctx, c)
 }
 
+func (p *routingProvider) GetMonitorPassword(ctx context.Context, c *store.Cluster) (string, []byte, error) {
+	return p.backendFor(c).GetMonitorPassword(ctx, c)
+}
+
 func (p *routingProvider) SetReplicationPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {
 	return p.backendFor(c).SetReplicationPassword(ctx, c, pwd)
 }
 
 func (p *routingProvider) SetManagementPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {
 	return p.backendFor(c).SetManagementPassword(ctx, c, pwd)
+}
+
+func (p *routingProvider) SetMonitorPassword(ctx context.Context, c *store.Cluster, pwd []byte) error {
+	return p.backendFor(c).SetMonitorPassword(ctx, c, pwd)
 }
 
 func (p *routingProvider) backendFor(c *store.Cluster) Provider {
@@ -120,10 +132,16 @@ func (e *errProvider) GetReplicationPassword(_ context.Context, c *store.Cluster
 func (e *errProvider) GetManagementPassword(_ context.Context, c *store.Cluster) (string, []byte, error) {
 	return "", nil, fmt.Errorf("cluster %q: %s", c.Name, e.reason)
 }
+func (e *errProvider) GetMonitorPassword(_ context.Context, c *store.Cluster) (string, []byte, error) {
+	return "", nil, fmt.Errorf("cluster %q: %s", c.Name, e.reason)
+}
 func (e *errProvider) SetReplicationPassword(_ context.Context, c *store.Cluster, _ []byte) error {
 	return fmt.Errorf("cluster %q: %s", c.Name, e.reason)
 }
 func (e *errProvider) SetManagementPassword(_ context.Context, c *store.Cluster, _ []byte) error {
+	return fmt.Errorf("cluster %q: %s", c.Name, e.reason)
+}
+func (e *errProvider) SetMonitorPassword(_ context.Context, c *store.Cluster, _ []byte) error {
 	return fmt.Errorf("cluster %q: %s", c.Name, e.reason)
 }
 

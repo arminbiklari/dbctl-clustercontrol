@@ -15,8 +15,13 @@ import { useAuthStore } from './stores/auth';
 import { useClusterStore } from './stores/cluster';
 import { PrivateRoute } from './routes/PrivateRoute';
 import { ConfirmProvider } from './components/ui/ConfirmProvider';
+import { SuperuserProvider } from './components/ui/SuperuserModal';
+import { useCapabilities } from './hooks/useCapabilities';
+import { useCapabilitiesStore } from './stores/capabilities';
 import './styles/globals.css';
 import { hasRole, type Role } from './utils/roles';
+// Register superuser store getter with API client on import.
+import './stores/superuser';
 
 // ─── Lazy pages ──────────────────────────────────────────────────────────────
 const StatusDashboard   = lazy(() => import('./components/StatusDashboard'));
@@ -155,6 +160,7 @@ function ClusterShell() {
   const { cluster } = useParams<{ cluster: string }>();
   const { user } = useAuthStore();
   const { setSelectedCluster } = useClusterStore();
+  const writeMode = useCapabilitiesStore((s) => s.writeMode);
 
   const inScope = user?.clusters.includes('*') || user?.clusters.includes(cluster ?? '');
 
@@ -169,6 +175,11 @@ function ClusterShell() {
   return (
     <>
       <ClusterTopNav cluster={cluster} />
+      {!writeMode && (
+        <div className="px-4 py-2 bg-yellow-900/40 border-b border-yellow-700 text-yellow-300 text-xs text-center">
+          Server is running in read-only mode. Write operations are disabled. Contact an admin to enable them.
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto p-6 bg-db-bg">
         <Outlet />
       </div>
@@ -287,6 +298,11 @@ function ChangePasswordRoute() {
 }
 
 // ─── Root component ───────────────────────────────────────────────────────────
+function AppInit() {
+  useCapabilities();
+  return null;
+}
+
 export default function App() {
   useEffect(() => {
     useAuthStore.getState().initialize();
@@ -297,6 +313,8 @@ export default function App() {
       <CssBaseline enableColorScheme />
       <QueryClientProvider client={queryClient}>
         <ConfirmProvider>
+        <SuperuserProvider>
+        <AppInit />
         <Routes>
           {/* Public routes */}
           <Route path="/login" element={<LoginRoute />} />
@@ -332,6 +350,7 @@ export default function App() {
             </Route>
           </Route>
         </Routes>
+        </SuperuserProvider>
         </ConfirmProvider>
       </QueryClientProvider>
     </ThemeProvider>

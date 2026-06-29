@@ -42,13 +42,15 @@ License
 
 ### 🔒 Security Features
 
-- **HMAC-SHA256 Request Signing**: Prevent tampering and replay attacks
-- **Role-Based Access Control**: viewer, operator, dba, admin roles
+- **Three-Tier MySQL Credentials**: Separate replication / monitor / management accounts — monitoring runs with least-privilege; SUPER only used for writes
+- **Live Superuser Elevation**: Write operations require on-demand MySQL admin credentials per-request (15-min TTL cache in browser memory only); a stolen panel JWT cannot write to MySQL
+- **Write-Mode Feature Flag**: `server.write_mode: false` globally disables all MySQL write operations (failover, DDL, user management) with one config restart
+- **Role-Based Access Control**: viewer, operator (read + monitoring), dba (+ query execute), admin (full writes)
 - **Cluster-Level Authorization**: Per-user cluster access restrictions
-- **AES-256-GCM Encryption**: Sensitive data protection at rest
+- **AES-256-GCM Encryption**: Sensitive data protection at rest (credentials, monitor passwords)
 - **Query Whitelisting**: Predefined safe queries + dangerous operation blocking
-- **SQL Injection Prevention**: Query validation and sanitization
-- **Credential Management**: Multiple users per cluster, no logging, secure handling
+- **SQL Injection Prevention**: Query validation and sanitization; identifiers backtick-quoted
+- **Credential Management**: Passwords zeroed after use, never logged, separate per tier
 
 ### 🎨 User Interface
 
@@ -312,6 +314,11 @@ server:
   listen: "0.0.0.0:8081"
   # Set via DBCTL_SERVER_API_KEY env var — never hardcode here.
   api_key: ""
+
+  # Globally enable/disable MySQL write operations.
+  # false = all non-GET/HEAD blocked with 403 (panel becomes read-only).
+  # Requires restart to change. Default: true.
+  write_mode: true
 
   # Optional in-process TLS (TLS 1.3). Leave empty when nginx terminates TLS.
   # tls_cert_file: /etc/dbctl/tls/server.crt
@@ -692,12 +699,14 @@ The comparison is constant-time (`crypto/subtle`) to resist timing attacks.
 
 Four roles with increasing permissions, enforced server-side on every mutating route:
 
-| Role       | What they can do                                              |
-|------------|---------------------------------------------------------------|
-| `viewer`   | Read-only (GET requests)                                      |
-| `operator` | Failover, replication control, user management, set variables |
-| `dba`      | All of the above + remote query execution                     |
-| `admin`    | Full access including cluster CRUD and credentials management |
+| Role       | What they can do                                                              |
+|------------|-------------------------------------------------------------------------------|
+| `viewer`   | Read-only (GET requests)                                                      |
+| `operator` | Read + monitoring only (no MySQL writes since v0.4.0)                         |
+| `dba`      | Read + monitoring + remote query execution (SELECT/SHOW/EXPLAIN only)         |
+| `admin`    | Full access: all MySQL writes (failover, user CRUD, set variables, kill), cluster config, credentials |
+
+> **v0.4.0 change:** All MySQL write routes are now `admin`-only. `operator` no longer has write access. Write routes additionally require live MySQL superuser credentials in `X-DB-Username` / `X-DB-Password` headers — the stored management password is never used as a write-path fallback.
 
 The current shared-key deployment grants admin. Per-key roles are a planned extension.
 
@@ -730,12 +739,46 @@ All query execution paths are validated server-side — there is no client bypas
 - Privilege keywords are validated against an allow-list (letters and spaces only)
 - DSN passwords are URL-encoded before building connection strings
 
+### Three-Tier MySQL Credential Model
+
+| Tier | Account | Used for | Required grants |
+|------|---------|----------|-----------------|
+| **replication_user** | `replication` (or custom) | Binlog/GTID probes | `REPLICATION CLIENT` |
+| **monitor_user** | `dbctl_monitor` (recommended) | All read-only ops: processlist, schema, slow query, QAN, advisor, metrics, query execute | `REPLICATION CLIENT`, `PROCESS`, `SELECT ON performance_schema.*`, `SELECT ON information_schema.*`, `SELECT ON sys.*`, `SELECT ON mysql.user` |
+| **management_user** | DBA/root account | MySQL write operations only: failover, user CRUD, set variables, kill, semi-sync | `SUPER` (or MySQL 8: `SYSTEM_VARIABLES_ADMIN` + `REPLICATION_SLAVE_ADMIN` + `CREATE USER`) |
+
+The management user credentials are **never stored in or used by** read paths. They are supplied per-request by the panel admin at write time and held in browser memory with a 15-minute TTL.
+
+#### Setting Up the Monitor User
+
+```sql
+-- MySQL 8.0+
+CREATE USER IF NOT EXISTS 'dbctl_monitor'@'%' IDENTIFIED BY '<strong-password>';
+GRANT REPLICATION CLIENT ON *.* TO 'dbctl_monitor'@'%';
+GRANT PROCESS ON *.* TO 'dbctl_monitor'@'%';
+GRANT SELECT ON performance_schema.* TO 'dbctl_monitor'@'%';
+GRANT SELECT ON information_schema.* TO 'dbctl_monitor'@'%';
+GRANT SELECT ON sys.* TO 'dbctl_monitor'@'%';
+GRANT SELECT ON mysql.user TO 'dbctl_monitor'@'%';
+FLUSH PRIVILEGES;
+```
+
+```sql
+-- MySQL 5.7 (simplified equivalent)
+CREATE USER IF NOT EXISTS 'dbctl_monitor'@'%' IDENTIFIED BY '<strong-password>';
+GRANT SELECT, PROCESS, REPLICATION CLIENT ON *.* TO 'dbctl_monitor'@'%';
+GRANT SELECT ON performance_schema.* TO 'dbctl_monitor'@'%';
+FLUSH PRIVILEGES;
+```
+
+Then configure in **Settings → Cluster Credentials**: set `Monitor Username` and `Monitor Password`. If left empty, the system falls back to `management_user` with a log warning.
+
 ### Credential Handling
 
 - **Never logged**: Internal errors are logged server-side; clients receive generic messages
 - **Zeroed after use**: `[]byte` password slices are explicitly zeroed on every code path
 - **Base64-required**: Encryption key must be valid base64 (raw-bytes fallback removed)
-- **Separate credentials**: Management user must have its own password (replication fallback removed)
+- **Separate credentials**: Three distinct MySQL accounts; management never used for reads
 
 ### Data Protection
 
@@ -1102,23 +1145,28 @@ MIT License - see LICENSE file for details
 
 ## Version History
 
-### v0.2.0 (Current)
+### v0.4.0 (Current) — 2026-06-29
 
-- ✨ React 18 UI with multi-cluster support
-- ✨ Node management and binlog viewer
-- ✨ Remote query execution with safety
-- ✨ Comprehensive security layer
-- ✨ Docker & docker-compose support
+- Three-tier MySQL credential model: replication / monitor / management separation
+- Live superuser elevation for writes (15-min TTL, browser memory only)
+- Write-mode feature flag (`server.write_mode`) — one-config read-only lock
+- Admin-only write routes; operator role is now read + monitoring only
+- QAN timeseries hypertables (TimescaleDB) + query-load timeline chart
+- Prepared-statement query capture via `performance_schema.prepared_statements_instances`
+- Analyzer: windowed workload scoring, parallel runner, bulk COPY for snapshots
+- Shared TTL read cache; 60s QAN timeseries endpoint cache
 
-### v0.1.0
+### v0.1.0 — 2026-05-29
 
-- 🎉 Initial release
-- Basic cluster monitoring
-- Replication management
-- User management
+- Initial release: Go/Chi REST API + React 18 TypeScript UI
+- Multi-cluster MySQL management with PostgreSQL config store
+- Vault Database Secret Engine integration
+- AES-256-GCM credential encryption
+- Background metrics collector, audit logging, DBA tools
+- TimescaleDB hypertable support with plain-PostgreSQL fallback
 
 ---
 
-**Last Updated**: May 29, 2024  
+**Last Updated**: 2026-06-29  
 **Maintained by**: MySQL DBAs  
 **Status**: Production Ready ✅

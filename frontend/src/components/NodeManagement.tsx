@@ -9,6 +9,7 @@ import RefreshButton from './RefreshButton';
 import { DataTable, type ColumnDef } from './ui/DataTable';
 import { useAuthStore } from '@/stores/auth';
 import { hasRole } from '@/utils/roles';
+import { useSuperuserPrompt, ensureSuperuser } from '@/components/ui/SuperuserModal';
 
 interface NodeManagementProps {
   cluster: string;
@@ -20,6 +21,7 @@ function NodeManagement({ cluster }: NodeManagementProps) {
   const navigate = useNavigate();
   const { user } = useAuthStore();
   const canAct = hasRole(user?.role, 'operator');
+  const promptSuperuser = useSuperuserPrompt();
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'master' | 'replica'>('all');
   const [openMenuHostname, setOpenMenuHostname] = useState<string | null>(null);
@@ -63,12 +65,13 @@ function NodeManagement({ cluster }: NodeManagementProps) {
     return () => document.removeEventListener('mousedown', handler);
   }, []);
 
-  const handleMenuAction = (hostname: string, action: MenuAction) => {
+  const handleMenuAction = async (hostname: string, action: MenuAction) => {
     setOpenMenuHostname(null);
     setMenuPos(null);
     if (action === 'processlist' || action === 'query' || action === 'variables') {
       navigate(`/${cluster}/${action}?hostname=${encodeURIComponent(hostname)}`);
     } else {
+      if (!await ensureSuperuser(promptSuperuser)) return;
       actionMutation.mutate({ hostname, action });
     }
   };

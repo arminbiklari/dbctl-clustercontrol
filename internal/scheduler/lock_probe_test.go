@@ -21,8 +21,8 @@ func TestLockMonitorProbeMetadata(t *testing.T) {
 	if got := p.Type(); got != TypeMonitoring {
 		t.Errorf("Type() = %q, want %q", got, TypeMonitoring)
 	}
-	if got := p.Cred(); got != CredManagement {
-		t.Errorf("Cred() = %v, want %v", got, CredManagement)
+	if got := p.Cred(); got != CredMonitor {
+		t.Errorf("Cred() = %v, want %v", got, CredMonitor)
 	}
 	if got := p.DefaultInterval(); got != interval {
 		t.Errorf("DefaultInterval() = %v, want %v", got, interval)

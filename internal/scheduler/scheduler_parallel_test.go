@@ -50,8 +50,12 @@ func (fakeCreds) GetReplicationPassword(context.Context, *store.Cluster) (string
 func (fakeCreds) GetManagementPassword(context.Context, *store.Cluster) (string, []byte, error) {
 	return "mgmt", []byte("secret"), nil
 }
+func (fakeCreds) GetMonitorPassword(context.Context, *store.Cluster) (string, []byte, error) {
+	return "monitor", []byte("secret"), nil
+}
 func (fakeCreds) SetReplicationPassword(context.Context, *store.Cluster, []byte) error { return nil }
 func (fakeCreds) SetManagementPassword(context.Context, *store.Cluster, []byte) error  { return nil }
+func (fakeCreds) SetMonitorPassword(context.Context, *store.Cluster, []byte) error     { return nil }
 
 // errFakeConnect is returned by fakeConnector so withNode takes the connErr path
 // and never dereferences a nil client (no real *sql.DB to Close).

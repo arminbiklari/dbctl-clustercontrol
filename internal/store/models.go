@@ -24,6 +24,7 @@ type Cluster struct {
 	MySQLPort       int         `json:"mysql_port"`
 	ReplicationUser string      `json:"replication_user"`
 	ManagementUser  string      `json:"management_user"`
+	MonitorUser     string      `json:"monitor_user,omitempty"`
 	CredBackend     CredBackend `json:"cred_backend"`
 	VaultDBReplRole string      `json:"vault_db_repl_role,omitempty"`
 	VaultDBMgmtRole string      `json:"vault_db_mgmt_role,omitempty"`
@@ -65,6 +66,7 @@ type CreateClusterInput struct {
 	MySQLPort       int
 	ReplicationUser string
 	ManagementUser  string
+	MonitorUser     string
 	CredBackend     CredBackend
 	VaultDBReplRole string
 	VaultDBMgmtRole string
@@ -76,6 +78,7 @@ type UpdateClusterInput struct {
 	MySQLPort       *int
 	ReplicationUser *string
 	ManagementUser  *string
+	MonitorUser     *string
 	CredBackend     *CredBackend
 	VaultDBReplRole *string
 	VaultDBMgmtRole *string
