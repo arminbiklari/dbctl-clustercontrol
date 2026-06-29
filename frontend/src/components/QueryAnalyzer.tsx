@@ -151,7 +151,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
   const schemas = useMemo(() => {
     const set = new Set<string>();
     items.forEach(i => { if (i.schema_name) set.add(i.schema_name); });
-    return [...set].sort();
+    return [...set].sort((a, b) => a.localeCompare(b));
   }, [items]);
 
   const handleSort = useCallback((k: string) => {

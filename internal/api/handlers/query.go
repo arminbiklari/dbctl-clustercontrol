@@ -18,12 +18,21 @@ import (
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/logger"
 )
 
+// queryExecutorIface is the subset of *query.Executor used by QueryHandler,
+// extracted to allow test doubles without a real MySQL connection.
+type queryExecutorIface interface {
+	IsWhitelisted(string) bool
+	Execute(context.Context, *mysqlclient.NodeClient, string) ([]map[string]interface{}, []string, error)
+	Validate(string) (bool, string)
+	GetWhitelist() []query.WhitelistQuery
+}
+
 // QueryHandler handles remote query execution on nodes.
 type QueryHandler struct {
 	repo     store.ClusterRepo
 	factory  *mysqlclient.NodeClientFactory
 	creds    credentials.Provider
-	executor *query.Executor
+	executor queryExecutorIface
 	log      *logger.Logger
 }
 
@@ -31,7 +40,7 @@ func NewQueryHandler(
 	repo store.ClusterRepo,
 	factory *mysqlclient.NodeClientFactory,
 	creds credentials.Provider,
-	executor *query.Executor,
+	executor queryExecutorIface,
 	log *logger.Logger,
 ) *QueryHandler {
 	return &QueryHandler{
@@ -63,6 +72,25 @@ type queryResult struct {
 	AuditID         string                   `json:"audit_id"`
 }
 
+// resolveQueryCredentials returns the DB user/password for a query execution.
+// Whitelisted queries use the stored monitor credential; freeform queries require
+// live superuser credentials from X-DB-Username/X-DB-Password headers.
+// Returns ok=false when credentials cannot be resolved (response already written).
+func (h *QueryHandler) resolveQueryCredentials(w http.ResponseWriter, r *http.Request, c *store.Cluster, q string) (user string, pwd []byte, ok bool) {
+	if h.executor.IsWhitelisted(q) {
+		var err error
+		user, pwd, err = h.creds.GetMonitorPassword(r.Context(), c)
+		if err != nil {
+			h.log.Error().Err(err).Str("cluster", c.Name).Msg("monitor credential lookup failed")
+			respondError(w, http.StatusServiceUnavailable, "credentials unavailable for cluster")
+			return "", nil, false
+		}
+		return user, pwd, true
+	}
+	user, pwd, ok = requireSuperuser(w, r)
+	return
+}
+
 // ExecuteQuery executes a query on a specific node.
 func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 	clusterName := chi.URLParam(r, "cluster")
@@ -84,25 +112,9 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Whitelisted queries use the stored monitor credential (safe, predefined, read-only).
-	// Freeform queries require live superuser credentials from X-DB-Username/X-DB-Password
-	// — the same elevation model used by ChangeMaster, SetVariable, and KillProcess.
-	var dbUser string
-	var dbPwd []byte
-	if h.executor.IsWhitelisted(req.Query) {
-		var err error
-		dbUser, dbPwd, err = h.creds.GetMonitorPassword(r.Context(), c)
-		if err != nil {
-			h.log.Error().Err(err).Str("cluster", clusterName).Msg("monitor credential lookup failed")
-			respondError(w, http.StatusServiceUnavailable, "credentials unavailable for cluster")
-			return
-		}
-	} else {
-		var ok bool
-		dbUser, dbPwd, ok = requireSuperuser(w, r)
-		if !ok {
-			return
-		}
+	dbUser, dbPwd, ok := h.resolveQueryCredentials(w, r, c, req.Query)
+	if !ok {
+		return
 	}
 	defer credentials.ZeroBytes(dbPwd)
 

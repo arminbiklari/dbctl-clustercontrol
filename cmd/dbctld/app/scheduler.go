@@ -103,31 +103,7 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 	sched.Register(scheduler.NewQueryAnalyticsProbe(repo, parseDuration(cfg.Collector.QueryAnalyticsInterval, 5*time.Minute), log))
 	sched.Register(scheduler.NewPMMCollectorProbe(repo, cipher, parseDuration(cfg.Collector.PMMInterval, 5*time.Minute), log))
 
-	// Smart Performance Advisor scoring (phase 2). Only registered when AI and the
-	// score job are both enabled; the probe periodically asks the LLM for a 0-100
-	// score per node and persists it for the statistics page.
-	if cfg.AI.Enabled && cfg.AI.ScoreEnabled {
-		if aiAdvisor := buildAIAdvisor(cfg, repo, log); aiAdvisor != nil {
-			sched.Register(scheduler.NewAIScoreProbe(aiAdvisor, repo, parseDuration(cfg.AI.ScoreInterval, time.Hour), log))
-		}
-	}
-
-	// Incident Radar (anomaly detection). Detection is statistical and always runs
-	// when enabled; the LLM incident assessment is attached only when AI is enabled
-	// and assess_enabled is set.
-	if cfg.Anomaly.Enabled {
-		var assessAdvisor *ai.Advisor
-		if cfg.AI.Enabled && cfg.Anomaly.AssessEnabled {
-			assessAdvisor = buildAIAdvisor(cfg, repo, log)
-		}
-		sched.Register(scheduler.NewAnomalyScanProbe(
-			repo, assessAdvisor,
-			cfg.Anomaly.BaselineDays,
-			parseDuration(cfg.Anomaly.AssessCooldown, 30*time.Minute),
-			parseDuration(cfg.Anomaly.ScanInterval, 10*time.Minute),
-			log,
-		))
-	}
+	registerOptionalProbes(sched, cfg, repo, log)
 
 	for _, t := range scheduler.NewCleanupTasks(repo, scheduler.CleanupConfig{
 		RetentionDays:    cfg.Collector.RetentionDays,
@@ -142,4 +118,27 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 	log.Info().Msg("scheduler: all probes registered, starting loop")
 	sched.Run(ctx)
 	return nil
+}
+
+// registerOptionalProbes adds AI scoring and anomaly detection probes when their
+// respective feature flags are enabled. Extracted to keep runScheduler readable.
+func registerOptionalProbes(sched *scheduler.Scheduler, cfg *config.Config, repo store.ClusterRepo, log *logger.Logger) {
+	if cfg.AI.Enabled && cfg.AI.ScoreEnabled {
+		if aiAdvisor := buildAIAdvisor(cfg, repo, log); aiAdvisor != nil {
+			sched.Register(scheduler.NewAIScoreProbe(aiAdvisor, repo, parseDuration(cfg.AI.ScoreInterval, time.Hour), log))
+		}
+	}
+	if cfg.Anomaly.Enabled {
+		var assessAdvisor *ai.Advisor
+		if cfg.AI.Enabled && cfg.Anomaly.AssessEnabled {
+			assessAdvisor = buildAIAdvisor(cfg, repo, log)
+		}
+		sched.Register(scheduler.NewAnomalyScanProbe(
+			repo, assessAdvisor,
+			cfg.Anomaly.BaselineDays,
+			parseDuration(cfg.Anomaly.AssessCooldown, 30*time.Minute),
+			parseDuration(cfg.Anomaly.ScanInterval, 10*time.Minute),
+			log,
+		))
+	}
 }

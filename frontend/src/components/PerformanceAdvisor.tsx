@@ -206,7 +206,7 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
       const db = recDatabase(r);
       if (db) set.add(db);
     }
-    return Array.from(set).sort();
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [recs]);
 
   // Apply the database + severity filters. A selected database keeps cluster-wide
