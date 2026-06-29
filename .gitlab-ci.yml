@@ -7,6 +7,7 @@
 # See https://docs.gitlab.com/ci/variables/#cicd-variable-precedence
 stages:
 - test
+- sonar
 - build
 - deploy
 variables:
@@ -83,11 +84,46 @@ test:frontend:
   - npm run lint
   - npm run test:coverage
   coverage: "/All files[^|]*\\|[^|]*\\s+([\\d\\.]+)/"
+  artifacts:
+    paths:
+    - frontend/coverage/lcov.info
+    expire_in: 1 week
   rules:
   - if: $SKIP_TESTS == "true"
     when: never
   - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   - if: $CI_COMMIT_BRANCH == "main"
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - runner-14
+sonar:analysis:
+  stage: sonar
+  image:
+    name: registry.ecoex.ir/docker-hub-proxy/sonarsource/sonar-scanner-cli:11
+    entrypoint: [""]
+  variables:
+    SONAR_USER_HOME: "${CI_PROJECT_DIR}/.sonar"
+    GIT_DEPTH: "0"
+  cache:
+    policy: pull-push
+    key: "sonar-cache-$CI_COMMIT_REF_SLUG"
+    paths:
+    - "${SONAR_USER_HOME}/cache"
+    - sonar-scanner/
+  needs:
+  - job: test:go
+    artifacts: true
+    optional: true
+  - job: test:frontend
+    artifacts: true
+    optional: true
+  script:
+  - sonar-scanner -Dsonar.host.url="${SONAR_HOST_URL}"
+  allow_failure: true
+  rules:
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == "main"
+  - if: $CI_COMMIT_BRANCH == "develop"
   - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:
   - runner-14
@@ -102,6 +138,8 @@ build:image:
   - job: test:migration
     optional: true
   - job: test:frontend
+    optional: true
+  - job: sonar:analysis
     optional: true
   before_script:
   - docker --version
