@@ -6,6 +6,14 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed — Security: monitor user is now mandatory (no fallback)
+- **Store backend fails closed when no monitor user is configured.** `GetMonitorPassword` no longer falls back to management/replication credentials — it returns `ErrMonitorUserNotConfigured`. Existing store-backed clusters with no `monitor_user` set **stop serving monitoring views** (processlist, schema, slow query, QAN, variables, query execute, advisor, scheduler probes) until an admin configures a monitor user + password under Settings → Credentials. This enforces least privilege immediately rather than silently running monitoring as the broader management/replication account. Vault-backed clusters are unaffected (dynamic role resolves creds).
+- New `MonitorUserBanner` in the cluster shell: a persistent warning on every page of a store-backed cluster that has no monitor user, linking to Settings → Credentials.
+
+### Removed — Settings UI
+- Removed **Management Password** (Credentials tab) and **Management User** (Details tab) inputs, plus **Vault DB Role (Management)** field. Management credentials are on-demand only (per-request `X-DB-Username`/`X-DB-Password`), never stored — the form fields implied otherwise.
+- `setCredentialsRequest` no longer accepts `management_password` or `vault_db_mgmt_role`. Fixed `monitor_user` being silently dropped on save (missing struct field).
+
 ## [0.4.0] - 2026-06-29
 
 ### Added — Security: Three-Tier Credential Model

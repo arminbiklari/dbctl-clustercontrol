@@ -272,10 +272,11 @@ type setCredentialsRequest struct {
 	CredBackend string `json:"cred_backend"` // "store" | "vault_db_engine"
 	// *string: nil = don't change; "" = set to empty (passwordless MySQL)
 	ReplicationPassword *string `json:"replication_password,omitempty"`
-	ManagementPassword  *string `json:"management_password,omitempty"`
-	MonitorPassword     *string `json:"monitor_password,omitempty"`
-	VaultDBReplRole     string  `json:"vault_db_repl_role,omitempty"`
-	VaultDBMgmtRole     string  `json:"vault_db_mgmt_role,omitempty"`
+	// ManagementPassword intentionally absent: management creds are on-demand only
+	// (supplied per-request via X-DB-Username/X-DB-Password, never stored).
+	MonitorUser     *string `json:"monitor_user,omitempty"`
+	MonitorPassword *string `json:"monitor_password,omitempty"`
+	VaultDBReplRole string  `json:"vault_db_repl_role,omitempty"`
 }
 
 // SetCredentials configures how a cluster's MySQL credentials are sourced.
@@ -299,14 +300,12 @@ func (h *ClusterAdminHandler) SetCredentials(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Update backend choice and vault roles
+	// Update backend choice and vault replication role
 	credPtr := backend
 	replRolePtr := req.VaultDBReplRole
-	mgmtRolePtr := req.VaultDBMgmtRole
 	if _, err := h.repo.Update(r.Context(), clusterName, &store.UpdateClusterInput{
 		CredBackend:     &credPtr,
 		VaultDBReplRole: &replRolePtr,
-		VaultDBMgmtRole: &mgmtRolePtr,
 	}); err != nil {
 		respondError(w, http.StatusInternalServerError, "update cluster: "+err.Error())
 		return
@@ -333,15 +332,6 @@ func (h *ClusterAdminHandler) SetCredentials(w http.ResponseWriter, r *http.Requ
 			}
 			credentials.ZeroBytes(replPwd)
 		}
-		if req.ManagementPassword != nil {
-			mgmtPwd := []byte(*req.ManagementPassword)
-			if err := h.creds.SetManagementPassword(r.Context(), c, mgmtPwd); err != nil {
-				credentials.ZeroBytes(mgmtPwd)
-				respondError(w, http.StatusInternalServerError, "store management password: "+err.Error())
-				return
-			}
-			credentials.ZeroBytes(mgmtPwd)
-		}
 		if req.MonitorPassword != nil {
 			monPwd := []byte(*req.MonitorPassword)
 			if err := h.creds.SetMonitorPassword(r.Context(), c, monPwd); err != nil {
@@ -350,6 +340,14 @@ func (h *ClusterAdminHandler) SetCredentials(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			credentials.ZeroBytes(monPwd)
+		}
+		if req.MonitorUser != nil {
+			if _, err := h.repo.Update(r.Context(), clusterName, &store.UpdateClusterInput{
+				MonitorUser: req.MonitorUser,
+			}); err != nil {
+				respondError(w, http.StatusInternalServerError, "update monitor user: "+err.Error())
+				return
+			}
 		}
 	}
 

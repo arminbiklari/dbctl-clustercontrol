@@ -117,19 +117,19 @@ func (p *storeProvider) SetManagementPassword(ctx context.Context, c *store.Clus
 }
 
 func (p *storeProvider) GetMonitorPassword(ctx context.Context, c *store.Cluster) (string, []byte, error) {
-	// Fall back to management credentials when monitor_user is not configured.
-	// This preserves backward compatibility for clusters not yet migrated.
+	// No fallback to management/replication credentials: monitoring must run under a
+	// dedicated least-privilege account. Unmigrated clusters fail closed so the
+	// operator configures a monitor user (Settings → Credentials).
 	if c.MonitorUser == "" {
-		return p.GetManagementPassword(ctx, c)
+		return "", nil, fmt.Errorf("store backend: cluster %q: %w", c.Name, ErrMonitorUserNotConfigured)
 	}
 	enc, err := p.repo.GetEncryptedMonitorPassword(ctx, c.ID)
 	if err != nil {
 		return "", nil, fmt.Errorf("store backend: get encrypted monitor password: %w", err)
 	}
 	if len(enc) == 0 {
-		// monitor_user set but no password stored yet — fall back with a warning embedded in error context.
-		// Callers that log the fallback should use mgmtWarning()-style output.
-		return p.GetManagementPassword(ctx, c)
+		// monitor_user set but no password stored yet — fail closed, no fallback.
+		return "", nil, fmt.Errorf("store backend: cluster %q monitor password missing: %w", c.Name, ErrMonitorUserNotConfigured)
 	}
 	pwd, err := decrypt(p.key, enc)
 	if err != nil {

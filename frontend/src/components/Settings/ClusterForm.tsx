@@ -17,10 +17,8 @@ export default function ClusterForm({ cluster, onSaved, onCancel }: Props) {
   const [instanceName, setInstanceName] = useState(cluster?.instance_name || '');
   const [mysqlPort, setMysqlPort] = useState(cluster?.mysql_port || 3306);
   const [replUser, setReplUser] = useState(cluster?.replication_user || 'infra-replication-user');
-  const [mgmtUser, setMgmtUser] = useState(cluster?.management_user || '');
   const [credBackend] = useState<CredBackend>(cluster?.cred_backend || 'store');
   const [vaultReplRole] = useState(cluster?.vault_db_repl_role || '');
-  const [vaultMgmtRole] = useState(cluster?.vault_db_mgmt_role || '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [savedCluster, setSavedCluster] = useState<ClusterFull | null>(cluster || null);
@@ -46,10 +44,8 @@ export default function ClusterForm({ cluster, onSaved, onCancel }: Props) {
           instance_name: instanceName,
           mysql_port: mysqlPort,
           replication_user: replUser,
-          management_user: mgmtUser,
           cred_backend: credBackend,
           vault_db_repl_role: vaultReplRole,
-          vault_db_mgmt_role: vaultMgmtRole,
         };
         result = await apiClient.updateCluster(name, update);
       } else {
@@ -58,10 +54,8 @@ export default function ClusterForm({ cluster, onSaved, onCancel }: Props) {
           instance_name: instanceName,
           mysql_port: mysqlPort,
           replication_user: replUser,
-          management_user: mgmtUser,
           cred_backend: credBackend,
           vault_db_repl_role: vaultReplRole,
-          vault_db_mgmt_role: vaultMgmtRole,
         };
         result = await apiClient.createCluster(create);
       }
@@ -158,16 +152,6 @@ export default function ClusterForm({ cluster, onSaved, onCancel }: Props) {
                 value={replUser}
                 onChange={(e) => setReplUser(e.target.value)}
                 placeholder="replication"
-                className="w-full px-2 py-1.5 text-sm bg-db-bg border border-db-border rounded text-db-text focus:outline-none focus:border-db-accent"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-db-muted mb-1">Management User</label>
-              <input
-                type="text"
-                value={mgmtUser}
-                onChange={(e) => setMgmtUser(e.target.value)}
-                placeholder="admin_user"
                 className="w-full px-2 py-1.5 text-sm bg-db-bg border border-db-border rounded text-db-text focus:outline-none focus:border-db-accent"
               />
             </div>

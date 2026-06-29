@@ -10,6 +10,7 @@ import Layout from './components/Layout';
 import Login from './components/Login';
 import ChangePassword from './components/ChangePassword';
 import ClusterSelector from './components/ClusterSelector';
+import MonitorUserBanner from './components/MonitorUserBanner';
 import Logo from './components/Logo';
 import { useAuthStore } from './stores/auth';
 import { useClusterStore } from './stores/cluster';
@@ -175,6 +176,7 @@ function ClusterShell() {
   return (
     <>
       <ClusterTopNav cluster={cluster} />
+      <MonitorUserBanner cluster={cluster} />
       {!writeMode && (
         <div className="px-4 py-2 bg-yellow-900/40 border-b border-yellow-700 text-yellow-300 text-xs text-center">
           Server is running in read-only mode. Write operations are disabled. Contact an admin to enable them.

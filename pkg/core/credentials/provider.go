@@ -19,13 +19,21 @@ import (
 // ErrNotSupported is returned when an operation is not supported by the current backend.
 var ErrNotSupported = errors.New("operation not supported by this credential backend")
 
+// ErrMonitorUserNotConfigured is returned by the store backend when a cluster has
+// no monitor user (or no monitor password) configured. Monitoring runs under a
+// dedicated least-privilege account; there is no silent fallback to management or
+// replication credentials. Callers should surface this so the operator configures
+// a monitor user in Settings → Credentials.
+var ErrMonitorUserNotConfigured = errors.New("monitor user not configured")
+
 // Provider resolves MySQL credentials for a given cluster.
 // Safe for concurrent use.
 type Provider interface {
 	GetReplicationPassword(ctx context.Context, c *store.Cluster) (username string, password []byte, err error)
 	GetManagementPassword(ctx context.Context, c *store.Cluster) (username string, password []byte, err error)
 	// GetMonitorPassword returns the monitoring user credentials (read-only, minimum-privilege).
-	// Falls back to management credentials when monitor_user is not configured.
+	// The store backend returns ErrMonitorUserNotConfigured when no monitor user/password
+	// is set — there is no fallback to management or replication credentials.
 	GetMonitorPassword(ctx context.Context, c *store.Cluster) (username string, password []byte, err error)
 	// SetXxx writes credentials. Only works for store backend; returns ErrNotSupported on vault.
 	SetReplicationPassword(ctx context.Context, c *store.Cluster, pwd []byte) error
