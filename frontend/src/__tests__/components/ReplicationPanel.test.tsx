@@ -3,6 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import ReplicationPanel from '@/components/ReplicationPanel';
 import { ConfirmProvider } from '@/components/ui/ConfirmProvider';
+import { SuperuserProvider } from '@/components/ui/SuperuserModal';
 import * as endpoints from '@/api/endpoints';
 
 vi.mock('@/api/endpoints', () => ({
@@ -27,11 +28,13 @@ function renderComponent(cluster = 'test-cluster') {
     defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
   });
   return render(
-    <ConfirmProvider>
-      <QueryClientProvider client={queryClient}>
-        <ReplicationPanel cluster={cluster} />
-      </QueryClientProvider>
-    </ConfirmProvider>
+    <SuperuserProvider>
+      <ConfirmProvider>
+        <QueryClientProvider client={queryClient}>
+          <ReplicationPanel cluster={cluster} />
+        </QueryClientProvider>
+      </ConfirmProvider>
+    </SuperuserProvider>
   );
 }
 

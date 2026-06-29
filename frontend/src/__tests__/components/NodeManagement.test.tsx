@@ -3,6 +3,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClientProvider, QueryClient } from '@tanstack/react-query';
 import NodeManagement from '@/components/NodeManagement';
+import { SuperuserProvider } from '@/components/ui/SuperuserModal';
 import * as endpoints from '@/api/endpoints';
 
 vi.mock('@/api/endpoints', () => ({
@@ -16,11 +17,13 @@ function renderComponent(cluster = 'test-cluster') {
     defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
   });
   return render(
-    <MemoryRouter initialEntries={[`/${cluster}/nodes`]}>
-      <QueryClientProvider client={queryClient}>
-        <NodeManagement cluster={cluster} />
-      </QueryClientProvider>
-    </MemoryRouter>
+    <SuperuserProvider>
+      <MemoryRouter initialEntries={[`/${cluster}/nodes`]}>
+        <QueryClientProvider client={queryClient}>
+          <NodeManagement cluster={cluster} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    </SuperuserProvider>
   );
 }
 
