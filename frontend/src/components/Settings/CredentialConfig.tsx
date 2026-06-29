@@ -9,7 +9,6 @@ interface Props {
 
 export default function CredentialConfig({ cluster, onSaved }: Props) {
   const [backend, setBackend] = useState<CredBackend>(cluster.cred_backend);
-  const [replPwd, setReplPwd] = useState('');
   const [monitorUser, setMonitorUser] = useState(cluster.monitor_user || '');
   const [monitorPwd, setMonitorPwd] = useState('');
   const [vaultReplRole, setVaultReplRole] = useState(cluster.vault_db_repl_role || '');
@@ -27,9 +26,6 @@ export default function CredentialConfig({ cluster, onSaved }: Props) {
 
     const payload: CredentialInput = { cred_backend: backend };
     if (backend === 'store') {
-      // Always send passwords (even empty string = passwordless MySQL).
-      // The backend distinguishes null (don't change) from "" (set to empty).
-      payload.replication_password = replPwd;
       if (monitorUser !== '') payload.monitor_user = monitorUser;
       if (monitorPwd !== '') payload.monitor_password = monitorPwd;
     } else {
@@ -39,7 +35,6 @@ export default function CredentialConfig({ cluster, onSaved }: Props) {
     try {
       await apiClient.setCredentials(cluster.name, payload);
       setSuccess('Credentials saved successfully.');
-      setReplPwd('');
       setMonitorPwd('');
       onSaved();
     } catch (e: any) {
@@ -105,22 +100,11 @@ export default function CredentialConfig({ cluster, onSaved }: Props) {
         <div className="space-y-3 p-3 bg-db-bg rounded border border-db-border">
           <p className="text-xs text-db-muted">
             Passwords are encrypted with AES-256-GCM and stored in PostgreSQL.
-            Leave blank = empty password (passwordless MySQL for local dev).
           </p>
           <div>
-            <label className="block text-xs text-db-muted mb-1">Replication Password</label>
-            <input
-              type="password"
-              value={replPwd}
-              onChange={(e) => setReplPwd(e.target.value)}
-              placeholder="Leave blank to keep existing"
-              className="w-full px-2 py-1.5 text-sm bg-db-surface border border-db-border rounded text-db-text placeholder-db-muted focus:outline-none focus:border-db-accent"
-            />
-          </div>
-          <div className="pt-1 border-t border-db-border">
             <p className="text-xs text-db-muted mb-2">
-              Monitor User — read-only MySQL account for monitoring probes and dashboards.
-              Leave username blank to fall back to management user.
+              Monitor User — read-only MySQL account for all monitoring probes and dashboards.
+              Required for the panel to operate.
             </p>
             <div className="flex gap-2">
               <div className="flex-1">

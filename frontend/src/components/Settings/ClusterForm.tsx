@@ -16,7 +16,6 @@ export default function ClusterForm({ cluster, onSaved, onCancel }: Props) {
   const [name, setName] = useState(cluster?.name || '');
   const [instanceName, setInstanceName] = useState(cluster?.instance_name || '');
   const [mysqlPort, setMysqlPort] = useState(cluster?.mysql_port || 3306);
-  const [replUser, setReplUser] = useState(cluster?.replication_user || 'infra-replication-user');
   const [credBackend] = useState<CredBackend>(cluster?.cred_backend || 'store');
   const [vaultReplRole] = useState(cluster?.vault_db_repl_role || '');
   const [saving, setSaving] = useState(false);
@@ -43,7 +42,6 @@ export default function ClusterForm({ cluster, onSaved, onCancel }: Props) {
         const update: ClusterUpdateInput = {
           instance_name: instanceName,
           mysql_port: mysqlPort,
-          replication_user: replUser,
           cred_backend: credBackend,
           vault_db_repl_role: vaultReplRole,
         };
@@ -53,7 +51,6 @@ export default function ClusterForm({ cluster, onSaved, onCancel }: Props) {
           name: name.trim(),
           instance_name: instanceName,
           mysql_port: mysqlPort,
-          replication_user: replUser,
           cred_backend: credBackend,
           vault_db_repl_role: vaultReplRole,
         };
@@ -142,16 +139,6 @@ export default function ClusterForm({ cluster, onSaved, onCancel }: Props) {
                 type="number"
                 value={mysqlPort}
                 onChange={(e) => setMysqlPort(Number(e.target.value))}
-                className="w-full px-2 py-1.5 text-sm bg-db-bg border border-db-border rounded text-db-text focus:outline-none focus:border-db-accent"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-db-muted mb-1">Replication User</label>
-              <input
-                type="text"
-                value={replUser}
-                onChange={(e) => setReplUser(e.target.value)}
-                placeholder="replication"
                 className="w-full px-2 py-1.5 text-sm bg-db-bg border border-db-border rounded text-db-text focus:outline-none focus:border-db-accent"
               />
             </div>

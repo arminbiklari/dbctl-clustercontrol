@@ -41,12 +41,9 @@ type createClusterRequest struct {
 	Name            string `json:"name"`
 	InstanceName    string `json:"instance_name"`
 	MySQLPort       int    `json:"mysql_port"`
-	ReplicationUser string `json:"replication_user"`
-	ManagementUser  string `json:"management_user"`
 	MonitorUser     string `json:"monitor_user"`
 	CredBackend     string `json:"cred_backend"` // "store" | "vault_db_engine"
 	VaultDBReplRole string `json:"vault_db_repl_role"`
-	VaultDBMgmtRole string `json:"vault_db_mgmt_role"`
 }
 
 // CreateCluster creates a new cluster record.
@@ -79,12 +76,9 @@ func (h *ClusterAdminHandler) CreateCluster(w http.ResponseWriter, r *http.Reque
 		Name:            req.Name,
 		InstanceName:    req.InstanceName,
 		MySQLPort:       req.MySQLPort,
-		ReplicationUser: req.ReplicationUser,
-		ManagementUser:  req.ManagementUser,
 		MonitorUser:     req.MonitorUser,
 		CredBackend:     backend,
 		VaultDBReplRole: req.VaultDBReplRole,
-		VaultDBMgmtRole: req.VaultDBMgmtRole,
 	})
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "create cluster: "+err.Error())
@@ -97,12 +91,9 @@ func (h *ClusterAdminHandler) CreateCluster(w http.ResponseWriter, r *http.Reque
 type updateClusterRequest struct {
 	InstanceName    *string `json:"instance_name,omitempty"`
 	MySQLPort       *int    `json:"mysql_port,omitempty"`
-	ReplicationUser *string `json:"replication_user,omitempty"`
-	ManagementUser  *string `json:"management_user,omitempty"`
 	MonitorUser     *string `json:"monitor_user,omitempty"`
 	CredBackend     *string `json:"cred_backend,omitempty"`
 	VaultDBReplRole *string `json:"vault_db_repl_role,omitempty"`
-	VaultDBMgmtRole *string `json:"vault_db_mgmt_role,omitempty"`
 }
 
 // UpdateCluster updates cluster metadata.
@@ -118,11 +109,8 @@ func (h *ClusterAdminHandler) UpdateCluster(w http.ResponseWriter, r *http.Reque
 	in := &store.UpdateClusterInput{
 		InstanceName:    req.InstanceName,
 		MySQLPort:       req.MySQLPort,
-		ReplicationUser: req.ReplicationUser,
-		ManagementUser:  req.ManagementUser,
 		MonitorUser:     req.MonitorUser,
 		VaultDBReplRole: req.VaultDBReplRole,
-		VaultDBMgmtRole: req.VaultDBMgmtRole,
 	}
 	if req.CredBackend != nil {
 		b := store.CredBackend(*req.CredBackend)
@@ -270,10 +258,7 @@ func (h *ClusterAdminHandler) DeleteNode(w http.ResponseWriter, r *http.Request)
 
 type setCredentialsRequest struct {
 	CredBackend string `json:"cred_backend"` // "store" | "vault_db_engine"
-	// *string: nil = don't change; "" = set to empty (passwordless MySQL)
-	ReplicationPassword *string `json:"replication_password,omitempty"`
-	// ManagementPassword intentionally absent: management creds are on-demand only
-	// (supplied per-request via X-DB-Username/X-DB-Password, never stored).
+	// *string: nil = don't change; "" = set to empty (passwordless MySQL for local dev)
 	MonitorUser     *string `json:"monitor_user,omitempty"`
 	MonitorPassword *string `json:"monitor_password,omitempty"`
 	VaultDBReplRole string  `json:"vault_db_repl_role,omitempty"`
@@ -323,15 +308,6 @@ func (h *ClusterAdminHandler) SetCredentials(w http.ResponseWriter, r *http.Requ
 	// The caller signals "don't change" by omitting the field from the JSON body
 	// entirely; an explicit empty string means "set password to empty".
 	if backend == store.CredBackendStore {
-		if req.ReplicationPassword != nil {
-			replPwd := []byte(*req.ReplicationPassword)
-			if err := h.creds.SetReplicationPassword(r.Context(), c, replPwd); err != nil {
-				credentials.ZeroBytes(replPwd)
-				respondError(w, http.StatusInternalServerError, "store replication password: "+err.Error())
-				return
-			}
-			credentials.ZeroBytes(replPwd)
-		}
 		if req.MonitorPassword != nil {
 			monPwd := []byte(*req.MonitorPassword)
 			if err := h.creds.SetMonitorPassword(r.Context(), c, monPwd); err != nil {
@@ -373,7 +349,7 @@ func (h *ClusterAdminHandler) TestCredentials(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	monUser, monPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondOK(w, map[string]interface{}{
 			"cluster": clusterName,
@@ -383,7 +359,7 @@ func (h *ClusterAdminHandler) TestCredentials(w http.ResponseWriter, r *http.Req
 		})
 		return
 	}
-	defer credentials.ZeroBytes(replPwd)
+	defer credentials.ZeroBytes(monPwd)
 
 	node := c.Nodes[0]
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
@@ -393,7 +369,7 @@ func (h *ClusterAdminHandler) TestCredentials(w http.ResponseWriter, r *http.Req
 		Hostname: node.Hostname,
 		Host:     node.Host,
 		Port:     node.Port,
-	}, replUser, replPwd)
+	}, monUser, monPwd)
 	if err != nil {
 		respondOK(w, map[string]interface{}{
 			"cluster": clusterName,
@@ -410,7 +386,7 @@ func (h *ClusterAdminHandler) TestCredentials(w http.ResponseWriter, r *http.Req
 		"cluster": clusterName,
 		"backend": string(c.CredBackend),
 		"node":    node.Hostname,
-		"user":    replUser,
+		"user":    monUser,
 		"status":  "ok",
 	})
 }

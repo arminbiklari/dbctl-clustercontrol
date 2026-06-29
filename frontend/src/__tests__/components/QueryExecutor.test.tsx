@@ -18,6 +18,11 @@ vi.mock('@/stores/auth', () => ({
   useAuthStore: vi.fn(),
 }));
 
+vi.mock('@/components/ui/SuperuserModal', () => ({
+  useSuperuserPrompt: () => ({}),
+  ensureSuperuser: vi.fn().mockResolvedValue(undefined),
+}));
+
 import { useAuthStore } from '@/stores/auth';
 
 function renderComponent(cluster = 'test-cluster') {

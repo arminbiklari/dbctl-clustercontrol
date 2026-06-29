@@ -65,9 +65,9 @@ func (p *binlogCheckpointProbe) Run(ctx context.Context, run *Run) error {
 			continue
 		}
 
-		replUser, replPwd, err := p.creds.GetReplicationPassword(ctx, c)
+		replUser, replPwd, err := p.creds.GetMonitorPassword(ctx, c)
 		if err != nil {
-			p.log.Warn().Str("cluster", sum.Name).Err(err).Msg("binlog_checkpoint: credential error")
+			p.log.Warn().Str("cluster", sum.Name).Err(err).Msg("binlog_checkpoint: credential error (monitor user not configured?)")
 			continue
 		}
 

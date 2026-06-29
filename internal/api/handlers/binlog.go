@@ -70,7 +70,7 @@ func (h *BinlogHandler) GetBinlogStatus(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	replUser, replPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
@@ -139,7 +139,7 @@ func (h *BinlogHandler) GetBinlogEvents(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	replUser, replPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondOK(w, binlogEventsResponse{Events: []binlogEvent{}, TotalCount: 0})
 		return
@@ -321,7 +321,7 @@ func (h *BinlogHandler) GetGTIDGap(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Connect to candidate to get its current executed GTID set.
-	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	replUser, replPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return

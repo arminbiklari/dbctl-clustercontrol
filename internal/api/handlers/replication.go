@@ -46,7 +46,7 @@ func (h *ReplicationHandler) Status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	replUser, replPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
@@ -73,7 +73,7 @@ func (h *ReplicationHandler) Candidates(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	replUser, replPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
@@ -147,7 +147,7 @@ func (h *ReplicationHandler) changeMasterInternal(w http.ResponseWriter, r *http
 	enrichAuditCtx(r, "dry_run", dryRun)
 
 	// Resolve both credential sets before spawning goroutine for clean error responses.
-	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	replUser, replPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return

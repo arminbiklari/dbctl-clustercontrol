@@ -84,18 +84,27 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mgmtUser, mgmtPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
-	if err != nil {
-		h.log.Error().Err(err).Str("cluster", clusterName).Msg("management credential lookup failed")
-		respondError(w, http.StatusServiceUnavailable, "credentials unavailable for cluster")
-		return
+	// Whitelisted queries use the stored monitor credential (safe, predefined, read-only).
+	// Freeform queries require live superuser credentials from X-DB-Username/X-DB-Password
+	// — the same elevation model used by ChangeMaster, SetVariable, and KillProcess.
+	var dbUser string
+	var dbPwd []byte
+	if h.executor.IsWhitelisted(req.Query) {
+		var err error
+		dbUser, dbPwd, err = h.creds.GetMonitorPassword(r.Context(), c)
+		if err != nil {
+			h.log.Error().Err(err).Str("cluster", clusterName).Msg("monitor credential lookup failed")
+			respondError(w, http.StatusServiceUnavailable, "credentials unavailable for cluster")
+			return
+		}
+	} else {
+		var ok bool
+		dbUser, dbPwd, ok = requireSuperuser(w, r)
+		if !ok {
+			return
+		}
 	}
-	defer credentials.ZeroBytes(mgmtPwd)
-
-	if mgmtUser == "" {
-		respondError(w, http.StatusServiceUnavailable, "query execution disabled: management user not configured")
-		return
-	}
+	defer credentials.ZeroBytes(dbPwd)
 
 	timeout := 30 * time.Second
 	if req.Timeout > 0 && req.Timeout <= maxQueryTimeoutSeconds {
@@ -130,7 +139,7 @@ func (h *QueryHandler) ExecuteQuery(w http.ResponseWriter, r *http.Request) {
 		Hostname: clusterNode.Hostname,
 		Host:     clusterNode.Host,
 		Port:     clusterNode.Port,
-	}, mgmtUser, mgmtPwd)
+	}, dbUser, dbPwd)
 	if err != nil {
 		h.log.Error().Err(err).Str("cluster", clusterName).Str("hostname", clusterNode.Hostname).Msg("node connection failed")
 		respondError(w, http.StatusBadGateway, "unable to connect to cluster node")

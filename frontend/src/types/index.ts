@@ -363,7 +363,6 @@ export interface ClusterCreateInput {
   name: string;
   instance_name?: string;
   mysql_port?: number;
-  replication_user?: string;
   monitor_user?: string;
   cred_backend: CredBackend;
   vault_db_repl_role?: string;
@@ -372,7 +371,6 @@ export interface ClusterCreateInput {
 export interface ClusterUpdateInput {
   instance_name?: string;
   mysql_port?: number;
-  replication_user?: string;
   monitor_user?: string;
   cred_backend?: CredBackend;
   vault_db_repl_role?: string;
@@ -390,9 +388,8 @@ export interface NodeInput {
 
 export interface CredentialInput {
   cred_backend: CredBackend;
-  /** null/omit = don't change; "" = empty password (passwordless MySQL) */
-  replication_password?: string | null;
   monitor_user?: string;
+  /** null/omit = don't change; "" = empty password (passwordless MySQL for local dev) */
   monitor_password?: string | null;
   vault_db_repl_role?: string;
 }

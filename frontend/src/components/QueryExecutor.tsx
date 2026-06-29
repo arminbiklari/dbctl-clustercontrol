@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { queryAPI, nodesAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
+import { useSuperuserPrompt, ensureSuperuser } from './ui/SuperuserModal';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import Warning from '@mui/icons-material/Warning';
 import Download from '@mui/icons-material/Download';
@@ -15,6 +16,7 @@ export default function QueryExecutor({ cluster, initialHostname }: Props) {
   const [isWhitelistMode, setIsWhitelistMode] = useState(false);
   const [timeoutSec, setTimeoutSec] = useState(30);
   const { user } = useAuthStore();
+  const prompt = useSuperuserPrompt();
 
   // Load nodes for the current cluster → dropdown
   const { data: nodes = [], isError: nodesError, error: nodesErrorObj } = useQuery({
@@ -39,10 +41,17 @@ export default function QueryExecutor({ cluster, initialHostname }: Props) {
       }),
   });
 
-  const handleExecute = () => {
+  const handleExecute = async () => {
     if (!selectedNode) {
       alert('Please select a target node from the dropdown.');
       return;
+    }
+    if (!isWhitelistMode) {
+      try {
+        await ensureSuperuser(prompt);
+      } catch {
+        return;
+      }
     }
     executeQuery.mutate();
   };

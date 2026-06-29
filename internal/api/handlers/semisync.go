@@ -52,7 +52,7 @@ func (h *SemiSyncHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	replUser, replPwd, err := h.creds.GetReplicationPassword(r.Context(), c)
+	replUser, replPwd, err := h.creds.GetMonitorPassword(r.Context(), c)
 	if err != nil {
 		respondError(w, http.StatusServiceUnavailable, "credential error: "+err.Error())
 		return
