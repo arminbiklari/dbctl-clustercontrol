@@ -4,6 +4,7 @@ import { replicationAPI, binlogAPI } from '@/api/endpoints';
 import { useAuthStore } from '@/stores/auth';
 import { useConfirm } from '@/components/ui/ConfirmProvider';
 import { useSuperuserPrompt, ensureSuperuser } from '@/components/ui/SuperuserModal';
+import { useCapabilitiesStore } from '@/stores/capabilities';
 import Warning from '@mui/icons-material/Warning';
 import FlashOn from '@mui/icons-material/FlashOn';
 import OperationsList from './OperationsList';
@@ -20,6 +21,7 @@ type FailoverMode = 'planned' | 'emergency';
 function ReplicationPanel({ cluster }: ReplicationPanelProps) {
   const confirmDialog = useConfirm();
   const promptSuperuser = useSuperuserPrompt();
+  const writeMode = useCapabilitiesStore((s) => s.writeMode);
   const [selectedMaster, setSelectedMaster] = useState('');
   const [mode, setMode] = useState<FailoverMode>('planned');
   const [allowBackup, setAllowBackup] = useState(false);
@@ -128,8 +130,8 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
         </div>
       )}
 
-      {/* Change Master Form */}
-      <div className="bg-db-surface border border-db-border rounded-lg p-6">
+      {/* Change Master Form — hidden in read-only mode */}
+      {writeMode && <div className="bg-db-surface border border-db-border rounded-lg p-6">
         <h2 className="text-db-text font-semibold mb-6 flex items-center gap-2">
           <FlashOn className="w-5 h-5 text-db-warning" />
           Change Master / Failover
@@ -249,7 +251,7 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
             </button>
           </div>
         </div>
-      </div>
+      </div>}
 
       {/* Candidate Ranking */}
       <div className="bg-db-surface border border-db-border rounded-lg p-6">
@@ -297,12 +299,12 @@ function ReplicationPanel({ cluster }: ReplicationPanelProps) {
         )}
       </div>
 
-      {changeMasterMutation.isSuccess && (
+      {writeMode && changeMasterMutation.isSuccess && (
         <div className="bg-db-success bg-opacity-20 border border-db-success rounded-lg p-3">
           <p className="font-semibold text-db-success text-sm">✓ Job started — live progress below</p>
         </div>
       )}
-      {changeMasterMutation.isError && (
+      {writeMode && changeMasterMutation.isError && (
         <div className="bg-db-danger bg-opacity-20 border border-db-danger rounded-lg p-3">
           <p className="font-semibold text-db-danger text-sm">
             Failed to start job: {String(changeMasterMutation.error)}

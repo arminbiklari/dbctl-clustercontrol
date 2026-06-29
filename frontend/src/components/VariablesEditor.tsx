@@ -3,6 +3,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { nodesAPI, clustersAPI } from '@/api/endpoints';
 import RefreshButton from './RefreshButton';
 import { useSuperuserPrompt, ensureSuperuser } from '@/components/ui/SuperuserModal';
+import { useCapabilitiesStore } from '@/stores/capabilities';
 
 interface VariablesEditorProps {
   cluster: string;
@@ -56,6 +57,7 @@ export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster, initi
   });
 
   const promptSuperuser = useSuperuserPrompt();
+  const writeMode = useCapabilitiesStore((s) => s.writeMode);
   const setVariableMutation = useMutation({
     mutationFn: (data: { varName: string; val: string }) =>
       nodesAPI.setVariable(cluster, selectedHostname, data.varName, data.val),
@@ -166,7 +168,7 @@ export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster, initi
             <tr>
               <th className="px-4 py-2 text-left font-semibold text-gray-200">Variable</th>
               <th className="px-4 py-2 text-left font-semibold text-gray-200">Current Value</th>
-              <th className="px-4 py-2 text-center font-semibold text-gray-200">Action</th>
+              {writeMode && <th className="px-4 py-2 text-center font-semibold text-gray-200">Action</th>}
             </tr>
           </thead>
           <tbody>
@@ -186,34 +188,36 @@ export const VariablesEditor: React.FC<VariablesEditorProps> = ({ cluster, initi
                     v.value
                   )}
                 </td>
-                <td className="px-4 py-2 text-center">
-                  {editingVar === v.name ? (
-                    <div className="flex gap-2 justify-center">
+                {writeMode && (
+                  <td className="px-4 py-2 text-center">
+                    {editingVar === v.name ? (
+                      <div className="flex gap-2 justify-center">
+                        <button
+                          onClick={() => handleSaveVariable(v.name)}
+                          className="px-2 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-xs"
+                        >
+                          Save
+                        </button>
+                        <button
+                          onClick={() => setEditingVar(null)}
+                          className="px-2 py-1 bg-gray-600 hover:bg-gray-700 text-white rounded text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
                       <button
-                        onClick={() => handleSaveVariable(v.name)}
-                        className="px-2 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-xs"
+                        onClick={() => {
+                          setEditingVar(v.name);
+                          setNewValue('');
+                        }}
+                        className="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs"
                       >
-                        Save
+                        Edit
                       </button>
-                      <button
-                        onClick={() => setEditingVar(null)}
-                        className="px-2 py-1 bg-gray-600 hover:bg-gray-700 text-white rounded text-xs"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={() => {
-                        setEditingVar(v.name);
-                        setNewValue('');
-                      }}
-                      className="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded text-xs"
-                    >
-                      Edit
-                    </button>
-                  )}
-                </td>
+                    )}
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

@@ -188,7 +188,7 @@ export default function BinlogViewer({ cluster }: Props) {
               <div className="px-4 py-6 flex items-start gap-3 text-sm text-db-muted">
                 <InfoIcon className="w-4 h-4 mt-0.5 shrink-0 text-db-accent" />
                 <span>
-                  No events available. Binary logging may be disabled or the replication user lacks{' '}
+                  No events available. Binary logging may be disabled or the monitor user lacks{' '}
                   <code className="text-db-accent">REPLICATION CLIENT</code> privilege.
                 </span>
               </div>

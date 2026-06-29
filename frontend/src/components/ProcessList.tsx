@@ -6,6 +6,7 @@ import type { ProcessEntry } from '@/types';
 import { DataTable, type ColumnDef } from './ui/DataTable';
 import { useConfirm } from './ui/ConfirmProvider';
 import { useSuperuserPrompt, ensureSuperuser } from './ui/SuperuserModal';
+import { useCapabilitiesStore } from '@/stores/capabilities';
 
 interface ProcessListProps {
   cluster: string;
@@ -15,6 +16,7 @@ interface ProcessListProps {
 export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
   const confirmDialog = useConfirm();
   const promptSuperuser = useSuperuserPrompt();
+  const writeMode = useCapabilitiesStore((s) => s.writeMode);
   const [hostname, setHostname] = useState<string>(initialHostname ?? '');
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [userFilter, setUserFilter] = useState('');
@@ -184,40 +186,42 @@ export function ProcessList({ cluster, initialHostname }: ProcessListProps) {
               <span className="font-semibold">Query:</span>
               <pre className="bg-gray-900 p-2 rounded mt-1 overflow-auto max-h-40 text-xs">{p.info || 'N/A'}</pre>
             </div>
-            <div className="flex gap-2">
-              <button
-                onClick={async () => {
-                  const ok = await confirmDialog({
-                    title: `Kill connection ${p.id}`,
-                    description: `Kills the connection for ${p.user}@${p.host}. The client will receive an error.`,
-                    action: 'Kill Connection',
-                    variant: 'standard',
-                  });
-                  if (!ok) return;
-                  if (!await ensureSuperuser(promptSuperuser)) return;
-                  killMutation.mutate({ id: p.id, killType: 'connection' });
-                }}
-                className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs"
-              >
-                Kill Connection
-              </button>
-              <button
-                onClick={async () => {
-                  const ok = await confirmDialog({
-                    title: `Kill query ${p.id}`,
-                    description: `Terminates the running query for ${p.user}@${p.host}. The connection stays open.`,
-                    action: 'Kill Query',
-                    variant: 'standard',
-                  });
-                  if (!ok) return;
-                  if (!await ensureSuperuser(promptSuperuser)) return;
-                  killMutation.mutate({ id: p.id, killType: 'query' });
-                }}
-                className="px-3 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs"
-              >
-                Kill Query
-              </button>
-            </div>
+            {writeMode && (
+              <div className="flex gap-2">
+                <button
+                  onClick={async () => {
+                    const ok = await confirmDialog({
+                      title: `Kill connection ${p.id}`,
+                      description: `Kills the connection for ${p.user}@${p.host}. The client will receive an error.`,
+                      action: 'Kill Connection',
+                      variant: 'standard',
+                    });
+                    if (!ok) return;
+                    if (!await ensureSuperuser(promptSuperuser)) return;
+                    killMutation.mutate({ id: p.id, killType: 'connection' });
+                  }}
+                  className="px-3 py-1 bg-red-600 hover:bg-red-700 text-white rounded text-xs"
+                >
+                  Kill Connection
+                </button>
+                <button
+                  onClick={async () => {
+                    const ok = await confirmDialog({
+                      title: `Kill query ${p.id}`,
+                      description: `Terminates the running query for ${p.user}@${p.host}. The connection stays open.`,
+                      action: 'Kill Query',
+                      variant: 'standard',
+                    });
+                    if (!ok) return;
+                    if (!await ensureSuperuser(promptSuperuser)) return;
+                    killMutation.mutate({ id: p.id, killType: 'query' });
+                  }}
+                  className="px-3 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded text-xs"
+                >
+                  Kill Query
+                </button>
+              </div>
+            )}
           </div>
         )}
         rowClassName={(p) => p.time_sec > 60 ? 'bg-red-900 bg-opacity-20' : ''}

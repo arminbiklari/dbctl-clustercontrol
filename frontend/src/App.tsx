@@ -125,12 +125,13 @@ function ClusterProcessList() {
 // ─── Top navigation (cluster context) ────────────────────────────────────────
 function ClusterTopNav({ cluster }: { cluster: string }) {
   const { user } = useAuthStore();
+  const writeMode = useCapabilitiesStore((s) => s.writeMode);
   const navCls = ({ isActive }: { isActive: boolean }) =>
     `px-3 py-1 rounded text-sm ${isActive
       ? 'bg-db-accent text-white'
       : 'bg-db-border text-db-text hover:bg-db-accent hover:bg-opacity-20'}`;
 
-  const tabs: { label: string; path: string; minRole: Role }[] = [
+  const tabs: { label: string; path: string; minRole: Role; hideInReadOnly?: boolean }[] = [
     { label: 'Dashboard',   path: `/${cluster}/dashboard`,   minRole: 'viewer' },
     { label: 'Nodes',       path: `/${cluster}/nodes`,       minRole: 'viewer' },
     { label: 'Binlog',      path: `/${cluster}/binlog`,      minRole: 'dba' },
@@ -138,11 +139,11 @@ function ClusterTopNav({ cluster }: { cluster: string }) {
     { label: 'Tasks',       path: `/${cluster}/jobs`,        minRole: 'operator' },
     { label: 'Schema',      path: `/${cluster}/schema`,      minRole: 'viewer' },
     { label: 'Advisor',     path: `/${cluster}/advisor`,     minRole: 'dba' },
-    { label: 'Users',       path: `/${cluster}/users`,       minRole: 'operator' },
+    { label: 'Users',       path: `/${cluster}/users`,       minRole: 'operator', hideInReadOnly: true },
     { label: 'Audit',       path: `/${cluster}/audit`,       minRole: 'admin' },
   ];
 
-  const visibleTabs = tabs.filter(t => hasRole(user?.role, t.minRole));
+  const visibleTabs = tabs.filter(t => hasRole(user?.role, t.minRole) && (writeMode || !t.hideInReadOnly));
 
   return (
     <div className="flex items-center gap-4 p-4 border-b border-db-border bg-db-surface flex-shrink-0">
@@ -161,7 +162,6 @@ function ClusterShell() {
   const { cluster } = useParams<{ cluster: string }>();
   const { user } = useAuthStore();
   const { setSelectedCluster } = useClusterStore();
-  const writeMode = useCapabilitiesStore((s) => s.writeMode);
 
   const inScope = user?.clusters.includes('*') || user?.clusters.includes(cluster ?? '');
 
@@ -177,11 +177,6 @@ function ClusterShell() {
     <>
       <ClusterTopNav cluster={cluster} />
       <MonitorUserBanner cluster={cluster} />
-      {!writeMode && (
-        <div className="px-4 py-2 bg-yellow-900/40 border-b border-yellow-700 text-yellow-300 text-xs text-center">
-          Server is running in read-only mode. Write operations are disabled. Contact an admin to enable them.
-        </div>
-      )}
       <div className="flex-1 overflow-y-auto p-6 bg-db-bg">
         <Outlet />
       </div>

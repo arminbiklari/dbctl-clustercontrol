@@ -10,6 +10,7 @@ import { DataTable, type ColumnDef } from './ui/DataTable';
 import { useAuthStore } from '@/stores/auth';
 import { hasRole } from '@/utils/roles';
 import { useSuperuserPrompt, ensureSuperuser } from '@/components/ui/SuperuserModal';
+import { useCapabilitiesStore } from '@/stores/capabilities';
 
 interface NodeManagementProps {
   cluster: string;
@@ -20,6 +21,7 @@ type MenuAction = 'processlist' | 'query' | 'variables' | 'maintenance' | 'unmai
 function NodeManagement({ cluster }: NodeManagementProps) {
   const navigate = useNavigate();
   const { user } = useAuthStore();
+  const writeMode = useCapabilitiesStore((s) => s.writeMode);
   const canAct = hasRole(user?.role, 'operator');
   const promptSuperuser = useSuperuserPrompt();
   const [searchTerm, setSearchTerm] = useState('');
@@ -196,13 +198,17 @@ function NodeManagement({ cluster }: NodeManagementProps) {
                 Navigate to node
               </div>
               {hasRole(user?.role, 'operator') && <button onClick={() => handleMenuAction(node.hostname, 'processlist')} className="w-full text-left px-3 py-2 text-sm text-gray-200 hover:bg-gray-700">Processlist</button>}
-              {hasRole(user?.role, 'dba') && <button onClick={() => handleMenuAction(node.hostname, 'query')} className="w-full text-left px-3 py-2 text-sm text-gray-200 hover:bg-gray-700">Execute Query</button>}
-              {hasRole(user?.role, 'dba') && <button onClick={() => handleMenuAction(node.hostname, 'variables')} className="w-full text-left px-3 py-2 text-sm text-gray-200 hover:bg-gray-700">Variables</button>}
-              <div className="border-t border-gray-700 my-1" />
-              <div className="px-3 py-1.5 text-xs font-semibold text-gray-400 uppercase tracking-wide">Node operations</div>
-              <button onClick={() => handleMenuAction(node.hostname, 'maintenance')} disabled={actionMutation.isPending} className="w-full text-left px-3 py-2 text-sm text-yellow-300 hover:bg-gray-700 disabled:opacity-50">Maintenance Mode</button>
-              <button onClick={() => handleMenuAction(node.hostname, 'unmaintenance')} disabled={actionMutation.isPending} className="w-full text-left px-3 py-2 text-sm text-green-300 hover:bg-gray-700 disabled:opacity-50">Remove Maintenance</button>
-              <button onClick={() => handleMenuAction(node.hostname, 'drain')} disabled={actionMutation.isPending} className="w-full text-left px-3 py-2 text-sm text-red-300 hover:bg-gray-700 disabled:opacity-50">Drain Connections</button>
+              {writeMode && hasRole(user?.role, 'dba') && <button onClick={() => handleMenuAction(node.hostname, 'query')} className="w-full text-left px-3 py-2 text-sm text-gray-200 hover:bg-gray-700">Execute Query</button>}
+              {writeMode && hasRole(user?.role, 'dba') && <button onClick={() => handleMenuAction(node.hostname, 'variables')} className="w-full text-left px-3 py-2 text-sm text-gray-200 hover:bg-gray-700">Variables</button>}
+              {writeMode && (
+                <>
+                  <div className="border-t border-gray-700 my-1" />
+                  <div className="px-3 py-1.5 text-xs font-semibold text-gray-400 uppercase tracking-wide">Node operations</div>
+                  <button onClick={() => handleMenuAction(node.hostname, 'maintenance')} disabled={actionMutation.isPending} className="w-full text-left px-3 py-2 text-sm text-yellow-300 hover:bg-gray-700 disabled:opacity-50">Maintenance Mode</button>
+                  <button onClick={() => handleMenuAction(node.hostname, 'unmaintenance')} disabled={actionMutation.isPending} className="w-full text-left px-3 py-2 text-sm text-green-300 hover:bg-gray-700 disabled:opacity-50">Remove Maintenance</button>
+                  <button onClick={() => handleMenuAction(node.hostname, 'drain')} disabled={actionMutation.isPending} className="w-full text-left px-3 py-2 text-sm text-red-300 hover:bg-gray-700 disabled:opacity-50">Drain Connections</button>
+                </>
+              )}
             </div>
           )}
         </div>
