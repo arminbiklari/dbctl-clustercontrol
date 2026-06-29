@@ -69,7 +69,7 @@ func (p *clusterPollProbe) Description() string {
 }
 func (p *clusterPollProbe) Type() string                   { return TypeCollection }
 func (p *clusterPollProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *clusterPollProbe) Cred() CredKind                 { return CredReplication }
+func (p *clusterPollProbe) Cred() CredKind                 { return CredMonitor }
 
 func (p *clusterPollProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	at := time.Now()
@@ -168,7 +168,7 @@ func (p *innodbHealthProbe) Description() string {
 }
 func (p *innodbHealthProbe) Type() string                   { return TypeCollection }
 func (p *innodbHealthProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *innodbHealthProbe) Cred() CredKind                 { return CredReplication }
+func (p *innodbHealthProbe) Cred() CredKind                 { return CredMonitor }
 
 func (p *innodbHealthProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {
@@ -232,7 +232,7 @@ func (p *replicationLagProbe) Description() string {
 }
 func (p *replicationLagProbe) Type() string                   { return TypeMonitoring }
 func (p *replicationLagProbe) DefaultInterval() time.Duration { return p.interval }
-func (p *replicationLagProbe) Cred() CredKind                 { return CredReplication }
+func (p *replicationLagProbe) Cred() CredKind                 { return CredMonitor }
 
 func (p *replicationLagProbe) RunNode(ctx context.Context, run *Run, clusterName string, node *store.Node, client *mysqlclient.NodeClient, connErr error) error {
 	if connErr != nil {

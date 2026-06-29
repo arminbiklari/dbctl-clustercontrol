@@ -556,8 +556,8 @@ func (s *Scheduler) credsFor(ctx context.Context, kind CredKind, cl *store.Clust
 		return s.creds.GetManagementPassword(ctx, cl)
 	case CredMonitor:
 		return s.creds.GetMonitorPassword(ctx, cl)
-	default:
-		return s.creds.GetReplicationPassword(ctx, cl)
+	default: // CredMonitor + CredReplication (deprecated — collapsed into monitor tier)
+		return s.creds.GetMonitorPassword(ctx, cl)
 	}
 }
 
