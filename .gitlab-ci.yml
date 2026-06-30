@@ -213,7 +213,7 @@ dast:
     # Dedicated scan account: must exist with must_change_password=false so the
     # SPA does not redirect to /change-password after login. Password is a masked
     # CI variable.
-    DAST_AUTH_USERNAME: "dast-scan"
+    DAST_AUTH_USERNAME: "dast_scan"
     # Password comes from the masked CI variable DAST_PASSWORD (project settings).
     # Do NOT also set DAST_AUTH_PASSWORD here — the scanner treats DAST_PASSWORD
     # and DAST_AUTH_PASSWORD as the same setting and aborts if both are defined.
