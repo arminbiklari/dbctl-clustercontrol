@@ -210,13 +210,23 @@ dast:
   variables:
     DAST_WEBSITE: "https://dbctl.wallex.dev"
     DAST_AUTH_URL: "https://dbctl.wallex.dev/login"
-    DAST_USERNAME: "admin"
-    DAST_PASSWORD: $DAST_PASSWORD
-    DAST_AUTH_USERNAME_FIELD: "css:input[autocomplete='username']"
-    DAST_AUTH_PASSWORD_FIELD: "css:input[autocomplete='current-password']"
-    DAST_AUTH_SUBMIT_FIELD: "css:button[type='submit']"
-    DAST_EXCLUDE_URLS: "https://dbctl.wallex.dev/api/v1/auth/logout,https://dbctl.wallex.dev/api/v1/clusters,https://dbctl.wallex.dev/api/v1/replication"
+    # Dedicated scan account: must exist with must_change_password=false so the
+    # SPA does not redirect to /change-password after login. Password is a masked
+    # CI variable.
+    DAST_AUTH_USERNAME: "dast-scan"
+    DAST_AUTH_PASSWORD: "$DAST_PASSWORD"
+    # Unique element ids (added to Login.tsx) — narrow selectors so the
+    # /change-password submit button can never match the "login form" heuristic.
+    DAST_AUTH_USERNAME_FIELD: "css:#login-username"
+    DAST_AUTH_PASSWORD_FIELD: "css:#login-password"
+    DAST_AUTH_SUBMIT_FIELD: "css:#login-submit"
+    # Verify success against an authenticated-only element (the Sign Out button)
+    # instead of the brittle in-memory-token / "no login form" default.
+    DAST_AUTH_VERIFICATION_SELECTOR: "css:#logout-btn"
+    DAST_AUTH_VERIFICATION_LOGIN_FORM: "false"
+    DAST_EXCLUDE_URLS: "https://dbctl.wallex.dev/api/v1/auth/logout,https://dbctl.wallex.dev/change-password,https://dbctl.wallex.dev/api/v1/clusters,https://dbctl.wallex.dev/api/v1/replication"
     DAST_BROWSER_SCAN: "true"
+    SECURE_LOG_LEVEL: "debug"
   rules:
   - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
   tags:

@@ -222,6 +222,7 @@ function AppShell() {
               </NavLink>
             )}
             <button
+              id="logout-btn"
               onClick={() => logout().then(() => navigate('/login'))}
               className="w-full px-3 py-1 rounded text-xs font-medium bg-db-border text-db-text hover:bg-db-danger hover:text-white transition-colors"
             >
@@ -281,7 +282,10 @@ function LoginRoute() {
     }
   }, [isAuthenticated, initializing, navigate]);
 
-  if (initializing) return null;
+  // Render the login form immediately — even while the auth store is still
+  // initializing — so the form is always present in the DOM (a blank page here
+  // made the DAST browser scanner report "login form not found"). Once init
+  // resolves, the effect above redirects an already-authenticated user away.
   if (isAuthenticated) return null;
   return <Login />;
 }

@@ -88,6 +88,8 @@ function Login() {
                 Username
               </label>
               <input
+                id="login-username"
+                name="username"
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
@@ -104,6 +106,8 @@ function Login() {
                 Password
               </label>
               <input
+                id="login-password"
+                name="password"
                 type="password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -115,6 +119,7 @@ function Login() {
             </div>
 
             <button
+              id="login-submit"
               type="submit"
               disabled={loading}
               className="w-full mt-6 px-4 py-2 rounded font-semibold text-white bg-db-accent hover:opacity-90 disabled:opacity-50 transition-opacity"

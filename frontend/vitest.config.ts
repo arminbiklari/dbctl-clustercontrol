@@ -10,10 +10,16 @@ export default defineConfig({
     setupFiles: ['./src/__tests__/setup.ts'],
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'json', 'html'],
+      reporter: ['text', 'json', 'html', 'lcov'],
+      include: ['src/**/*.{ts,tsx}'],
       exclude: [
         'node_modules/',
         'src/__tests__/',
+        '**/*.d.ts',
+        'src/main.tsx',
+        'src/App.tsx',
+        'src/constants/version.ts',
+        'src/types/**',
       ],
     },
   },
