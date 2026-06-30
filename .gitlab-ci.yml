@@ -226,11 +226,83 @@ dast:
     # instead of the brittle in-memory-token / "no login form" default.
     DAST_AUTH_VERIFICATION_SELECTOR: "css:#logout-btn"
     DAST_AUTH_VERIFICATION_LOGIN_FORM: "false"
-    DAST_EXCLUDE_URLS: "https://dbctl.wallex.dev/api/v1/auth/logout,https://dbctl.wallex.dev/change-password,https://dbctl.wallex.dev/api/v1/clusters,https://dbctl.wallex.dev/api/v1/replication"
+    # Only exclude what would trap/derail the scanner. /clusters and /replication
+    # are viewer-readable GETs — keep them in scope so active checks (SQLi/XSS)
+    # can fuzz them. dast_scan is a viewer, so RBAC 403s every write before MySQL.
+    DAST_EXCLUDE_URLS: "https://dbctl.wallex.dev/api/v1/auth/logout,https://dbctl.wallex.dev/change-password"
     DAST_BROWSER_SCAN: "true"
+    # Run active vulnerability checks (SQLi, XSS, command injection, path
+    # traversal, ...) — not just passive header/response inspection.
+    DAST_FULL_SCAN: "true"
     SECURE_LOG_LEVEL: "debug"
   rules:
   - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+  tags:
+  - runner-14
+
+# Full active DAST against a DISPOSABLE in-CI stack (omnibus + throwaway MariaDB).
+# Authenticates as admin and scans EVERY endpoint — including destructive ones
+# (failover, KILL, DROP USER, SET GLOBAL) — which is safe only because the target
+# MySQL is throwaway. Manual + allow_failure so it never blocks a pipeline.
+# See deploy/dast/README.md.
+dast:full:
+  stage: dast
+  image: registry.ecoex.ir/docker-hub-proxy/docker:27.3.1
+  services:
+  - registry.ecoex.ir/docker-hub-proxy/docker:27.3.1-dind
+  needs: []
+  allow_failure: true
+  variables:
+    COMPOSE_PROJECT_NAME: dbctldast
+    LT_MYSQL_ROOT_PASSWORD: "loadtest_root"
+    # Omnibus image to scan. Defaults to the last image published on main/tag.
+    DBCTL_IMAGE: "$CI_REGISTRY_IMAGE:latest"
+    DAST_IMAGE: "$SECURE_ANALYZERS_PREFIX/dast:6"
+  rules:
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    when: manual
+  - if: $CI_COMMIT_BRANCH == "main"
+    when: manual
+  - if: "$CI_COMMIT_TAG =~ /^v\\d+\\.\\d+\\.\\d+(-\\d+)?$/"
+    when: manual
+  before_script:
+  - docker --version && docker compose version
+  - echo -n "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin
+    "$CI_REGISTRY"
+  script:
+  - cd deploy
+  - export DBCTL_IMAGE
+  - echo "==> starting throwaway stack (omnibus + MariaDB primary/replica)"
+  - docker compose -f docker-compose.yml -f docker-compose.loadtest.yml up -d
+  - echo "==> seeding admin + throwaway cluster"
+  - ADMIN_PASS="$(LT_MYSQL_ROOT_PASSWORD="$LT_MYSQL_ROOT_PASSWORD" sh dast/seed.sh)"
+  - NET="${COMPOSE_PROJECT_NAME}_default"
+  - echo "==> running full active DAST against http://dbctld:8080 on network $NET"
+  - |
+    docker run --rm --network "$NET" -v "$CI_PROJECT_DIR:/output" -w /output \
+      -e DAST_WEBSITE="http://dbctld:8080" \
+      -e DAST_AUTH_URL="http://dbctld:8080/login" \
+      -e DAST_AUTH_USERNAME="admin" \
+      -e DAST_AUTH_PASSWORD="$ADMIN_PASS" \
+      -e DAST_AUTH_USERNAME_FIELD="css:#login-username" \
+      -e DAST_AUTH_PASSWORD_FIELD="css:#login-password" \
+      -e DAST_AUTH_SUBMIT_FIELD="css:#login-submit" \
+      -e DAST_AUTH_VERIFICATION_SELECTOR="css:#logout-btn" \
+      -e DAST_AUTH_VERIFICATION_LOGIN_FORM="false" \
+      -e DAST_EXCLUDE_URLS="http://dbctld:8080/api/v1/auth/logout,http://dbctld:8080/change-password" \
+      -e DAST_BROWSER_SCAN="true" \
+      -e DAST_FULL_SCAN="true" \
+      -e SECURE_LOG_LEVEL="debug" \
+      "$DAST_IMAGE" /analyze
+  after_script:
+  - cd deploy && docker compose -f docker-compose.yml -f docker-compose.loadtest.yml down -v
+    || true
+  artifacts:
+    when: always
+    paths:
+    - gl-dast-report.json
+    - gl-dast-scan.log
+    expire_in: 1 week
   tags:
   - runner-14
 
