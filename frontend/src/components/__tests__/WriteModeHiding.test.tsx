@@ -1,5 +1,5 @@
 import { render } from '@testing-library/react';
-import { describe, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 import React from 'react';
 
 // ── module mocks (hoisted) ────────────────────────────────────────────────────
