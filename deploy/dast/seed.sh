@@ -50,7 +50,7 @@ log "reading bootstrap admin one-time password from logs"
 # or "username":"<u>","password":"<p>" (json). Take the password from the line
 # that also carries the admin username.
 LINE="$(docker logs "$DBCTL_CONTAINER" 2>&1 | grep -iE "username[\"=:].{0,4}${ADMIN_USER}" | grep -iE 'password' | tail -1)"
-OTP="$(printf '%s\n' "$LINE" | sed -nE 's/.*"password":"([^"]+)".*/\1/p; s/.*password=([^[:space:]]+).*/\1/p' | head -1)"
+OTP="$(printf '%s\n' "$LINE" | sed -nE 's/.*"password":"([^"]+)".*/\1/p; s/.*password="?([^"[:space:]]+).*/\1/p' | head -1)"
 [ -n "$OTP" ] || { echo "could not find bootstrap admin password in logs" >&2; exit 1; }
 
 log "login as ${ADMIN_USER} with one-time password"
