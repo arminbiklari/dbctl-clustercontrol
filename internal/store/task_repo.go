@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // TaskRepo provides persistence for the scheduler's task definitions, the
@@ -76,9 +77,10 @@ type TaskRepo interface {
 
 func (r *pgClusterRepo) ListTaskDefinitions(ctx context.Context) ([]*ScheduledTaskDefinition, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT probe_key, display_name, description, task_type, enabled, interval_seconds, created_at, updated_at
-		FROM scheduled_task_definitions
-		ORDER BY task_type, probe_key`)
+			SELECT probe_key, display_name, description, task_type, enabled, interval_seconds,
+			       created_at, updated_at, trigger_requested_at
+			FROM scheduled_task_definitions
+			ORDER BY task_type, probe_key`)
 	if err != nil {
 		return nil, fmt.Errorf("list task definitions: %w", err)
 	}
@@ -87,9 +89,13 @@ func (r *pgClusterRepo) ListTaskDefinitions(ctx context.Context) ([]*ScheduledTa
 	var out []*ScheduledTaskDefinition
 	for rows.Next() {
 		d := &ScheduledTaskDefinition{}
+		var trigger pgtype.Timestamptz
 		if err := rows.Scan(&d.ProbeKey, &d.DisplayName, &d.Description, &d.TaskType,
-			&d.Enabled, &d.IntervalSeconds, &d.CreatedAt, &d.UpdatedAt); err != nil {
+			&d.Enabled, &d.IntervalSeconds, &d.CreatedAt, &d.UpdatedAt, &trigger); err != nil {
 			return nil, err
+		}
+		if trigger.Valid {
+			d.TriggerRequestedAt = &trigger.Time
 		}
 		out = append(out, d)
 	}
@@ -98,16 +104,21 @@ func (r *pgClusterRepo) ListTaskDefinitions(ctx context.Context) ([]*ScheduledTa
 
 func (r *pgClusterRepo) GetTaskDefinition(ctx context.Context, key string) (*ScheduledTaskDefinition, error) {
 	d := &ScheduledTaskDefinition{}
+	var trigger pgtype.Timestamptz
 	err := r.pool.QueryRow(ctx, `
-		SELECT probe_key, display_name, description, task_type, enabled, interval_seconds, created_at, updated_at
-		FROM scheduled_task_definitions WHERE probe_key = $1`, key).
+				SELECT probe_key, display_name, description, task_type, enabled, interval_seconds,
+				       created_at, updated_at, trigger_requested_at
+			FROM scheduled_task_definitions WHERE probe_key = $1`, key).
 		Scan(&d.ProbeKey, &d.DisplayName, &d.Description, &d.TaskType,
-			&d.Enabled, &d.IntervalSeconds, &d.CreatedAt, &d.UpdatedAt)
+			&d.Enabled, &d.IntervalSeconds, &d.CreatedAt, &d.UpdatedAt, &trigger)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get task definition %q: %w", key, err)
+	}
+	if trigger.Valid {
+		d.TriggerRequestedAt = &trigger.Time
 	}
 	return d, nil
 }

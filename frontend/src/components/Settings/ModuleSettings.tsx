@@ -82,7 +82,7 @@ export default function ModuleSettings() {
   }
 
   return (
-    <div className="max-w-3xl space-y-5">
+    <div className="max-w-3xl min-h-full flex flex-col gap-5">
       <div>
         <h2 className="text-base font-semibold text-db-text">Module rollout</h2>
         <p className="text-xs text-db-muted mt-1">
@@ -94,7 +94,7 @@ export default function ModuleSettings() {
         <div className="text-red-400 text-sm bg-red-900/20 border border-red-800 rounded px-3 py-2">{error}</div>
       )}
 
-      <div className="grid gap-3">
+      <div className="grid gap-3 pb-4">
         {MODULES.map((module) => (
           <label
             key={module.key}
@@ -134,7 +134,7 @@ export default function ModuleSettings() {
         ))}
       </div>
 
-      <div className="flex items-center gap-3 pt-1">
+      <div className="sticky bottom-0 -mx-6 px-6 py-3 flex items-center gap-3 border-t border-db-border bg-db-bg/95 backdrop-blur">
         <button
           onClick={handleSave}
           disabled={saving}

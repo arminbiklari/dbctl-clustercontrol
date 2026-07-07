@@ -106,7 +106,7 @@ export interface ClusterMetrics {
   timestamp: string;
 }
 
-export type InsightRange = '1h' | '3h' | '12h' | '24h' | '7d';
+export type InsightRange = '1h' | '3h' | '12h' | '24h' | '7d' | '30d';
 
 export interface InsightOverview {
   cluster_name: string;
@@ -395,6 +395,7 @@ export interface ScheduledTask {
   interval_seconds: number;
   created_at: string;
   updated_at: string;
+  trigger_requested_at?: string;
   last_run?: ScheduledRun;
   next_run_at?: string;
   status?: TaskStatus;

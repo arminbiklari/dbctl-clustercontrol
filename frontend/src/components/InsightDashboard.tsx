@@ -36,7 +36,7 @@ interface Props {
 
 type InsightTab = 'overview' | 'workload' | 'replication' | 'innodb' | 'queries' | 'operations' | 'growth' | 'security';
 
-const ranges: InsightRange[] = ['1h', '3h', '12h', '24h', '7d'];
+const ranges: InsightRange[] = ['1h', '3h', '12h', '24h', '7d', '30d'];
 const tabs: Array<{ key: InsightTab; label: string }> = [
   { key: 'overview', label: 'Overview' },
   { key: 'workload', label: 'Workload' },
@@ -290,7 +290,7 @@ function tabKpis(args: {
         { label: 'QPS', value: fmtNum(qps, 0), sub: 'cluster aggregate', tone: '#4f8ef7', icon: <Speed /> },
         { label: 'Connections', value: fmtNum(conns, 0), sub: 'connected threads', icon: <Timeline /> },
         { label: 'Running', value: fmtNum(running, 0), sub: 'active executor threads', icon: <BarChartIcon /> },
-        { label: 'Slow Queries', value: fmtNum(slowDelta, 0), sub: 'new in latest bucket', tone: (slowDelta ?? 0) > 0 ? '#f59e0b' : '#22c55e', icon: <Troubleshoot /> },
+        { label: 'Slow Query Counter', value: fmtNum(slowDelta, 0), sub: 'SHOW GLOBAL STATUS delta', tone: (slowDelta ?? 0) > 0 ? '#f59e0b' : '#22c55e', icon: <Troubleshoot /> },
       ];
     case 'replication':
       return [
@@ -300,14 +300,14 @@ function tabKpis(args: {
     case 'innodb':
       return [
         { label: 'Buffer Pool Hit', value: `${fmtNum(bpHit, 2)}%`, sub: 'latest aggregate', tone: (bpHit ?? 100) < 95 ? '#f59e0b' : '#22c55e', icon: <Storage /> },
-        { label: 'Rows Read', value: fmtNum(rowsReadDelta, 0), sub: 'new in latest bucket', icon: <BarChartIcon /> },
-        { label: 'Rows Written', value: fmtNum((rowsInsertedDelta ?? 0) + (rowsUpdatedDelta ?? 0) + (rowsDeletedDelta ?? 0), 0), sub: 'insert/update/delete delta', icon: <TableChart /> },
+        { label: 'InnoDB Rows Read', value: fmtNum(rowsReadDelta, 0), sub: 'engine row-counter delta', icon: <BarChartIcon /> },
+        { label: 'InnoDB Rows Written', value: fmtNum((rowsInsertedDelta ?? 0) + (rowsUpdatedDelta ?? 0) + (rowsDeletedDelta ?? 0), 0), sub: 'insert/update/delete row-counter delta', icon: <TableChart /> },
         { label: 'Deadlocks', value: fmtNum(deadlocksDelta, 0), sub: 'new in latest bucket', tone: (deadlocksDelta ?? 0) > 0 ? '#ef4444' : '#22c55e', icon: <AlertTriangle /> },
       ];
     case 'queries':
       return [
-        { label: 'Slow Queries', value: fmtNum(slowDelta, 0), sub: 'new in latest bucket', tone: (slowDelta ?? 0) > 0 ? '#f59e0b' : '#22c55e', icon: <Troubleshoot /> },
-        { label: 'Slowest Digest', value: fmtMs(topSlowLatency), sub: slowQueries[0]?.node_hostname ?? 'no snapshots', tone: (topSlowLatency ?? 0) > 1000 ? '#f59e0b' : '#22c55e', icon: <QueryStats /> },
+        { label: 'Slow Query Counter', value: fmtNum(slowDelta, 0), sub: 'SHOW GLOBAL STATUS delta', tone: (slowDelta ?? 0) > 0 ? '#f59e0b' : '#22c55e', icon: <Troubleshoot /> },
+        { label: 'Worst Digest Latency', value: fmtMs(topSlowLatency), sub: slowQueries[0]?.node_hostname ?? 'no snapshots', tone: (topSlowLatency ?? 0) > 1000 ? '#f59e0b' : '#22c55e', icon: <QueryStats /> },
         { label: 'Digest Samples', value: fmtNum(slowQueries.length, 0), sub: 'ranked snapshots', icon: <BarChartIcon /> },
       ];
     case 'operations':
@@ -328,8 +328,8 @@ function tabKpis(args: {
     default:
       return [
         ...base.slice(0, 3),
-        { label: 'Slow Queries', value: fmtNum(slowDelta, 0), sub: 'new in latest bucket', tone: (slowDelta ?? 0) > 0 ? '#f59e0b' : '#22c55e', icon: <Troubleshoot /> },
-        { label: 'Slowest Digest', value: fmtMs(topSlowLatency), sub: slowQueries[0]?.node_hostname ?? 'no snapshots', tone: (topSlowLatency ?? 0) > 1000 ? '#f59e0b' : '#22c55e', icon: <QueryStats /> },
+        { label: 'Slow Query Counter', value: fmtNum(slowDelta, 0), sub: 'SHOW GLOBAL STATUS delta', tone: (slowDelta ?? 0) > 0 ? '#f59e0b' : '#22c55e', icon: <Troubleshoot /> },
+        { label: 'Worst Digest Latency', value: fmtMs(topSlowLatency), sub: slowQueries[0]?.node_hostname ?? 'no snapshots', tone: (topSlowLatency ?? 0) > 1000 ? '#f59e0b' : '#22c55e', icon: <QueryStats /> },
         { label: 'Table Growth', value: fmtBytes(topGrowth), sub: tables[0] ? `${tables[0].schema_name}.${tables[0].table_name}` : 'no growth samples', tone: (topGrowth ?? 0) > 0 ? '#22c55e' : undefined, icon: <TableChart /> },
         { label: 'Operations', value: String(failedOps), sub: 'failed jobs/runs in latest window', tone: failedOps > 0 ? '#ef4444' : '#22c55e', icon: <PlayCircle /> },
         ...(isAdmin ? [{ label: 'Login Failures', value: String(auth?.failed_attempts ?? 0), sub: `${auth?.total_attempts ?? 0} login attempts`, tone: (auth?.failed_attempts ?? 0) > 0 ? '#ef4444' : '#22c55e', icon: <Lock /> }] : []),
@@ -345,7 +345,7 @@ function SlowQueriesContext({ queries }: { queries: InsightSlowQuery[] }) {
   }));
   return (
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', xl: '0.95fr 1.2fr' }, gap: 2 }}>
-      <Panel title="Top Slow Queries" subtitle="Latest persisted slow-query snapshots, ranked by worst latency">
+      <Panel title="Top Latency Digests" subtitle="Latest persisted performance_schema digest snapshots, ranked by worst latency">
         {chartData.length ? (
           <ResponsiveContainer width="100%" height={240}>
             <BarChart data={chartData} layout="vertical" margin={{ left: 20 }}>
@@ -362,7 +362,7 @@ function SlowQueriesContext({ queries }: { queries: InsightSlowQuery[] }) {
         <CardContent>
           <Typography variant="subtitle2" color="text.secondary">Digest Details</Typography>
           <Box sx={{ mt: 1.5, display: 'flex', flexDirection: 'column', gap: 1 }}>
-            {queries.length === 0 && <Typography variant="body2" color="text.secondary">No slow-query snapshots in selected range.</Typography>}
+            {queries.length === 0 && <Typography variant="body2" color="text.secondary">No digest snapshots in selected range.</Typography>}
             {queries.map((q) => (
               <Box key={`${q.node_hostname}-${q.digest}`} sx={{ border: '1px solid #1e2130', borderRadius: 1, p: 1.25 }}>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -452,6 +452,11 @@ function GrowthContext({ growth }: { growth?: InsightGrowthResponse }) {
       <Card>
         <CardContent>
           <Typography variant="subtitle2" color="text.secondary">Growth Details</Typography>
+          {growth && (
+            <Typography variant="caption" color="text.secondary">
+              Range {growth.range} · {new Date(growth.since).toLocaleString()} to {new Date(growth.until).toLocaleString()}
+            </Typography>
+          )}
           <Box sx={{ mt: 1.5, display: 'flex', flexDirection: 'column', gap: 1 }}>
             {tables.length === 0 && (
               <Box>
@@ -471,6 +476,9 @@ function GrowthContext({ growth }: { growth?: InsightGrowthResponse }) {
                 <Typography variant="caption" color="text.secondary">
                   {t.node_hostname} · {fmtBytes(t.first_bytes)} to {fmtBytes(t.last_bytes)} · delta {fmtBytes(t.growth_bytes)}
                   {typeof t.growth_rows === 'number' ? ` · rows ${fmtNum(t.growth_rows, 0)}` : ''}
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                  samples {new Date(t.first_seen_at).toLocaleString()} to {new Date(t.last_seen_at).toLocaleString()}
                 </Typography>
               </Box>
             ))}
@@ -699,7 +707,7 @@ export default function InsightDashboard({ cluster }: Props) {
               <Panel title="QPS by Node"><MultiLineChart series={series} metric="qps" /></Panel>
               <Panel title="Connected Threads"><MultiLineChart series={series} metric="threads_connected" /></Panel>
               <Panel title="Running Threads"><MultiLineChart series={series} metric="threads_running" /></Panel>
-              <Panel title="New Slow Queries"><MultiLineChart series={series} metric="slow_queries_delta" /></Panel>
+              <Panel title="Slow Query Counter Delta"><MultiLineChart series={series} metric="slow_queries_delta" /></Panel>
             </Box>
           )}
 

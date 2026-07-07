@@ -20,7 +20,7 @@ interface QueryAnalyzerProps {
 }
 
 type GroupBy = 'query' | 'db';
-type TimeRange = '1h' | '3h' | '12h' | '24h' | '7d';
+type TimeRange = '1h' | '3h' | '12h' | '24h' | '7d' | '30d';
 type SortKey = keyof Pick<
   QueryAnalyticsItem,
   'query_count' | 'query_time_ms' | 'query_time_avg_ms' | 'lock_time_ms' | 'rows_examined' | 'rows_sent' | 'query_time_pct'
@@ -136,6 +136,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [schemaFilter, setSchemaFilter] = useState('');
   const [minAvgTimeMs, setMinAvgTimeMs] = useState<number | ''>('');
+  const [minMaxTimeMs, setMinMaxTimeMs] = useState<number | ''>('');
   const [page, setPage] = useState(0);
 
   const { data, isLoading, error, dataUpdatedAt } = useQuery({
@@ -183,8 +184,11 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
     if (minAvgTimeMs !== '') {
       r = r.filter(i => (i.query_time_avg_ms ?? 0) >= (minAvgTimeMs as number));
     }
+    if (minMaxTimeMs !== '') {
+      r = r.filter(i => (i.query_time_max_ms ?? 0) >= (minMaxTimeMs as number));
+    }
     return r;
-  }, [sorted, schemaFilter, minAvgTimeMs, groupBy]);
+  }, [sorted, schemaFilter, minAvgTimeMs, minMaxTimeMs, groupBy]);
 
   // Per-statement-type breakdown over the current (filtered) query rows — the
   // "60 select / 30 insert / 10 update" view for the selected schema.
@@ -285,10 +289,18 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
           onChange={e => { setMinAvgTimeMs(e.target.value === '' ? '' : Number(e.target.value)); setPage(0); }}
           className="w-28 px-2.5 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs h-7 placeholder-gray-500"
         />
+        <input
+          type="number"
+          min={0}
+          placeholder="Min max ms"
+          value={minMaxTimeMs}
+          onChange={e => { setMinMaxTimeMs(e.target.value === '' ? '' : Number(e.target.value)); setPage(0); }}
+          className="w-28 px-2.5 py-1 bg-gray-700 border border-gray-600 rounded text-gray-100 text-xs h-7 placeholder-gray-500"
+        />
 
         {/* time range */}
         <div className="flex items-center gap-0 bg-gray-800 rounded p-0.5 h-7">
-          {(['1h', '3h', '12h', '24h', '7d'] as TimeRange[]).map(t => (
+          {(['1h', '3h', '12h', '24h', '7d', '30d'] as TimeRange[]).map(t => (
             <button
               key={t}
               onClick={() => { setTimeRange(t); setPage(0); }}
@@ -306,7 +318,7 @@ export default function QueryAnalyzer({ cluster, hostname, nodes, onHostnameChan
           {(['query', 'db'] as GroupBy[]).map(g => (
             <button
               key={g}
-              onClick={() => { setGroupBy(g); setExpanded(null); setSortKey(null); setSchemaFilter(''); setMinAvgTimeMs(''); setPage(0); }}
+              onClick={() => { setGroupBy(g); setExpanded(null); setSortKey(null); setSchemaFilter(''); setMinAvgTimeMs(''); setMinMaxTimeMs(''); setPage(0); }}
               className={`px-2.5 text-xs rounded min-w-[64px] text-center h-full transition-colors ${
                 groupBy === g ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'
               }`}

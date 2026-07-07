@@ -30,7 +30,7 @@ export default function SettingsPage() {
   }, []);
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full min-h-0">
       {/* Page header */}
       <div className="p-4 border-b border-db-border bg-db-surface flex items-center justify-between">
         <h1 className="text-lg font-semibold text-db-text">Settings</h1>
@@ -70,10 +70,10 @@ export default function SettingsPage() {
           <TeamsAdmin />
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto bg-db-bg">
+        <div className="flex-1 min-h-0 overflow-y-auto bg-db-bg">
           {activeTab === 'clusters' && <div className="p-6"><ClusterList /></div>}
           {activeTab === 'accounts' && <AccountManagement />}
-          {activeTab === 'modules' && <div className="p-6"><ModuleSettings /></div>}
+          {activeTab === 'modules' && <div className="min-h-full p-6 pb-0"><ModuleSettings /></div>}
           {activeTab === 'pmm' && <div className="p-6"><PMMSettings /></div>}
           {activeTab === 'advisor' && <div className="p-6"><AdvisorSettings /></div>}
           {activeTab === 'alerting' && <div className="p-6"><AlertingSettings /></div>}

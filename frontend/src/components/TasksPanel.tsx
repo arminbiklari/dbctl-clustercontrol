@@ -227,6 +227,8 @@ export default function TasksPanel({ cluster }: Props) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState<ScheduledTask | null>(null);
   const [historyTask, setHistoryTask] = useState<{ key: string; name: string } | null>(null);
+  const [runNotice, setRunNotice] = useState('');
+  const [runError, setRunError] = useState('');
 
   const { data: tasks = [], isLoading, isError, error, refetch } = useQuery({
     queryKey: ['scheduled-tasks'],
@@ -247,7 +249,17 @@ export default function TasksPanel({ cluster }: Props) {
 
   const runMut = useMutation({
     mutationFn: (key: string) => tasksAPI.run(key),
-    onSuccess: invalidate,
+    onMutate: () => {
+      setRunNotice('');
+      setRunError('');
+    },
+    onSuccess: (_data, key) => {
+      setRunNotice(`Run requested for ${key}`);
+      invalidate();
+    },
+    onError: (err: any) => {
+      setRunError(err?.response?.data?.error || err?.message || 'Run request failed');
+    },
   });
 
   const toggleEnabled = (t: ScheduledTask) =>
@@ -269,6 +281,11 @@ export default function TasksPanel({ cluster }: Props) {
               <Typography variant="caption" color="text.secondary">
                 Background collection, monitoring, cleanup &amp; reports · auto-refreshes every 5s
               </Typography>
+              {(runNotice || runError) && (
+                <Typography variant="caption" sx={{ display: 'block', color: runError ? '#ef4444' : '#22c55e' }}>
+                  {runError || runNotice}
+                </Typography>
+              )}
             </Box>
             <Tooltip title="Refresh">
               <IconButton size="small" onClick={() => refetch()} sx={{ color: 'text.secondary' }}>
@@ -335,14 +352,19 @@ export default function TasksPanel({ cluster }: Props) {
                         sx={{ fontSize: '0.65rem', height: 20, color: typeColor[t.task_type], borderColor: typeColor[t.task_type], width: 'fit-content' }}
                       />
 
-                      {statusChip(t.status)}
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+                        {statusChip(t.status)}
+                        {t.trigger_requested_at && t.status !== 'running' && (
+                          <Chip label="Queued" size="small" color="info" variant="outlined" />
+                        )}
+                      </Box>
 
                       <Typography variant="body2" sx={{ fontFamily: 'monospace', fontSize: '0.8rem' }}>
                         {scheduleLabel(t.interval_seconds)}
                       </Typography>
 
                       <Typography variant="caption" color="text.secondary">
-                        {t.enabled ? relativeTime(t.next_run_at) : '—'}
+                        {t.trigger_requested_at ? `queued ${relativeTime(t.trigger_requested_at)}` : t.enabled ? relativeTime(t.next_run_at) : '—'}
                       </Typography>
 
                       <Typography variant="caption" color="text.secondary">
@@ -357,7 +379,7 @@ export default function TasksPanel({ cluster }: Props) {
                             <IconButton
                               size="small"
                               onClick={() => runMut.mutate(t.probe_key)}
-                              disabled={t.status === 'running' || runMut.isPending}
+                              disabled={t.status === 'running' || !!t.trigger_requested_at || runMut.isPending}
                               sx={{ color: '#22c55e' }}
                             >
                               <PlayArrow fontSize="small" />

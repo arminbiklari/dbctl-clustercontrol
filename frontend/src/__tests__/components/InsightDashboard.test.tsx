@@ -192,7 +192,7 @@ describe('InsightDashboard', () => {
     await screen.findByText('Insight / Statistics');
 
     fireEvent.click(screen.getByRole('button', { name: 'Queries' }));
-    expect(await screen.findByText('Top Slow Queries')).toBeInTheDocument();
+    expect(await screen.findByText('Top Latency Digests')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Growth' }));
     expect(screen.getByText('Top Table Growth')).toBeInTheDocument();

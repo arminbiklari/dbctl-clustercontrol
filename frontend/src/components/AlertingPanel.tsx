@@ -34,9 +34,9 @@ const fallbackCatalog: AlertRuleTypeDefinition[] = [
     label: 'Query advisor',
     metrics: [
       { key: 'slow_query_count', label: 'Slow query count', unit: 'queries', description: 'Slow digest execution count' },
-      { key: 'slow_query_avg_latency_ms', label: 'Slow query avg latency', unit: 'ms', description: 'Worst average slow-query latency' },
-      { key: 'slow_query_max_latency_ms', label: 'Slow query max latency', unit: 'ms', description: 'Worst max slow-query latency' },
-      { key: 'no_index_query_count', label: 'No-index query count', unit: 'queries', description: 'No-index slow query count' },
+      { key: 'slow_query_avg_latency_ms', label: 'Digest avg latency', unit: 'ms', description: 'Worst average performance_schema digest latency' },
+      { key: 'slow_query_max_latency_ms', label: 'Digest max latency', unit: 'ms', description: 'Worst max performance_schema digest latency' },
+      { key: 'no_index_query_count', label: 'No-index query count', unit: 'queries', description: 'No-index digest count' },
       { key: 'advisor_critical_count', label: 'Advisor critical findings', unit: 'findings', description: 'Critical advisor findings' },
       { key: 'advisor_warning_count', label: 'Advisor warning findings', unit: 'findings', description: 'Warning advisor findings' },
     ],
@@ -344,7 +344,7 @@ export default function AlertingPanel({ cluster }: { cluster: string }) {
                   <div className="rounded border border-db-border bg-db-surface/60 px-3 py-2 text-xs text-db-muted">
                     {form.rule_type === 'metric_threshold' && 'Use latest persisted dbctl cluster/node metrics.'}
                     {form.rule_type === 'incident_threshold' && 'Use active Incident Radar anomaly counts.'}
-                    {form.rule_type === 'query_advisor' && 'Use slow-query and advisor finding metrics.'}
+                    {form.rule_type === 'query_advisor' && 'Use digest-latency and advisor finding metrics.'}
                     {form.rule_type === 'report_delivery' && 'Send generated reports to selected endpoints.'}
                   </div>
                 </div>

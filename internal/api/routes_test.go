@@ -610,6 +610,34 @@ func TestAlertingRoutesDisabledWhenFeatureOff(t *testing.T) {
 	}
 }
 
+func TestReportsRouteFollowsObservabilityNotAlerting(t *testing.T) {
+	repo := &appSettingsRepo{settings: &store.AppSettings{
+		ModuleSettings: []byte(`{"observability":{"enabled":true},"alerting":{"enabled":false,"mode":"reports"},"incidents":{"enabled":false},"proxy":{"enabled":false,"kind":"proxysql"},"backups":{"enabled":false},"node_lifecycle":{"enabled":false},"agent":{"enabled":false},"governance":{"enabled":false}}`),
+	}}
+	srv := newTestServerWithRepo(t, repo)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/reports", nil)
+	req.Header.Set("X-API-Key", "test-api-key")
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reports with alerting disabled status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestObservabilityRoutesDisabledByModuleSettings(t *testing.T) {
+	repo := &appSettingsRepo{settings: &store.AppSettings{
+		ModuleSettings: []byte(`{"observability":{"enabled":false},"alerting":{"enabled":false,"mode":"reports"},"incidents":{"enabled":false},"proxy":{"enabled":false,"kind":"proxysql"},"backups":{"enabled":false},"node_lifecycle":{"enabled":false},"agent":{"enabled":false},"governance":{"enabled":false}}`),
+	}}
+	srv := newTestServerWithRepo(t, repo)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/observability/catalog", nil)
+	req.Header.Set("X-API-Key", "test-api-key")
+	rec := httptest.NewRecorder()
+	srv.http.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "module disabled") {
+		t.Fatalf("observability disabled status = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestCapabilitiesHandlerIncludesFeatureRegistry(t *testing.T) {
 	h := makeCapabilitiesHandler(false, FeatureFlags{
 		Observability: true,

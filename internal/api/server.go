@@ -274,6 +274,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		insightH := handlers.NewInsightHandler(deps.Repo, deps.Jobs, deps.AuditLog, deps.Log)
 		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo, deps.Tasks).WithAlerts(deps.Alerts)
 		alertingH := handlers.NewAlertingHandler(deps.Repo, deps.Alerts, deps.Cipher, deps.Log)
+		featureGate := moduleFeatureGate(deps.Repo, cfg.Features.Map())
 
 		// ── Admin (CRUD + credentials) handler ────────────────────────────
 		adminClusterH := handlers.NewClusterAdminHandler(deps.Repo, deps.Factory, deps.Creds, deps.Vault, deps.Log)
@@ -295,11 +296,14 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 
 				r.Get("/status", clusterH.Status)
 				r.Get("/metrics", metricsH.GetMetrics)
-				r.Get("/metrics/timeseries", insightH.MetricsTimeseries)
-				r.Get("/insights/overview", insightH.Overview)
-				r.Get("/insights/slow-queries", insightH.SlowQueries)
-				r.Get("/insights/jobs", insightH.Jobs)
-				r.Get("/insights/growth", insightH.Growth)
+				r.With(featureGate("observability")).Get("/metrics/timeseries", insightH.MetricsTimeseries)
+				r.Route("/insights", func(r chi.Router) {
+					r.Use(featureGate("observability"))
+					r.Get("/overview", insightH.Overview)
+					r.Get("/slow-queries", insightH.SlowQueries)
+					r.Get("/jobs", insightH.Jobs)
+					r.Get("/growth", insightH.Growth)
+				})
 				r.With(dbaUp).Get("/binlog/status", binlogH.GetBinlogStatus)
 				r.With(dbaUp).Get("/binlog/events", binlogH.GetBinlogEvents)
 				r.With(dbaUp).Get("/binlog/checkpoints", binlogH.GetCheckpoints)
@@ -343,22 +347,24 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 				})
 
 				r.Get("/slow-queries/history", slowQueryH.GetHistory)
-				r.Get("/reports", jobH.ListClusterReports)
-				r.With(opUp).Post("/reports/run", jobH.RunClusterReport)
-				r.Get("/reports/{id}", jobH.GetClusterReport)
-				r.Get("/incidents", jobH.ListClusterIncidents)
-				if cfg.Features.Alerting {
-					r.Get("/alerts/events", alertingH.ListEvents)
-					r.Get("/alerts/notifications", alertingH.ListNotifications)
-					r.Route("/alert-rules", func(r chi.Router) {
-						r.Get("/", alertingH.ListRules)
-						r.With(opUp).Post("/", alertingH.UpsertRule)
-						r.Route("/{id}", func(r chi.Router) {
-							r.With(opUp).Put("/", alertingH.UpdateRule)
-							r.With(opUp).Delete("/", alertingH.DeleteRule)
-						})
+				r.Route("/reports", func(r chi.Router) {
+					r.Use(featureGate("observability"))
+					r.Get("/", jobH.ListClusterReports)
+					r.With(opUp).Post("/run", jobH.RunClusterReport)
+					r.Get("/{id}", jobH.GetClusterReport)
+				})
+				r.With(featureGate("incidents")).Get("/incidents", jobH.ListClusterIncidents)
+				r.With(featureGate("alerting")).Get("/alerts/events", alertingH.ListEvents)
+				r.With(featureGate("alerting")).Get("/alerts/notifications", alertingH.ListNotifications)
+				r.Route("/alert-rules", func(r chi.Router) {
+					r.Use(featureGate("alerting"))
+					r.Get("/", alertingH.ListRules)
+					r.With(opUp).Post("/", alertingH.UpsertRule)
+					r.Route("/{id}", func(r chi.Router) {
+						r.With(opUp).Put("/", alertingH.UpdateRule)
+						r.With(opUp).Delete("/", alertingH.DeleteRule)
 					})
-				}
+				})
 
 				r.Route("/credentials", func(r chi.Router) {
 					r.With(adminOnly).Put("/", adminClusterH.SetCredentials)
@@ -420,17 +426,17 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		})
 
 		r.Route("/reports", func(r chi.Router) {
+			r.Use(featureGate("observability"))
 			r.With(adminOnly).Get("/", jobH.ListReports)
 			r.With(adminOnly).Get("/{id}", jobH.GetReport)
 		})
 
 		r.Route("/observability", func(r chi.Router) {
+			r.Use(featureGate("observability"))
 			r.Get("/catalog", observabilityH.Catalog)
 		})
-		if cfg.Features.Alerting {
-			r.Get("/alerting/catalog", alertingH.Catalog)
-			r.With(opUp).Get("/alerting/contact-points", alertingH.ListContactPoints)
-		}
+		r.With(featureGate("alerting")).Get("/alerting/catalog", alertingH.Catalog)
+		r.With(featureGate("alerting")).Get("/alerting/contact-points", alertingH.ListContactPoints)
 
 		auditH := handlers.NewAuditHandler(deps.AuditLog, deps.Log)
 		r.Route("/audit", func(r chi.Router) {
@@ -461,18 +467,17 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Get("/", settingsH.GetModuleSettings)
 			r.With(adminOnly).Put("/", settingsH.UpdateModuleSettings)
 		})
-		if cfg.Features.Alerting {
-			r.Route("/admin/alerting/contact-points", func(r chi.Router) {
-				r.Use(adminOnly)
-				r.Get("/", alertingH.ListContactPoints)
-				r.Post("/", alertingH.UpsertContactPoint)
-				r.Route("/{id}", func(r chi.Router) {
-					r.Put("/", alertingH.UpdateContactPoint)
-					r.Delete("/", alertingH.DeleteContactPoint)
-					r.Post("/test", alertingH.TestContactPoint)
-				})
+		r.Route("/admin/alerting/contact-points", func(r chi.Router) {
+			r.Use(featureGate("alerting"))
+			r.Use(adminOnly)
+			r.Get("/", alertingH.ListContactPoints)
+			r.Post("/", alertingH.UpsertContactPoint)
+			r.Route("/{id}", func(r chi.Router) {
+				r.Put("/", alertingH.UpdateContactPoint)
+				r.Delete("/", alertingH.DeleteContactPoint)
+				r.Post("/test", alertingH.TestContactPoint)
 			})
-		}
+		})
 	})
 
 	r.Get("/*", handlers.UIHandler())
@@ -546,12 +551,31 @@ func makeCapabilitiesHandler(writeMode bool, features FeatureFlags, repo store.C
 	}
 }
 
+func moduleFeatureGate(repo store.ClusterRepo, fallback map[string]bool) func(string) func(http.Handler) http.Handler {
+	return func(feature string) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if handlers.ModuleFeatureMap(r.Context(), repo, fallback)[feature] {
+					next.ServeHTTP(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
+					"error":   "module disabled",
+					"feature": feature,
+				})
+			})
+		}
+	}
+}
+
 func makeHealthHandler(oidcEnabled bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
 			"status":       "ok",
-			"version":      "0.5.0-5",
+			"version":      "0.5.0-13",
 			"oidc_enabled": oidcEnabled,
 		})
 	}

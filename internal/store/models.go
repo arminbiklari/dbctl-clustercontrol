@@ -376,14 +376,15 @@ func (m ModuleSettings) FeatureMap() map[string]bool {
 // ScheduledTaskDefinition is the persisted configuration for one scheduler probe.
 // Seeded on daemon start; the UI can update enabled/interval_seconds.
 type ScheduledTaskDefinition struct {
-	ProbeKey        string    `json:"probe_key"`
-	DisplayName     string    `json:"display_name"`
-	Description     string    `json:"description"`
-	TaskType        string    `json:"task_type"` // collection | cleanup | report | monitoring
-	Enabled         bool      `json:"enabled"`
-	IntervalSeconds int       `json:"interval_seconds"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ProbeKey           string     `json:"probe_key"`
+	DisplayName        string     `json:"display_name"`
+	Description        string     `json:"description"`
+	TaskType           string     `json:"task_type"` // collection | cleanup | report | monitoring
+	Enabled            bool       `json:"enabled"`
+	IntervalSeconds    int        `json:"interval_seconds"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+	TriggerRequestedAt *time.Time `json:"trigger_requested_at,omitempty"`
 	// Enriched at read time — not persisted.
 	LastRun   *ScheduledRun `json:"last_run,omitempty"`
 	NextRunAt *time.Time    `json:"next_run_at,omitempty"`

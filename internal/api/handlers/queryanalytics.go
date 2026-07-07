@@ -288,6 +288,8 @@ func parseTimeRange(s string) time.Duration {
 		return 12 * time.Hour
 	case "7d":
 		return 7 * 24 * time.Hour
+	case "30d":
+		return 30 * 24 * time.Hour
 	default:
 		return 24 * time.Hour
 	}

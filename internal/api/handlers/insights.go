@@ -234,7 +234,8 @@ func (h *InsightHandler) MetricsTimeseries(w http.ResponseWriter, r *http.Reques
 	bucketSec := parseBucket(r, since, until)
 	nodeFilter := r.URL.Query().Get("node")
 
-	metrics, err := h.repo.ListClusterMetricsBuckets(r.Context(), clusterName, since, bucketSec)
+	baselineSince := since.Add(-time.Duration(bucketSec) * time.Second)
+	metrics, err := h.repo.ListClusterMetricsBuckets(r.Context(), clusterName, baselineSince, bucketSec)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -244,7 +245,7 @@ func (h *InsightHandler) MetricsTimeseries(w http.ResponseWriter, r *http.Reques
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	innodb, err := h.repo.ListClusterInnoDBBuckets(r.Context(), clusterName, since, bucketSec)
+	innodb, err := h.repo.ListClusterInnoDBBuckets(r.Context(), clusterName, baselineSince, bucketSec)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -599,9 +600,6 @@ type bucketAgg struct {
 
 func bucketFor(m map[int64]*bucketAgg, ts, since time.Time, bucketSec int) *bucketAgg {
 	idx := int64(math.Floor(ts.Sub(since).Seconds() / float64(bucketSec)))
-	if idx < 0 {
-		idx = 0
-	}
 	if b := m[idx]; b != nil {
 		return b
 	}
@@ -734,7 +732,7 @@ func resolvePresetWindow(r *http.Request) (string, time.Time, time.Time) {
 		rangeKey = r.URL.Query().Get("time_range")
 	}
 	switch rangeKey {
-	case "1h", "3h", "12h", "24h", "7d":
+	case "1h", "3h", "12h", "24h", "7d", "30d":
 	default:
 		rangeKey = "24h"
 	}

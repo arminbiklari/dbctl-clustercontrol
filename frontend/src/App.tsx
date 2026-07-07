@@ -61,7 +61,7 @@ const queryClient = new QueryClient({
 });
 
 // ─── Access denied placeholder ───────────────────────────────────────────────
-function AccessDenied({ required }: { required: Role }) {
+function AccessDenied({ required }: { required: string }) {
   return (
     <div className="flex items-center justify-center h-full">
       <div className="text-center">
@@ -94,19 +94,27 @@ function ClusterJobs() {
 }
 function ClusterInsights() {
   const { cluster } = useParams();
+  const features = useCapabilitiesStore((s) => s.features);
+  if (!features.observability) return <AccessDenied required="observability module" />;
   return <InsightDashboard cluster={cluster!} />;
 }
 function ClusterReports() {
   const { cluster } = useParams();
+  const features = useCapabilitiesStore((s) => s.features);
+  if (!features.observability) return <AccessDenied required="observability module" />;
   return <ReportsPanel cluster={cluster!} />;
 }
 function ClusterIncidents() {
   const { cluster } = useParams();
+  const features = useCapabilitiesStore((s) => s.features);
+  if (!features.incidents) return <AccessDenied required="incidents module" />;
   return <IncidentsPanel cluster={cluster!} />;
 }
 function ClusterAlerting() {
   const { cluster } = useParams();
   const { user } = useAuthStore();
+  const features = useCapabilitiesStore((s) => s.features);
+  if (!features.alerting) return <AccessDenied required="alerting module" />;
   if (!hasRole(user?.role, 'viewer')) return <AccessDenied required="viewer" />;
   return <AlertingPanel cluster={cluster!} />;
 }
@@ -134,6 +142,8 @@ function ClusterQuery() {
   const { cluster } = useParams();
   const { user } = useAuthStore();
   const [searchParams] = useSearchParams();
+  const writeMode = useCapabilitiesStore((s) => s.writeMode);
+  if (!writeMode) return <AccessDenied required="write mode" />;
   if (!hasRole(user?.role, 'dba')) return <AccessDenied required="dba" />;
   return <QueryExecutor cluster={cluster!} initialHostname={searchParams.get('hostname') ?? undefined} />;
 }
@@ -181,7 +191,7 @@ const clusterNavGroups = (cluster: string): ClusterNavGroup[] => [
       { label: 'Statistics', path: `/${cluster}/insights`, minRole: 'viewer', icon: BarChart3, feature: 'observability' },
       { label: 'Advisor', path: `/${cluster}/advisor`, minRole: 'dba', icon: Activity },
       { label: 'Alerting', path: `/${cluster}/alerting`, minRole: 'viewer', icon: Bell, feature: 'alerting' },
-      { label: 'Reports', path: `/${cluster}/reports`, minRole: 'viewer', icon: FileClock, feature: 'alerting' },
+      { label: 'Reports', path: `/${cluster}/reports`, minRole: 'viewer', icon: FileClock, feature: 'observability' },
       { label: 'Incidents', path: `/${cluster}/incidents`, minRole: 'viewer', icon: Shield, feature: 'incidents' },
     ],
   },
@@ -195,7 +205,7 @@ const clusterNavGroups = (cluster: string): ClusterNavGroup[] => [
       { label: 'Schema', path: `/${cluster}/schema`, minRole: 'viewer', icon: Database },
       { label: 'Processlist', path: `/${cluster}/processlist`, minRole: 'operator', icon: ClipboardList },
       { label: 'Variables', path: `/${cluster}/variables`, minRole: 'dba', icon: TerminalSquare },
-      { label: 'Query', path: `/${cluster}/query`, minRole: 'dba', icon: SearchCode },
+      { label: 'Query', path: `/${cluster}/query`, minRole: 'dba', icon: SearchCode, hideInReadOnly: true },
     ],
   },
   {
