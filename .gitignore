@@ -30,6 +30,8 @@ coverage.out
 tls/
 
 # ── Local assistant/workspace state (user-specific) ───────────────────────────
+.claude/
+CLAUDE.md
 .claud?/
 CLAUD?.md
 .code?/
