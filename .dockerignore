@@ -24,12 +24,19 @@ tls/
 
 # ── Local dev / personal ──
 /restart-backend.sh
-.claude/
+.claud?/
+CLAUD?.md
+.code?/
+AGENT?.md
+.agent?/
+skills-lock.json
+graphify-out/
 .idea/
 .vscode/
 *.swp
 *.swo
 .DS_Store
+skills-lock.json
 
 # ── Build artifacts ──
 /dbctl

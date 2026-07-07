@@ -13,8 +13,8 @@ import (
 // Status holds the parsed output of SHOW REPLICA STATUS / SHOW SLAVE STATUS.
 type Status struct {
 	IsRunning           bool   `json:"IsRunning"`
-	IORunning           string `json:"IORunning"`   // "Yes" | "No" | "Connecting"
-	SQLRunning          string `json:"SQLRunning"`  // "Yes" | "No"
+	IORunning           string `json:"IORunning"`  // "Yes" | "No" | "Connecting"
+	SQLRunning          string `json:"SQLRunning"` // "Yes" | "No"
 	SourceHost          string `json:"SourceHost"`
 	SourcePort          int    `json:"SourcePort"`
 	SecondsBehindSource int64  `json:"SecondsBehindSource"` // -1 = NULL (not connected)
@@ -222,7 +222,7 @@ func scanReplicaStatus(rows *sql.Rows) (*Status, error) {
 	idx := colMap(cols)
 	str := func(name string) string { return colStr(vals, idx, name) }
 	i64 := func(name string) int64 { return colI64(vals, idx, name) }
-	i   := func(name string) int   { return int(i64(name)) }
+	i := func(name string) int { return int(i64(name)) }
 
 	// Support both 5.7 (Master_*) and 8.0 (Source_*) column names.
 	ioRunning := first(str("Replica_IO_Running"), str("Slave_IO_Running"))
@@ -293,6 +293,9 @@ func colI64(vals []interface{}, idx map[string]int, name string) int64 {
 	case int64:
 		return v
 	case uint64:
+		if v > uint64(1<<63-1) {
+			return -1
+		}
 		return int64(v)
 	case []byte:
 		var n int64

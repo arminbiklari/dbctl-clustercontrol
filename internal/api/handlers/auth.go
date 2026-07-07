@@ -189,7 +189,7 @@ func (h *AuthHandler) tokenResponse(t *auth.Tokens) tokenResponse {
 // cookie on cross-site requests, mitigating CSRF; HttpOnly keeps it out of
 // reach of JavaScript/XSS; Secure restricts it to HTTPS.
 func (h *AuthHandler) setRefreshCookie(w http.ResponseWriter, r *http.Request, value string, expires time.Time) {
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure follows original scheme/proxy; dev HTTP intentionally supported.
 		Name:     refreshCookieName,
 		Value:    value,
 		Path:     refreshCookiePath,
@@ -202,7 +202,7 @@ func (h *AuthHandler) setRefreshCookie(w http.ResponseWriter, r *http.Request, v
 }
 
 func (h *AuthHandler) clearRefreshCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure follows original scheme/proxy; dev HTTP intentionally supported.
 		Name:     refreshCookieName,
 		Value:    "",
 		Path:     refreshCookiePath,

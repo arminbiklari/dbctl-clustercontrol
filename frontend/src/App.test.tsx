@@ -34,8 +34,8 @@ const useAuthStoreMock = Object.assign(() => authState, {
 vi.mock('./stores/auth', () => ({ useAuthStore: useAuthStoreMock }));
 
 vi.mock('./stores/capabilities', () => ({
-  useCapabilitiesStore: (sel: (s: { writeMode: boolean; loaded: boolean }) => unknown) =>
-    sel({ writeMode: true, loaded: true }),
+  useCapabilitiesStore: (sel: (s: { writeMode: boolean; loaded: boolean; features: Record<string, boolean> }) => unknown) =>
+    sel({ writeMode: true, loaded: true, features: { observability: true, alerting: true, incidents: true } }),
 }));
 
 vi.mock('./stores/cluster', () => ({

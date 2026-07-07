@@ -42,6 +42,7 @@ type ClusterRepo interface {
 
 	InsertSlowQuerySnapshot(ctx context.Context, s *SlowQuerySnapshot) error
 	ListSlowQuerySnapshots(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*SlowQuerySnapshot, error)
+	ListTopSlowQueryInsights(ctx context.Context, clusterName string, since time.Time, limit int, schemas []string) ([]*SlowQueryInsight, error)
 	DeleteSlowQuerySnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 
 	InsertTableStatSnapshots(ctx context.Context, snaps []*TableStatSnapshot) error
@@ -57,8 +58,10 @@ type ClusterRepo interface {
 
 	InsertNodeStatusSamples(ctx context.Context, samples []*NodeStatusSample) error
 	LatestNodeStatusSamples(ctx context.Context, clusterName string) ([]*NodeStatusSample, error)
+	ListClusterNodeStatusSamplesRange(ctx context.Context, clusterName string, since time.Time) ([]*NodeStatusSample, error)
 	InsertMetricsSamples(ctx context.Context, samples []*MetricsSample) error
 	LatestMetricsSamples(ctx context.Context, clusterName string) ([]*MetricsSample, error)
+	ListClusterMetricsSamplesRange(ctx context.Context, clusterName string, since time.Time) ([]*MetricsSample, error)
 	DeleteNodeStatusSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	DeleteMetricsSamplesBefore(ctx context.Context, cutoff time.Time) (int64, error)
 
@@ -91,12 +94,17 @@ type ClusterRepo interface {
 	// probe, read by the HTTP SERVER. Range readers feed the detection engine.
 	UpsertAnomalyEvent(ctx context.Context, e *AnomalyEvent) error
 	ResolveAnomalyEventsExcept(ctx context.Context, clusterName, nodeHostname string, keep []string) error
+	ResolveClusterAnomalyEventsForMissingNodes(ctx context.Context, clusterName string, activeHostnames []string) (int64, error)
 	SetAnomalyAssessmentForNode(ctx context.Context, clusterName, nodeHostname, assessment, model string, at time.Time) error
 	ListAnomalyEvents(ctx context.Context, clusterName, nodeHostname string, since time.Time, activeOnly bool) ([]*AnomalyEvent, error)
+	ListClusterAnomalyEvents(ctx context.Context, clusterName string, since time.Time, activeOnly bool, severity string, limit int) ([]*AnomalyEvent, error)
 	DeleteAnomalyEventsBefore(ctx context.Context, cutoff time.Time) (int64, error)
 	ListMetricsSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*MetricsSample, error)
 	ListNodeStatusSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*NodeStatusSample, error)
 	ListInnoDBSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*InnoDBSample, error)
+	ListClusterMetricsBuckets(ctx context.Context, clusterName string, since time.Time, bucketSeconds int) ([]*MetricsSample, error)
+	ListClusterNodeStatusBuckets(ctx context.Context, clusterName string, since time.Time, bucketSeconds int) ([]*NodeStatusSample, error)
+	ListClusterInnoDBBuckets(ctx context.Context, clusterName string, since time.Time, bucketSeconds int) ([]*InnoDBSample, error)
 	ListMetricsHourly(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*MetricsHourlyBucket, error)
 
 	// Binlog checkpoints: master GTID state snapshots written by the
@@ -110,6 +118,23 @@ type ClusterRepo interface {
 	// Cross-process task trigger: HTTP SERVER requests, SCHEDULER claims.
 	RequestTaskTrigger(ctx context.Context, key string) error
 	ClaimTriggeredTasks(ctx context.Context) ([]string, error)
+
+	// Alerting beta: rules, events, contact points and delivery history.
+	ListAlertContactPoints(ctx context.Context) ([]*AlertContactPoint, error)
+	GetAlertContactPoint(ctx context.Context, id uuid.UUID) (*AlertContactPoint, error)
+	UpsertAlertContactPoint(ctx context.Context, cp *AlertContactPoint) error
+	DeleteAlertContactPoint(ctx context.Context, id uuid.UUID) error
+	ListAlertRules(ctx context.Context, clusterName string, enabledOnly bool) ([]*AlertRule, error)
+	GetAlertRule(ctx context.Context, id uuid.UUID) (*AlertRule, error)
+	UpsertAlertRule(ctx context.Context, rule *AlertRule) error
+	DeleteAlertRule(ctx context.Context, clusterName string, id uuid.UUID) error
+	UpsertAlertEvent(ctx context.Context, event *AlertEvent) (*AlertEvent, bool, error)
+	ResolveAlertEvent(ctx context.Context, ruleID uuid.UUID, dedupeKey string) error
+	ListAlertEvents(ctx context.Context, clusterName string, activeOnly bool, limit int) ([]*AlertEvent, error)
+	InsertAlertNotification(ctx context.Context, n *AlertNotification) error
+	ListAlertNotifications(ctx context.Context, clusterName string, limit int) ([]*AlertNotification, error)
+	HasAlertNotification(ctx context.Context, eventID uuid.UUID) (bool, error)
+	AggregateSlowQueryAlertMetrics(ctx context.Context, clusterName string, since time.Time, schemas []string) (map[string]float64, error)
 
 	// TaskRepo covers the scheduler's task definitions, the new probe sample
 	// tables, reports, and the flat-table prunes (see task_repo.go).
@@ -195,7 +220,7 @@ func (r *pgClusterRepo) Create(ctx context.Context, in *CreateClusterInput) (*Cl
 	pgID, err := r.q.CreateCluster(ctx, storedb.CreateClusterParams{
 		Name:            in.Name,
 		InstanceName:    in.InstanceName,
-		MysqlPort:       int32(mysqlPort),
+		MysqlPort:       int32(mysqlPort), // #nosec G115 -- MySQL port is validated before persistence.
 		ReplicationUser: replUser,
 		ManagementUser:  in.ManagementUser,
 		MonitorUser:     in.MonitorUser,
@@ -251,7 +276,7 @@ func (r *pgClusterRepo) Update(ctx context.Context, name string, in *UpdateClust
 
 	if err := r.q.UpdateCluster(ctx, storedb.UpdateClusterParams{
 		InstanceName:    c.InstanceName,
-		MysqlPort:       int32(c.MySQLPort),
+		MysqlPort:       int32(c.MySQLPort), // #nosec G115 -- MySQL port is validated before persistence.
 		ReplicationUser: c.ReplicationUser,
 		ManagementUser:  c.ManagementUser,
 		MonitorUser:     c.MonitorUser,
@@ -317,9 +342,9 @@ func (r *pgClusterRepo) AddNode(ctx context.Context, clusterID uuid.UUID, in *No
 		ClusterID:            pgtype.UUID{Bytes: clusterID, Valid: true},
 		Hostname:             in.Hostname,
 		Host:                 in.Host,
-		Port:                 int32(port),
-		SshPort:              int32(sshPort),
-		ProxysqlReaderWeight: int32(weight),
+		Port:                 int32(port),    // #nosec G115 -- port is validated before persistence.
+		SshPort:              int32(sshPort), // #nosec G115 -- port is validated before persistence.
+		ProxysqlReaderWeight: int32(weight),  // #nosec G115 -- UI/API bounds this weight.
 		IsBackupNode:         in.IsBackupNode,
 		IsDataNode:           in.IsDataNode,
 	})
@@ -340,9 +365,9 @@ func (r *pgClusterRepo) AddNode(ctx context.Context, clusterID uuid.UUID, in *No
 func (r *pgClusterRepo) UpdateNode(ctx context.Context, clusterID uuid.UUID, hostname string, in *NodeInput) (*Node, error) {
 	n, err := r.q.UpdateNode(ctx, storedb.UpdateNodeParams{
 		Host:                 in.Host,
-		Port:                 int32(in.Port),
-		SshPort:              int32(in.SSHPort),
-		ProxysqlReaderWeight: int32(in.ProxySQLReaderWeight),
+		Port:                 int32(in.Port),                 // #nosec G115 -- port is validated before persistence.
+		SshPort:              int32(in.SSHPort),              // #nosec G115 -- port is validated before persistence.
+		ProxysqlReaderWeight: int32(in.ProxySQLReaderWeight), // #nosec G115 -- UI/API bounds this weight.
 		IsBackupNode:         in.IsBackupNode,
 		IsDataNode:           in.IsDataNode,
 		ClusterID:            pgtype.UUID{Bytes: clusterID, Valid: true},
@@ -438,7 +463,7 @@ func (r *pgClusterRepo) ListVariableChanges(ctx context.Context, clusterName, no
 	rows, err := r.q.ListVariableChanges(ctx, storedb.ListVariableChangesParams{
 		ClusterName:  clusterName,
 		NodeHostname: nodeHostname,
-		Limit:        int32(limit),
+		Limit:        int32(limit), // #nosec G115 -- query limit is clamped by API callers.
 	})
 	if err != nil {
 		return nil, err
@@ -504,6 +529,114 @@ func (r *pgClusterRepo) DeleteSlowQuerySnapshotsBefore(ctx context.Context, cuto
 	return n, err
 }
 
+// ListTopSlowQueryInsights returns latest persisted slow-query digest rows,
+// ranked by worst observed latency. It never queries MySQL live.
+func (r *pgClusterRepo) ListTopSlowQueryInsights(ctx context.Context, clusterName string, since time.Time, limit int, schemas []string) ([]*SlowQueryInsight, error) {
+	if limit <= 0 {
+		limit = 5
+	}
+	if len(schemas) == 0 {
+		schemas = nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		WITH latest AS (
+			SELECT DISTINCT ON (digest, node_hostname)
+				cluster_name, node_hostname, snapshot_at, digest, schema_name, query_sample,
+				exec_count, total_latency_ms, avg_latency_ms, max_latency_ms,
+				avg_rows_examined, avg_rows_sent, sum_no_index_used, sum_no_good_index_used
+			FROM slow_query_snapshots
+		WHERE cluster_name = $1
+		  AND snapshot_at >= $2
+		  AND ($4::text[] IS NULL OR schema_name = ANY($4))
+		  AND COALESCE(total_latency_ms, 0) >= 0
+		  AND COALESCE(avg_latency_ms, 0) >= 0
+		  AND COALESCE(max_latency_ms, 0) >= 0
+		  AND COALESCE(total_latency_ms, 0) < 1000000000
+		  AND COALESCE(avg_latency_ms, 0) < 1000000000
+		  AND COALESCE(max_latency_ms, 0) < 1000000000
+		ORDER BY digest, node_hostname, snapshot_at DESC
+		)
+		SELECT cluster_name, node_hostname, snapshot_at, digest, schema_name, query_sample,
+		       exec_count, total_latency_ms, avg_latency_ms, max_latency_ms,
+		       avg_rows_examined, avg_rows_sent, sum_no_index_used, sum_no_good_index_used
+		FROM latest
+		ORDER BY COALESCE(max_latency_ms, avg_latency_ms, total_latency_ms, 0) DESC,
+		         COALESCE(exec_count, 0) DESC
+		LIMIT $3`, clusterName, since, limit, schemas)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*SlowQueryInsight, 0)
+	for rows.Next() {
+		var row slowQueryInsightRow
+		if err := rows.Scan(
+			&row.ClusterName, &row.NodeHostname, &row.SnapshotAt, &row.Digest,
+			&row.SchemaName, &row.QuerySample, &row.ExecCount, &row.TotalLatencyMs,
+			&row.AvgLatencyMs, &row.MaxLatencyMs, &row.AvgRowsExamined, &row.AvgRowsSent,
+			&row.SumNoIndexUsed, &row.SumNoGoodIndexUsed,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, slowQueryInsightFromRow(row))
+	}
+	return out, rows.Err()
+}
+
+// GetTableGrowthInsightCoverage returns enough metadata for a useful empty
+// state without requiring the UI to know table_stat internals.
+func (r *pgClusterRepo) GetTableGrowthInsightCoverage(ctx context.Context, clusterName string, since time.Time) (*TableGrowthInsightCoverage, error) {
+	rows, err := r.pool.Query(ctx, `
+		WITH stat AS (
+			SELECT
+				count(*) AS sample_count,
+				count(DISTINCT concat_ws('|', node_hostname, schema_name, table_name)) AS table_count,
+				max(captured_at) AS last_sample_at
+			FROM table_stat_snapshots
+			WHERE cluster_name = $1
+			  AND captured_at >= $2
+		),
+		last_run AS (
+			SELECT finished_at, rows_written
+			FROM scheduled_job_runs
+			WHERE probe_key = 'table_stat'
+			ORDER BY started_at DESC
+			LIMIT 1
+		)
+		SELECT stat.sample_count, stat.table_count, stat.last_sample_at,
+		       last_run.finished_at, last_run.rows_written
+		FROM stat
+		LEFT JOIN last_run ON true`, clusterName, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return &TableGrowthInsightCoverage{}, rows.Err()
+	}
+	var sampleCount, tableCount int64
+	var lastSampleAt, lastProbeAt pgtype.Timestamptz
+	var latestRunRows pgtype.Int8
+	if err := rows.Scan(&sampleCount, &tableCount, &lastSampleAt, &lastProbeAt, &latestRunRows); err != nil {
+		return nil, err
+	}
+	out := &TableGrowthInsightCoverage{
+		SampleCount: sampleCount,
+		TableCount:  tableCount,
+	}
+	if lastSampleAt.Valid {
+		out.LastSampleAt = &lastSampleAt.Time
+	}
+	if lastProbeAt.Valid {
+		out.LastProbeAt = &lastProbeAt.Time
+	}
+	if latestRunRows.Valid {
+		out.LatestRunRows = &latestRunRows.Int64
+	}
+	return out, rows.Err()
+}
+
 // ── Table Stat Snapshots ──────────────────────────────────────────────────────
 
 // ptrAny unwraps a nullable pointer for COPY: nil → SQL NULL, else the value.
@@ -556,6 +689,73 @@ func (r *pgClusterRepo) ListTableStatSnapshots(ctx context.Context, clusterName,
 
 func (r *pgClusterRepo) DeleteTableStatSnapshotsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
 	return r.q.DeleteTableStatSnapshotsBefore(ctx, pgtype.Timestamptz{Time: cutoff, Valid: true})
+}
+
+// ListTableGrowthInsights returns top table-size deltas using earliest/latest
+// persisted table_stat samples in the requested window.
+func (r *pgClusterRepo) ListTableGrowthInsights(ctx context.Context, clusterName string, since time.Time, limit int, schemas []string) ([]*TableGrowthInsight, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	if len(schemas) == 0 {
+		schemas = nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		WITH first_sample AS (
+			SELECT DISTINCT ON (cluster_name, node_hostname, schema_name, table_name)
+				cluster_name, node_hostname, schema_name, table_name, captured_at,
+				COALESCE(data_length, 0) + COALESCE(index_length, 0) AS total_bytes,
+				row_count
+			FROM table_stat_snapshots
+			WHERE cluster_name = $1
+			  AND captured_at >= $2
+			  AND ($4::text[] IS NULL OR schema_name = ANY($4))
+			ORDER BY cluster_name, node_hostname, schema_name, table_name, captured_at ASC
+		),
+		last_sample AS (
+			SELECT DISTINCT ON (cluster_name, node_hostname, schema_name, table_name)
+				cluster_name, node_hostname, schema_name, table_name, captured_at,
+				COALESCE(data_length, 0) + COALESCE(index_length, 0) AS total_bytes,
+				row_count
+			FROM table_stat_snapshots
+			WHERE cluster_name = $1
+			  AND captured_at >= $2
+			  AND ($4::text[] IS NULL OR schema_name = ANY($4))
+			ORDER BY cluster_name, node_hostname, schema_name, table_name, captured_at DESC
+		)
+		SELECT l.cluster_name, l.node_hostname, l.schema_name, l.table_name,
+		       f.captured_at, l.captured_at,
+		       f.total_bytes, l.total_bytes, l.total_bytes - f.total_bytes,
+		       f.row_count, l.row_count,
+		       CASE
+		           WHEN f.row_count IS NULL OR l.row_count IS NULL THEN NULL
+		           ELSE l.row_count - f.row_count
+		       END AS growth_rows
+		FROM last_sample l
+		JOIN first_sample f USING (cluster_name, node_hostname, schema_name, table_name)
+		WHERE l.captured_at > f.captured_at
+		  AND l.total_bytes > f.total_bytes
+		ORDER BY (l.total_bytes - f.total_bytes) DESC
+		LIMIT $3`, clusterName, since, limit, schemas)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*TableGrowthInsight, 0)
+	for rows.Next() {
+		var row tableGrowthInsightRow
+		if err := rows.Scan(
+			&row.ClusterName, &row.NodeHostname, &row.SchemaName, &row.TableName,
+			&row.FirstSeenAt, &row.LastSeenAt,
+			&row.FirstBytes, &row.LastBytes, &row.GrowthBytes,
+			&row.FirstRows, &row.LastRows, &row.GrowthRows,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, tableGrowthInsightFromRow(row))
+	}
+	return out, rows.Err()
 }
 
 // ── Index Usage Snapshots ─────────────────────────────────────────────────────
@@ -621,11 +821,16 @@ func (r *pgClusterRepo) GetAppSettings(ctx context.Context) (*AppSettings, error
 		PMMAnalyzerEnabled: row.PmmAnalyzerEnabled,
 		PMMLookbackDays:    int(row.PmmLookbackDays),
 		AnalyzerDisabled:   splitCSV(row.AnalyzerDisabled),
+		ModuleSettings:     row.ModuleSettings,
 	}
 	return s, nil
 }
 
 func (r *pgClusterRepo) UpsertAppSettings(ctx context.Context, s *AppSettings) error {
+	moduleSettings := s.ModuleSettings
+	if len(moduleSettings) == 0 {
+		moduleSettings = []byte("{}")
+	}
 	return r.q.UpsertAppSettings(ctx, storedb.UpsertAppSettingsParams{
 		PmmEnabled:         s.PMMEnabled,
 		PmmAddress:         s.PMMAddress,
@@ -633,8 +838,9 @@ func (r *pgClusterRepo) UpsertAppSettings(ctx context.Context, s *AppSettings) e
 		PmmPasswordEnc:     s.PMMPasswordEnc,
 		PmmTlsSkipVerify:   s.PMMTLSSkipVerify,
 		PmmAnalyzerEnabled: s.PMMAnalyzerEnabled,
-		PmmLookbackDays:    int32(s.LookbackDays()),
+		PmmLookbackDays:    int32(s.LookbackDays()), // #nosec G115 -- settings validation bounds lookback days.
 		AnalyzerDisabled:   strings.Join(s.AnalyzerDisabled, ","),
+		ModuleSettings:     moduleSettings,
 	})
 }
 
@@ -703,7 +909,7 @@ func (r *pgClusterRepo) AppendJobStep(ctx context.Context, jobID string, stepNum
 	}
 	return r.q.AppendJobStep(ctx, storedb.AppendJobStepParams{
 		JobID:      jobID,
-		StepNumber: int32(stepNumber),
+		StepNumber: int32(stepNumber), // #nosec G115 -- scheduler step numbers are small ordered counters.
 		Name:       stepName,
 		Target:     target,
 		Status:     status,
@@ -713,7 +919,7 @@ func (r *pgClusterRepo) AppendJobStep(ctx context.Context, jobID string, stepNum
 }
 
 func (r *pgClusterRepo) LoadJobs(ctx context.Context, limit int) ([]*JobRow, error) {
-	rows, err := r.q.LoadJobs(ctx, int32(limit))
+	rows, err := r.q.LoadJobs(ctx, int32(limit)) // #nosec G115 -- persisted job loader limit is clamped by callers.
 	if err != nil {
 		return nil, err
 	}
@@ -917,6 +1123,63 @@ func nodeFromHostnameRow(row storedb.GetNodeByHostnameRow) *Node {
 	}
 }
 
+type slowQueryInsightRow struct {
+	ClusterName        string
+	NodeHostname       string
+	SnapshotAt         pgtype.Timestamptz
+	Digest             string
+	SchemaName         pgtype.Text
+	QuerySample        pgtype.Text
+	ExecCount          pgtype.Int8
+	TotalLatencyMs     pgtype.Float8
+	AvgLatencyMs       pgtype.Float8
+	MaxLatencyMs       pgtype.Float8
+	AvgRowsExamined    pgtype.Float8
+	AvgRowsSent        pgtype.Float8
+	SumNoIndexUsed     pgtype.Int8
+	SumNoGoodIndexUsed pgtype.Int8
+}
+
+func slowQueryInsightFromRow(row slowQueryInsightRow) *SlowQueryInsight {
+	s := &SlowQueryInsight{
+		ClusterName:  row.ClusterName,
+		NodeHostname: row.NodeHostname,
+		SnapshotAt:   row.SnapshotAt.Time,
+		Digest:       row.Digest,
+	}
+	if row.SchemaName.Valid {
+		s.SchemaName = &row.SchemaName.String
+	}
+	if row.QuerySample.Valid {
+		s.QuerySample = &row.QuerySample.String
+	}
+	if row.ExecCount.Valid {
+		s.ExecCount = &row.ExecCount.Int64
+	}
+	if row.TotalLatencyMs.Valid {
+		s.TotalLatencyMs = &row.TotalLatencyMs.Float64
+	}
+	if row.AvgLatencyMs.Valid {
+		s.AvgLatencyMs = &row.AvgLatencyMs.Float64
+	}
+	if row.MaxLatencyMs.Valid {
+		s.MaxLatencyMs = &row.MaxLatencyMs.Float64
+	}
+	if row.AvgRowsExamined.Valid {
+		s.AvgRowsExamined = &row.AvgRowsExamined.Float64
+	}
+	if row.AvgRowsSent.Valid {
+		s.AvgRowsSent = &row.AvgRowsSent.Float64
+	}
+	if row.SumNoIndexUsed.Valid {
+		s.SumNoIndexUsed = &row.SumNoIndexUsed.Int64
+	}
+	if row.SumNoGoodIndexUsed.Valid {
+		s.SumNoGoodIndexUsed = &row.SumNoGoodIndexUsed.Int64
+	}
+	return s
+}
+
 func slowQueryFromRow(row storedb.ListSlowQuerySnapshotsRow) *SlowQuerySnapshot {
 	s := &SlowQuerySnapshot{
 		ID:           row.ID,
@@ -956,6 +1219,45 @@ func slowQueryFromRow(row storedb.ListSlowQuerySnapshotsRow) *SlowQuerySnapshot 
 		s.SumNoGoodIndexUsed = &row.SumNoGoodIndexUsed.Int64
 	}
 	return s
+}
+
+type tableGrowthInsightRow struct {
+	ClusterName  string
+	NodeHostname string
+	SchemaName   string
+	TableName    string
+	FirstSeenAt  pgtype.Timestamptz
+	LastSeenAt   pgtype.Timestamptz
+	FirstBytes   int64
+	LastBytes    int64
+	GrowthBytes  int64
+	FirstRows    pgtype.Int8
+	LastRows     pgtype.Int8
+	GrowthRows   pgtype.Int8
+}
+
+func tableGrowthInsightFromRow(row tableGrowthInsightRow) *TableGrowthInsight {
+	g := &TableGrowthInsight{
+		ClusterName:  row.ClusterName,
+		NodeHostname: row.NodeHostname,
+		SchemaName:   row.SchemaName,
+		TableName:    row.TableName,
+		FirstSeenAt:  row.FirstSeenAt.Time,
+		LastSeenAt:   row.LastSeenAt.Time,
+		FirstBytes:   row.FirstBytes,
+		LastBytes:    row.LastBytes,
+		GrowthBytes:  row.GrowthBytes,
+	}
+	if row.FirstRows.Valid {
+		g.FirstRows = &row.FirstRows.Int64
+	}
+	if row.LastRows.Valid {
+		g.LastRows = &row.LastRows.Int64
+	}
+	if row.GrowthRows.Valid {
+		g.GrowthRows = &row.GrowthRows.Int64
+	}
+	return g
 }
 
 func tableStatFromRow(row storedb.ListTableStatSnapshotsRow) *TableStatSnapshot {

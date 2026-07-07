@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/alerting"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/scheduler"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
 	"gitlab.ecoex.ir/a.biklari/dbctl/pkg/core/jobs"
@@ -26,13 +28,19 @@ type TaskController interface {
 
 // JobHandler handles /api/v1/jobs/* and /api/v1/reports/* endpoints.
 type JobHandler struct {
-	jobs  *jobs.Manager
-	repo  store.ClusterRepo
-	tasks TaskController // may be nil when the scheduler is disabled
+	jobs   *jobs.Manager
+	repo   store.ClusterRepo
+	tasks  TaskController // may be nil when the scheduler is disabled
+	alerts *alerting.Engine
 }
 
 func NewJobHandler(mgr *jobs.Manager, repo store.ClusterRepo, tasks TaskController) *JobHandler {
 	return &JobHandler{jobs: mgr, repo: repo, tasks: tasks}
+}
+
+func (h *JobHandler) WithAlerts(alerts *alerting.Engine) *JobHandler {
+	h.alerts = alerts
+	return h
 }
 
 // List returns all async jobs newest-first.
@@ -163,6 +171,141 @@ func (h *JobHandler) GetReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondOK(w, rep)
+}
+
+// ListClusterReports returns generated reports for one cluster, newest first.
+func (h *JobHandler) ListClusterReports(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	reports, err := h.repo.ListReports(r.Context(), clusterName, queryLimit(r, 100, 1000))
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if reports == nil {
+		reports = []*store.Report{}
+	}
+	respondOK(w, reports)
+}
+
+// GetClusterReport returns one report only when it belongs to the route cluster.
+func (h *JobHandler) GetClusterReport(w http.ResponseWriter, r *http.Request) {
+	clusterName := chi.URLParam(r, "cluster")
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "invalid report id")
+		return
+	}
+	rep, err := h.repo.GetReport(r.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		respondError(w, http.StatusNotFound, "report not found")
+		return
+	}
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if rep.ClusterName != clusterName {
+		respondError(w, http.StatusNotFound, "report not found")
+		return
+	}
+	respondOK(w, rep)
+}
+
+// RunClusterReport generates one rolling-window report for the route cluster.
+// Scheduled monthly_report remains global; this endpoint backs cluster page
+// manual runs so a user never creates reports for clusters outside their ACL.
+func (h *JobHandler) RunClusterReport(w http.ResponseWriter, r *http.Request) {
+	rep, err := scheduler.GenerateClusterReport(r.Context(), h.repo, chi.URLParam(r, "cluster"), 30)
+	if errors.Is(err, store.ErrNotFound) {
+		respondError(w, http.StatusNotFound, "cluster not found")
+		return
+	}
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	respondOK(w, rep)
+}
+
+type incidentResponse struct {
+	ID              int64    `json:"id"`
+	ClusterName     string   `json:"cluster_name"`
+	NodeHostname    string   `json:"node_hostname"`
+	Metric          string   `json:"metric"`
+	Kind            string   `json:"kind"`
+	Severity        string   `json:"severity"`
+	Score           float64  `json:"score"`
+	Observed        *float64 `json:"observed,omitempty"`
+	Baseline        *float64 `json:"baseline,omitempty"`
+	Unit            string   `json:"unit,omitempty"`
+	Description     string   `json:"description"`
+	StartedAt       string   `json:"started_at"`
+	LastSeenAt      string   `json:"last_seen_at"`
+	ResolvedAt      string   `json:"resolved_at,omitempty"`
+	Active          bool     `json:"active"`
+	Assessment      string   `json:"assessment,omitempty"`
+	AssessmentModel string   `json:"assessment_model,omitempty"`
+	AssessedAt      string   `json:"assessed_at,omitempty"`
+}
+
+type incidentsEnvelope struct {
+	Incidents []incidentResponse `json:"incidents"`
+}
+
+// ListClusterIncidents returns the anomaly-backed cluster incident timeline.
+func (h *JobHandler) ListClusterIncidents(w http.ResponseWriter, r *http.Request) {
+	since := 7 * 24 * time.Hour
+	if v := r.URL.Query().Get("since"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 && d <= 30*24*time.Hour {
+			since = d
+		}
+	}
+	activeOnly := r.URL.Query().Get("active") == "true"
+	severity := r.URL.Query().Get("severity")
+	switch severity {
+	case "", "critical", "warning", "info":
+	default:
+		respondError(w, http.StatusBadRequest, "invalid severity")
+		return
+	}
+
+	events, err := h.repo.ListClusterAnomalyEvents(
+		r.Context(),
+		chi.URLParam(r, "cluster"),
+		time.Now().Add(-since),
+		activeOnly,
+		severity,
+		queryLimit(r, 100, 500),
+	)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out := make([]incidentResponse, 0, len(events))
+	for _, e := range events {
+		item := incidentResponse{
+			ID: e.ID, ClusterName: e.ClusterName, NodeHostname: e.NodeHostname,
+			Metric: e.Metric, Kind: e.Kind, Severity: e.Severity, Score: e.Score,
+			Observed: e.Observed, Baseline: e.Baseline, Unit: e.Unit, Description: e.Description,
+			StartedAt:  e.StartedAt.UTC().Format(time.RFC3339),
+			LastSeenAt: e.LastSeenAt.UTC().Format(time.RFC3339),
+			Active:     e.ResolvedAt == nil,
+		}
+		if e.ResolvedAt != nil {
+			item.ResolvedAt = e.ResolvedAt.UTC().Format(time.RFC3339)
+		}
+		if e.Assessment != nil {
+			item.Assessment = *e.Assessment
+		}
+		if e.AssessmentModel != nil {
+			item.AssessmentModel = *e.AssessmentModel
+		}
+		if e.AssessedAt != nil {
+			item.AssessedAt = e.AssessedAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, item)
+	}
+	respondOK(w, incidentsEnvelope{Incidents: out})
 }
 
 // DeleteJob permanently removes a single finished job (and its steps) by ID.

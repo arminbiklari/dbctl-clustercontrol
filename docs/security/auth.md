@@ -183,9 +183,9 @@ The generated password is never stored in plaintext. Only the bcrypt hash is per
 | Role         | Description                                                                   |
 | ------------ | ----------------------------------------------------------------------------- |
 | **viewer**   | Read-only access to all accessible clusters                                   |
-| **operator** | viewer + replication control, node actions, MySQL user CRUD, variable tuning  |
+| **operator** | viewer + monitoring task control and low-risk collection triggers             |
 | **dba**      | operator + ad-hoc query execution                                             |
-| **admin**    | dba + cluster CRUD, credential rotation, dbctld user management, app settings |
+| **admin**    | dba + all MySQL write workflows, cluster CRUD, credentials, users, settings   |
 
 
 ### Per-Route Enforcement
@@ -245,23 +245,24 @@ Returns `409 Conflict`. Prevents accidental lockout.
 | Endpoint Group                                                | viewer | operator | dba | admin |
 | ------------------------------------------------------------- | ------ | -------- | --- | ----- |
 | `GET /clusters`, `GET /clusters/{c}`                          | ✓      | ✓        | ✓   | ✓     |
-| `GET /clusters/{c}/status`, `/metrics`, `/binlog`             | ✓      | ✓        | ✓   | ✓     |
+| `GET /clusters/{c}/status`, `/metrics`                        | ✓      | ✓        | ✓   | ✓     |
+| `GET /clusters/{c}/binlog/**`                                 | —      | —        | ✓   | ✓     |
 | `GET /clusters/{c}/nodes/**` (read)                           | ✓      | ✓        | ✓   | ✓     |
 | `GET /clusters/{c}/replication`                               | ✓      | ✓        | ✓   | ✓     |
 | `GET /clusters/{c}/users/**` (read)                           | ✓      | ✓        | ✓   | ✓     |
-| `GET /clusters/{c}/**/advisor`, slow-queries, analytics       | ✓      | ✓        | ✓   | ✓     |
+| `GET /clusters/{c}/**/advisor`                                | —      | —        | ✓   | ✓     |
+| `GET /clusters/{c}/**/slow-queries`, query analytics          | ✓      | ✓        | ✓   | ✓     |
 | `GET /jobs`, `/audit/log`                                     | ✓      | ✓        | ✓   | ✓     |
 | `DELETE /jobs`, `PUT/POST /jobs/scheduled/tasks/**`           | —      | ✓        | ✓   | ✓     |
-| `POST /clusters/{c}/replication/change-master`                | —      | ✓        | ✓   | ✓     |
-| `POST /clusters/{c}/nodes/{n}/replication/stop                | start` | —        | ✓   | ✓     |
-| `POST /clusters/{c}/nodes/{n}/action`                         | —      | ✓        | ✓   | ✓     |
-| `POST /clusters/{c}/nodes/{n}/variables`                      | —      | ✓        | ✓   | ✓     |
-| `POST /clusters/{c}/nodes/{n}/processlist/{id}/kill`          | —      | ✓        | ✓   | ✓     |
-| `POST/DELETE /clusters/{c}/users/**`                          | —      | ✓        | ✓   | ✓     |
+| `POST /clusters/{c}/nodes/{n}/slow-queries/snapshot`          | —      | ✓        | ✓   | ✓     |
+| `POST /clusters/{c}/replication/change-master`                | —      | —        | —   | ✓     |
+| `POST /clusters/{c}/nodes/{n}/replication/stop/start/delay`   | —      | —        | —   | ✓     |
+| `POST /clusters/{c}/nodes/{n}/action`                         | —      | —        | —   | ✓     |
+| `POST /clusters/{c}/nodes/{n}/variables`                      | —      | —        | —   | ✓     |
+| `POST /clusters/{c}/nodes/{n}/processlist/{id}/kill`          | —      | —        | —   | ✓     |
+| `POST/PUT/DELETE /clusters/{c}/users/**`                      | —      | —        | —   | ✓     |
 | `POST /clusters/{c}/nodes/{n}/query`                          | —      | —        | ✓   | ✓     |
 | `POST /clusters`, `PUT /clusters/{c}`, `DELETE /clusters/{c}` | —      | —        | —   | ✓     |
 | `POST/GET/PUT/DELETE /admin/users/**`                         | —      | —        | —   | ✓     |
 | `PUT /clusters/{c}/credentials`                               | —      | —        | —   | ✓     |
 | `PUT /admin/settings/**`                                      | —      | —        | —   | ✓     |
-
-

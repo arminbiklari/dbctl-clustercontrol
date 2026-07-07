@@ -126,7 +126,7 @@ audit:
 # are stripped by the redaction firewall before any payload leaves the process.
 
 ai:
-  enabled: true
+  enabled: false
   # provider selects the wire protocol for your LLM backend:
   #   "openai-compat" (default) — /v1/chat/completions via the OpenAI SDK.
   #     Works with: OpenAI, freellmapi, Ollama's built-in /v1 endpoint.
@@ -145,7 +145,7 @@ ai:
   # base_url: "http://192.168.56.2:11434"
   # api_key may be inline (restricted file only) or via api_key_env (preferred).
   api_key_env: DBCTL_AI_API_KEY
-  model: "deepseek-ai/DeepSeek-V4-Flash"
+  model: "auto"
   # model: "qwen3-vl:8b"
   # Reasoning models spend part of the budget on hidden thinking tokens, so keep
   # this generous or the visible reply gets truncated mid-sentence.

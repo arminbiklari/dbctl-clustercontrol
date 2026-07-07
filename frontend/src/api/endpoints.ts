@@ -4,6 +4,13 @@ import {
   ClusterStatus,
   InstanceStatus,
   ClusterMetrics,
+  InsightOverview,
+  InsightRange,
+  InsightSlowQueriesResponse,
+  InsightGrowthResponse,
+  InsightJobsResponse,
+  AuthInsightResponse,
+  MetricTimeseriesResponse,
   BinlogStatus,
   BinlogEvent,
   BinlogCheckpoint,
@@ -35,11 +42,19 @@ import {
   AIAdviceResponse,
   AIScoreResponse,
   AnomaliesResponse,
+  IncidentsResponse,
   AdvisorSettings,
+  ModuleSettings,
+  MetricDefinition,
   PMMSettings,
   PMMSettingsUpdate,
   QueryAnalyticsResponse,
   QueryTimeseriesResponse,
+  AlertContactPoint,
+  AlertRule,
+  AlertEvent,
+  AlertNotification,
+  AlertRuleTypeDefinition,
 } from '@/types';
 
 // The dbctld API serializes Go structs with PascalCase keys for the live
@@ -113,6 +128,27 @@ export const clustersAPI = {
     return normalizeClusterStatus(raw);
   },
   metrics: (cluster: string) => apiClient.get<ClusterMetrics>(`/clusters/${cluster}/metrics`),
+};
+
+export const insightsAPI = {
+  overview: (cluster: string, range: InsightRange = '24h') =>
+    apiClient.get<InsightOverview>(`/clusters/${cluster}/insights/overview?range=${range}`),
+  metricsTimeseries: (cluster: string, range: InsightRange = '24h', node = 'all') => {
+    const p = new URLSearchParams({ range, node });
+    return apiClient.get<MetricTimeseriesResponse>(`/clusters/${cluster}/metrics/timeseries?${p.toString()}`);
+  },
+  slowQueries: (cluster: string, range: InsightRange = '24h', limit = 5) => {
+    const p = new URLSearchParams({ range, limit: String(limit) });
+    return apiClient.get<InsightSlowQueriesResponse>(`/clusters/${cluster}/insights/slow-queries?${p.toString()}`);
+  },
+  jobs: (cluster: string, limit = 8) =>
+    apiClient.get<InsightJobsResponse>(`/clusters/${cluster}/insights/jobs?limit=${limit}`),
+  growth: (cluster: string, range: InsightRange = '24h', limit = 10) => {
+    const p = new URLSearchParams({ range, limit: String(limit) });
+    return apiClient.get<InsightGrowthResponse>(`/clusters/${cluster}/insights/growth?${p.toString()}`);
+  },
+  auth: (range: InsightRange = '24h') =>
+    apiClient.get<AuthInsightResponse>(`/admin/insights/auth?range=${range}`),
 };
 
 // Nodes API
@@ -313,6 +349,61 @@ export const reportsAPI = {
     return apiClient.get<Report[]>(`/reports?${params.toString()}`);
   },
   get: (id: number) => apiClient.get<Report>(`/reports/${id}`),
+  listCluster: (cluster: string, limit = 100) =>
+    apiClient.get<Report[]>(`/clusters/${cluster}/reports?limit=${limit}`),
+  runCluster: (cluster: string) =>
+    apiClient.post<Report>(`/clusters/${cluster}/reports/run`, {}),
+  getCluster: (cluster: string, id: number) =>
+    apiClient.get<Report>(`/clusters/${cluster}/reports/${id}`),
+};
+
+export const incidentsAPI = {
+  list: (
+    cluster: string,
+    params: { since?: string; active?: boolean; severity?: string; limit?: number } = {}
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.since) qs.append('since', params.since);
+    if (params.active !== undefined) qs.append('active', String(params.active));
+    if (params.severity) qs.append('severity', params.severity);
+    if (params.limit) qs.append('limit', String(params.limit));
+    return apiClient.get<IncidentsResponse>(
+      `/clusters/${cluster}/incidents${qs.toString() ? '?' + qs.toString() : ''}`
+    );
+  },
+};
+
+export const alertingAPI = {
+  catalog: () => apiClient.get<AlertRuleTypeDefinition[]>('/alerting/catalog'),
+  contactPoints: () => apiClient.get<AlertContactPoint[]>('/admin/alerting/contact-points'),
+  ruleContactPoints: () => apiClient.get<AlertContactPoint[]>('/alerting/contact-points'),
+  createContactPoint: (body: {
+    name: string;
+    kind: string;
+    config: Record<string, any>;
+    secret?: string;
+    enabled: boolean;
+  }) => apiClient.post<AlertContactPoint>('/admin/alerting/contact-points', body),
+  updateContactPoint: (id: string, body: {
+    name: string;
+    kind: string;
+    config: Record<string, any>;
+    secret?: string;
+    enabled: boolean;
+  }) => apiClient.put<AlertContactPoint>(`/admin/alerting/contact-points/${id}`, body),
+  deleteContactPoint: (id: string) => apiClient.delete(`/admin/alerting/contact-points/${id}`),
+  testContactPoint: (id: string) => apiClient.post(`/admin/alerting/contact-points/${id}/test`, {}),
+  rules: (cluster: string) => apiClient.get<AlertRule[]>(`/clusters/${cluster}/alert-rules`),
+  createRule: (cluster: string, body: AlertRule) =>
+    apiClient.post<AlertRule>(`/clusters/${cluster}/alert-rules`, body),
+  updateRule: (cluster: string, id: string, body: AlertRule) =>
+    apiClient.put<AlertRule>(`/clusters/${cluster}/alert-rules/${id}`, body),
+  deleteRule: (cluster: string, id: string) =>
+    apiClient.delete(`/clusters/${cluster}/alert-rules/${id}`),
+  events: (cluster: string, active = false, limit = 100) =>
+    apiClient.get<AlertEvent[]>(`/clusters/${cluster}/alerts/events?active=${active}&limit=${limit}`),
+  notifications: (cluster: string, limit = 100) =>
+    apiClient.get<AlertNotification[]>(`/clusters/${cluster}/alerts/notifications?limit=${limit}`),
 };
 
 // ── Teams API ─────────────────────────────────────────────────────────────────
@@ -547,6 +638,13 @@ export const settingsAPI = {
   getAdvisor: () => apiClient.get<AdvisorSettings>(`/admin/settings/advisor`),
   updateAdvisor: (body: AdvisorSettings) =>
     apiClient.put<AdvisorSettings>(`/admin/settings/advisor`, body),
+  getModules: () => apiClient.get<ModuleSettings>(`/admin/settings/modules`),
+  updateModules: (body: ModuleSettings) =>
+    apiClient.put<ModuleSettings>(`/admin/settings/modules`, body),
+};
+
+export const observabilityAPI = {
+  catalog: () => apiClient.get<MetricDefinition[]>(`/observability/catalog`),
 };
 
 // Slow Query API

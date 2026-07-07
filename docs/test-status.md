@@ -393,11 +393,10 @@ Stage 3: Runtime (Alpine)
 
 ### Documentation
 - `README.md` (700+ lines)
-- `DOCKER.md` (deployment guide)
-- `TESTING_GUIDE.md` (31 tests)
-- `.claude/ARCHITECTURE.md` (design doc)
-- `.claude/SECURITY.md` (security guide)
-- `.claude/TESTING.md` (test strategy)
+- `docs/docker.md` (deployment guide)
+- `docs/testing-guide.md` (31 tests)
+- `docs/architecture/overview.md` (design doc)
+- `docs/security/overview.md` (security guide)
 
 ---
 
@@ -431,10 +430,10 @@ docker logs dbctl-app
 
 ### Documentation Files
 - **Usage**: See README.md
-- **Deployment**: See DOCKER.md
-- **Architecture**: See .claude/ARCHITECTURE.md
-- **Security**: See .claude/SECURITY.md
-- **Testing**: See TESTING_GUIDE.md + .claude/TESTING.md
+- **Deployment**: See docs/docker.md
+- **Architecture**: See docs/architecture/overview.md
+- **Security**: See docs/security/overview.md
+- **Testing**: See docs/testing-guide.md
 
 ### Troubleshooting
 See DOCKER.md "Troubleshooting" section for common issues.

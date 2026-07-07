@@ -12,6 +12,7 @@ import (
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/ai"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/alerting"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api/handlers"
 	apimiddleware "gitlab.ecoex.ir/a.biklari/dbctl/internal/api/middleware"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
@@ -56,6 +57,32 @@ type ServerConfig struct {
 	// When false, every non-GET handler that modifies MySQL state returns 403.
 	// Default: true (write operations permitted).
 	WriteMode bool
+
+	Features FeatureFlags
+}
+
+type FeatureFlags struct {
+	Observability bool `json:"observability"`
+	Alerting      bool `json:"alerting"`
+	Incidents     bool `json:"incidents"`
+	Proxy         bool `json:"proxy"`
+	Backups       bool `json:"backups"`
+	NodeLifecycle bool `json:"node_lifecycle"`
+	Agent         bool `json:"agent"`
+	Governance    bool `json:"governance"`
+}
+
+func (f FeatureFlags) Map() map[string]bool {
+	return map[string]bool{
+		"observability":  f.Observability,
+		"alerting":       f.Alerting,
+		"incidents":      f.Incidents,
+		"proxy":          f.Proxy,
+		"backups":        f.Backups,
+		"node_lifecycle": f.NodeLifecycle,
+		"agent":          f.Agent,
+		"governance":     f.Governance,
+	}
 }
 
 // DefaultServerConfig returns sensible defaults.
@@ -68,6 +95,9 @@ func DefaultServerConfig() ServerConfig {
 		RateLimitRPS:   20,
 		RateLimitBurst: 40,
 		WriteMode:      true,
+		Features: FeatureFlags{
+			Observability: true,
+		},
 	}
 }
 
@@ -101,6 +131,8 @@ type Dependencies struct {
 	// AI is the Smart Performance Advisor (phase 2). Nil when ai.enabled is false —
 	// the on-demand /ai-advice route is then not mounted.
 	AI *ai.Advisor
+	// Alerts is the beta alert evaluator/notifier used by alerting handlers.
+	Alerts *alerting.Engine
 }
 
 // Server is the dbctld HTTP server.
@@ -150,10 +182,14 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 	dbaUp := apimiddleware.RBACMiddleware(apimiddleware.RoleDBA, apimiddleware.RoleAdmin)
 	opUp := apimiddleware.RBACMiddleware(apimiddleware.RoleOperator, apimiddleware.RoleDBA, apimiddleware.RoleAdmin)
 
+	var teamAccess apimiddleware.TeamAccessProvider
+	if deps.Teams != nil {
+		teamAccess = deps.Teams
+	}
 	// clusterAccess enforces per-cluster ACL from JWT claims and team grants.
-	clusterAccess := apimiddleware.ClusterAccessMiddleware(deps.Log, deps.Teams)
+	clusterAccess := apimiddleware.ClusterAccessMiddleware(deps.Log, teamAccess)
 	// schemaFilter injects the allowed-schema list for team-restricted users.
-	schemaFilter := apimiddleware.SchemaFilterMiddleware(deps.Teams)
+	schemaFilter := apimiddleware.SchemaFilterMiddleware(teamAccess)
 
 	r.Route("/api/v1", func(r chi.Router) {
 		if deps.AuditLog != nil {
@@ -162,7 +198,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		r.Use(apimiddleware.WriteModeGate(cfg.WriteMode))
 
 		r.Get("/health", makeHealthHandler(deps.OIDC != nil))
-		r.Get("/server/capabilities", makeCapabilitiesHandler(cfg.WriteMode))
+		r.Get("/server/capabilities", makeCapabilitiesHandler(cfg.WriteMode, cfg.Features, deps.Repo))
 
 		// ── Authentication ────────────────────────────────────────────────
 		// login/refresh/logout are public (see middleware isPublicPath); me and
@@ -195,7 +231,6 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 				r.Delete("/{id}", accountH.Delete)
 				r.Post("/{id}/reset-password", accountH.ResetPassword)
 			})
-
 			// ── Team administration (admin only) ──────────────────────────
 			if deps.Teams != nil {
 				teamH := handlers.NewTeamHandler(deps.Teams, deps.Log)
@@ -226,7 +261,7 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		clusterH := handlers.NewClusterHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		metricsH := handlers.NewMetricsHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		binlogH := handlers.NewBinlogHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
-			semiSyncH := handlers.NewSemiSyncHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
+		semiSyncH := handlers.NewSemiSyncHandler(deps.Repo, deps.Factory, deps.Creds, deps.Log)
 		nodeH := handlers.NewNodeHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
 		queryH := handlers.NewQueryHandler(deps.Repo, deps.Factory, deps.Creds, deps.Executor, deps.Log)
 		processlistH := handlers.NewProcessListHandler(deps.Repo, deps.Factory, deps.Jobs, deps.Creds, deps.Log)
@@ -235,11 +270,17 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		advisorH := handlers.NewAdvisorHandler(deps.Repo, deps.Log)
 		aiAdvisorH := handlers.NewAIAdvisorHandler(deps.AI, deps.Repo, deps.Log)
 		queryAnalyticsH := handlers.NewQueryAnalyticsHandler(deps.Repo, deps.Log)
+		observabilityH := handlers.NewObservabilityHandler()
+		insightH := handlers.NewInsightHandler(deps.Repo, deps.Jobs, deps.AuditLog, deps.Log)
+		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo, deps.Tasks).WithAlerts(deps.Alerts)
+		alertingH := handlers.NewAlertingHandler(deps.Repo, deps.Alerts, deps.Cipher, deps.Log)
 
 		// ── Admin (CRUD + credentials) handler ────────────────────────────
 		adminClusterH := handlers.NewClusterAdminHandler(deps.Repo, deps.Factory, deps.Creds, deps.Vault, deps.Log)
 		adminStatusH := handlers.NewAdminStatusHandler(deps.Pool, deps.Vault, deps.Log)
 		settingsH := handlers.NewSettingsHandler(deps.Repo, deps.Cipher, deps.Log)
+
+		r.With(adminOnly).Get("/admin/insights/auth", insightH.AuthMonitoring)
 
 		r.Route("/clusters", func(r chi.Router) {
 			r.Get("/", clusterH.List)
@@ -254,6 +295,11 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 
 				r.Get("/status", clusterH.Status)
 				r.Get("/metrics", metricsH.GetMetrics)
+				r.Get("/metrics/timeseries", insightH.MetricsTimeseries)
+				r.Get("/insights/overview", insightH.Overview)
+				r.Get("/insights/slow-queries", insightH.SlowQueries)
+				r.Get("/insights/jobs", insightH.Jobs)
+				r.Get("/insights/growth", insightH.Growth)
 				r.With(dbaUp).Get("/binlog/status", binlogH.GetBinlogStatus)
 				r.With(dbaUp).Get("/binlog/events", binlogH.GetBinlogEvents)
 				r.With(dbaUp).Get("/binlog/checkpoints", binlogH.GetCheckpoints)
@@ -297,6 +343,22 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 				})
 
 				r.Get("/slow-queries/history", slowQueryH.GetHistory)
+				r.Get("/reports", jobH.ListClusterReports)
+				r.With(opUp).Post("/reports/run", jobH.RunClusterReport)
+				r.Get("/reports/{id}", jobH.GetClusterReport)
+				r.Get("/incidents", jobH.ListClusterIncidents)
+				if cfg.Features.Alerting {
+					r.Get("/alerts/events", alertingH.ListEvents)
+					r.Get("/alerts/notifications", alertingH.ListNotifications)
+					r.Route("/alert-rules", func(r chi.Router) {
+						r.Get("/", alertingH.ListRules)
+						r.With(opUp).Post("/", alertingH.UpsertRule)
+						r.Route("/{id}", func(r chi.Router) {
+							r.With(opUp).Put("/", alertingH.UpdateRule)
+							r.With(opUp).Delete("/", alertingH.DeleteRule)
+						})
+					})
+				}
 
 				r.Route("/credentials", func(r chi.Router) {
 					r.With(adminOnly).Put("/", adminClusterH.SetCredentials)
@@ -336,7 +398,6 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.With(adminOnly).Put("/{username}/limits", userH.SetResourceLimits)
 		})
 
-		jobH := handlers.NewJobHandler(deps.Jobs, deps.Repo, deps.Tasks)
 		r.Route("/jobs", func(r chi.Router) {
 			// Reads are available to any authenticated principal; mutations
 			// (purge history, edit/trigger scheduled tasks, delete a job) are
@@ -359,9 +420,17 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 		})
 
 		r.Route("/reports", func(r chi.Router) {
-			r.Get("/", jobH.ListReports)
-			r.Get("/{id}", jobH.GetReport)
+			r.With(adminOnly).Get("/", jobH.ListReports)
+			r.With(adminOnly).Get("/{id}", jobH.GetReport)
 		})
+
+		r.Route("/observability", func(r chi.Router) {
+			r.Get("/catalog", observabilityH.Catalog)
+		})
+		if cfg.Features.Alerting {
+			r.Get("/alerting/catalog", alertingH.Catalog)
+			r.With(opUp).Get("/alerting/contact-points", alertingH.ListContactPoints)
+		}
 
 		auditH := handlers.NewAuditHandler(deps.AuditLog, deps.Log)
 		r.Route("/audit", func(r chi.Router) {
@@ -388,6 +457,22 @@ func New(cfg ServerConfig, deps *Dependencies) *Server {
 			r.Get("/", settingsH.GetAdvisorSettings)
 			r.With(adminOnly).Put("/", settingsH.UpdateAdvisorSettings)
 		})
+		r.Route("/admin/settings/modules", func(r chi.Router) {
+			r.Get("/", settingsH.GetModuleSettings)
+			r.With(adminOnly).Put("/", settingsH.UpdateModuleSettings)
+		})
+		if cfg.Features.Alerting {
+			r.Route("/admin/alerting/contact-points", func(r chi.Router) {
+				r.Use(adminOnly)
+				r.Get("/", alertingH.ListContactPoints)
+				r.Post("/", alertingH.UpsertContactPoint)
+				r.Route("/{id}", func(r chi.Router) {
+					r.Put("/", alertingH.UpdateContactPoint)
+					r.Delete("/", alertingH.DeleteContactPoint)
+					r.Post("/test", alertingH.TestContactPoint)
+				})
+			})
+		}
 	})
 
 	r.Get("/*", handlers.UIHandler())
@@ -451,11 +536,12 @@ func (v tokenVerifier) VerifyAccessToken(token string) (role string, clusters []
 	return string(c.Role), c.Clusters, c.Subject, nil
 }
 
-func makeCapabilitiesHandler(writeMode bool) http.HandlerFunc {
+func makeCapabilitiesHandler(writeMode bool, features FeatureFlags, repo store.ClusterRepo) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{ //nolint:errcheck
 			"write_mode": writeMode,
+			"features":   handlers.ModuleFeatureMap(r.Context(), repo, features.Map()),
 		})
 	}
 }

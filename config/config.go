@@ -18,18 +18,76 @@ import (
 // secrets directly is only safe when the config file is access-restricted
 // (0600, owned by the reader) — never in a version-controlled file.
 type Config struct {
-	Database    DatabaseConfig   `mapstructure:"database"`
-	Vault       VaultConfig      `mapstructure:"vault"`
-	Credentials CredentialConfig `mapstructure:"credentials"`
-	MySQL       MySQLConnConfig  `mapstructure:"mysql"`
-	Server      ServerConfig     `mapstructure:"server"`
-	Log         LogConfig        `mapstructure:"log"`
-	Collector   CollectorConfig  `mapstructure:"collector"`
-	Audit       AuditConfig      `mapstructure:"audit"`
-	OIDC        OIDCConfig       `mapstructure:"oidc"`
-	AI          AIConfig          `mapstructure:"ai"`
-	Anomaly     AnomalyConfig     `mapstructure:"anomaly"`
-	Replication ReplicationConfig `mapstructure:"replication"`
+	Database      DatabaseConfig      `mapstructure:"database"`
+	Vault         VaultConfig         `mapstructure:"vault"`
+	Credentials   CredentialConfig    `mapstructure:"credentials"`
+	MySQL         MySQLConnConfig     `mapstructure:"mysql"`
+	Server        ServerConfig        `mapstructure:"server"`
+	Log           LogConfig           `mapstructure:"log"`
+	Collector     CollectorConfig     `mapstructure:"collector"`
+	Audit         AuditConfig         `mapstructure:"audit"`
+	OIDC          OIDCConfig          `mapstructure:"oidc"`
+	AI            AIConfig            `mapstructure:"ai"`
+	Anomaly       AnomalyConfig       `mapstructure:"anomaly"`
+	Replication   ReplicationConfig   `mapstructure:"replication"`
+	Observability ObservabilityConfig `mapstructure:"observability"`
+	Alerting      AlertingConfig      `mapstructure:"alerting"`
+	Incidents     IncidentsConfig     `mapstructure:"incidents"`
+	Proxy         ProxyConfig         `mapstructure:"proxy"`
+	Backups       BackupsConfig       `mapstructure:"backups"`
+	NodeLifecycle NodeLifecycleConfig `mapstructure:"node_lifecycle"`
+	Agent         AgentConfig         `mapstructure:"agent"`
+	Governance    GovernanceConfig    `mapstructure:"governance"`
+}
+
+// ObservabilityConfig controls dbctl's first-class monitoring surfaces:
+// dashboards, Query Analytics, advisor, anomaly views, and future metric export.
+type ObservabilityConfig struct {
+	Enabled bool `mapstructure:"enabled"`
+}
+
+// AlertingConfig controls the planned rule evaluator and notification pipeline.
+type AlertingConfig struct {
+	Enabled           bool   `mapstructure:"enabled"`
+	EvaluatorInterval string `mapstructure:"evaluator_interval"`
+	SMTPHost          string `mapstructure:"smtp_host"`
+	SMTPPort          int    `mapstructure:"smtp_port"`
+	SMTPUsername      string `mapstructure:"smtp_username"`
+	SMTPUsernameEnv   string `mapstructure:"smtp_username_env"`
+	SMTPPasswordEnv   string `mapstructure:"smtp_password_env"`
+	SMTPFrom          string `mapstructure:"smtp_from"`
+	SMTPTLSSkipVerify bool   `mapstructure:"smtp_tls_skip_verify"`
+}
+
+// IncidentsConfig controls the planned incident timeline/RCA surfaces.
+type IncidentsConfig struct {
+	Enabled bool `mapstructure:"enabled"`
+}
+
+// ProxyConfig controls the planned proxy-management subsystem.
+type ProxyConfig struct {
+	Enabled bool   `mapstructure:"enabled"`
+	Kind    string `mapstructure:"kind"` // proxysql | haproxy | mixed
+}
+
+// BackupsConfig controls the planned backup catalog, restore drills, and PITR checks.
+type BackupsConfig struct {
+	Enabled bool `mapstructure:"enabled"`
+}
+
+// NodeLifecycleConfig controls planned add/bootstrap/rejoin workflows.
+type NodeLifecycleConfig struct {
+	Enabled bool `mapstructure:"enabled"`
+}
+
+// AgentConfig controls the optional per-host dbctl-agent rollout path.
+type AgentConfig struct {
+	Enabled bool `mapstructure:"enabled"`
+}
+
+// GovernanceConfig controls planned approval, scoped-key, and access-review features.
+type GovernanceConfig struct {
+	Enabled bool `mapstructure:"enabled"`
 }
 
 // AnomalyConfig configures the Incident Radar: a statistical engine that learns a
@@ -402,6 +460,19 @@ type LogConfig struct {
 
 func defaults() {
 	viper.SetDefault("server.write_mode", true)
+	viper.SetDefault("observability.enabled", true)
+	viper.SetDefault("alerting.enabled", false)
+	viper.SetDefault("alerting.evaluator_interval", "60s")
+	viper.SetDefault("alerting.smtp_port", 587)
+	viper.SetDefault("alerting.smtp_username_env", "DBCTL_ALERT_SMTP_USERNAME")
+	viper.SetDefault("alerting.smtp_password_env", "DBCTL_ALERT_SMTP_PASSWORD")
+	viper.SetDefault("incidents.enabled", false)
+	viper.SetDefault("proxy.enabled", false)
+	viper.SetDefault("proxy.kind", "proxysql")
+	viper.SetDefault("backups.enabled", false)
+	viper.SetDefault("node_lifecycle.enabled", false)
+	viper.SetDefault("agent.enabled", false)
+	viper.SetDefault("governance.enabled", false)
 	viper.SetDefault("oidc.enabled", false)
 	viper.SetDefault("oidc.scopes", []string{"openid", "email", "profile"})
 	viper.SetDefault("oidc.default_role", "viewer")
@@ -539,6 +610,12 @@ func validate(cfg *Config) error {
 		if d < 15*time.Minute {
 			return fmt.Errorf("server.session_idle_timeout must be at least 15m (the access-token lifetime), got %s", d)
 		}
+	}
+	switch strings.ToLower(cfg.Proxy.Kind) {
+	case "", "proxysql", "haproxy", "mixed":
+		// valid
+	default:
+		return fmt.Errorf("proxy.kind must be one of proxysql|haproxy|mixed, got %q", cfg.Proxy.Kind)
 	}
 	if cfg.OIDC.Enabled {
 		if cfg.OIDC.Issuer == "" {

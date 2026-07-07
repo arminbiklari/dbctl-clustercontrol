@@ -21,11 +21,11 @@ You will receive an acknowledgement within **48 hours** and a status update with
 
 ## Security Design
 
-- **Authentication**: HMAC-SHA256 signed requests with timestamp validation (5-minute window).
+- **Authentication**: Bearer JWT for users and `X-API-Key` for automation.
 - **Encryption**: AES-256-GCM for credentials at rest (PostgreSQL store backend).
 - **Secrets**: Never logged; zeroed from memory after use.
 - **RBAC**: Four roles — `viewer`, `operator`, `dba`, `admin` — enforced per-cluster.
 - **Query safety**: Blocklist for destructive statements; auto-LIMIT 1000 on freeform mode.
 - **Audit log**: All admin operations recorded with user, timestamp, cluster, and result.
 
-See [`.claude/SECURITY.md`](.claude/SECURITY.md) for the full security implementation details.
+See [Security Overview](docs/security/overview.md) for the full security implementation details.

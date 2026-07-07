@@ -62,9 +62,16 @@ func (t *anomalyScanTask) Run(ctx context.Context, run *Run) error {
 			run.Log(fmt.Sprintf("[%s] get cluster failed: %s", sum.Name, err))
 			continue
 		}
+		activeHosts := make([]string, 0, len(cl.Nodes))
 		for _, node := range cl.Nodes {
+			activeHosts = append(activeHosts, node.Hostname)
 			n := t.scanNode(ctx, run, cl.Name, node.Hostname)
 			detected += n
+		}
+		if resolved, err := t.repo.ResolveClusterAnomalyEventsForMissingNodes(ctx, cl.Name, activeHosts); err != nil {
+			run.Log(fmt.Sprintf("[%s] resolve removed-node anomalies failed: %s", cl.Name, err))
+		} else if resolved > 0 {
+			run.Log(fmt.Sprintf("[%s] resolved %d removed-node anomalies", cl.Name, resolved))
 		}
 	}
 

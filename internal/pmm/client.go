@@ -57,7 +57,7 @@ func New(cfg Config) (*Client, error) {
 
 	transport := &http.Transport{}
 	if cfg.TLSSkipVerify {
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // operator opt-in
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // #nosec G402 -- operator opt-in for self-signed PMM endpoints.
 	}
 	return &Client{
 		base:     u,

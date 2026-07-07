@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -145,6 +146,49 @@ type SlowQuerySnapshot struct {
 	SumNoGoodIndexUsed *int64 `json:"sum_no_good_index_used"`
 }
 
+// SlowQueryInsight is a dashboard-ready latest slow-query digest row.
+type SlowQueryInsight struct {
+	ClusterName        string    `json:"cluster_name"`
+	NodeHostname       string    `json:"node_hostname"`
+	SnapshotAt         time.Time `json:"snapshot_at"`
+	Digest             string    `json:"digest"`
+	SchemaName         *string   `json:"schema_name,omitempty"`
+	QuerySample        *string   `json:"query_sample,omitempty"`
+	ExecCount          *int64    `json:"exec_count,omitempty"`
+	TotalLatencyMs     *float64  `json:"total_latency_ms,omitempty"`
+	AvgLatencyMs       *float64  `json:"avg_latency_ms,omitempty"`
+	MaxLatencyMs       *float64  `json:"max_latency_ms,omitempty"`
+	AvgRowsExamined    *float64  `json:"avg_rows_examined,omitempty"`
+	AvgRowsSent        *float64  `json:"avg_rows_sent,omitempty"`
+	SumNoIndexUsed     *int64    `json:"sum_no_index_used,omitempty"`
+	SumNoGoodIndexUsed *int64    `json:"sum_no_good_index_used,omitempty"`
+}
+
+// TableGrowthInsight is a dashboard-ready growth delta for one table on one node.
+type TableGrowthInsight struct {
+	ClusterName  string    `json:"cluster_name"`
+	NodeHostname string    `json:"node_hostname"`
+	SchemaName   string    `json:"schema_name"`
+	TableName    string    `json:"table_name"`
+	FirstSeenAt  time.Time `json:"first_seen_at"`
+	LastSeenAt   time.Time `json:"last_seen_at"`
+	FirstBytes   int64     `json:"first_bytes"`
+	LastBytes    int64     `json:"last_bytes"`
+	GrowthBytes  int64     `json:"growth_bytes"`
+	FirstRows    *int64    `json:"first_rows,omitempty"`
+	LastRows     *int64    `json:"last_rows,omitempty"`
+	GrowthRows   *int64    `json:"growth_rows,omitempty"`
+}
+
+// TableGrowthInsightCoverage explains why growth dashboard can be empty.
+type TableGrowthInsightCoverage struct {
+	SampleCount   int64      `json:"sample_count"`
+	TableCount    int64      `json:"table_count"`
+	LastSampleAt  *time.Time `json:"last_sample_at,omitempty"`
+	LastProbeAt   *time.Time `json:"last_probe_at,omitempty"`
+	LatestRunRows *int64     `json:"latest_run_rows,omitempty"`
+}
+
 // IndexUsageSnapshot is a point-in-time capture of a single index's read/write
 // counters from performance_schema.table_io_waits_summary_by_index_usage, used to
 // detect unused and write-only indexes over time.
@@ -212,15 +256,15 @@ type ScheduledRun struct {
 // PMMSample holds one snapshot of PMM-sourced host metrics for a node,
 // collected by the pmm_collector scheduled probe.
 type PMMSample struct {
-	ClusterName        string     `json:"cluster_name"`
-	NodeHostname       string     `json:"node_hostname"`
-	CapturedAt         time.Time  `json:"captured_at"`
-	QPS                *float64   `json:"qps"`
-	ThreadsRunning     *float64   `json:"threads_running"`
-	BufferPoolHitRatio *float64   `json:"buffer_pool_hit_ratio"`
-	CPUBusy            *float64   `json:"cpu_busy"`
-	MemUsed            *float64   `json:"mem_used"`
-	DiskIOUtil         *float64   `json:"disk_io_util"`
+	ClusterName        string    `json:"cluster_name"`
+	NodeHostname       string    `json:"node_hostname"`
+	CapturedAt         time.Time `json:"captured_at"`
+	QPS                *float64  `json:"qps"`
+	ThreadsRunning     *float64  `json:"threads_running"`
+	BufferPoolHitRatio *float64  `json:"buffer_pool_hit_ratio"`
+	CPUBusy            *float64  `json:"cpu_busy"`
+	MemUsed            *float64  `json:"mem_used"`
+	DiskIOUtil         *float64  `json:"disk_io_util"`
 }
 
 // AppSettings holds application-level configuration (single row). The PMM
@@ -238,19 +282,108 @@ type AppSettings struct {
 	// AnalyzerDisabled lists advisor analyzer keys (== recommendation categories) the
 	// operator has switched off, so individual checks can be decoupled and silenced.
 	AnalyzerDisabled []string `json:"analyzer_disabled"`
+	// ModuleSettings holds panel-managed rollout settings for dbctl ecosystem
+	// modules. The config file remains a bootstrap/default source.
+	ModuleSettings json.RawMessage `json:"module_settings"`
+}
+
+type FeatureToggle struct {
+	Enabled bool `json:"enabled"`
+}
+
+type AlertingModuleSettings struct {
+	Enabled bool   `json:"enabled"`
+	Mode    string `json:"mode"`
+}
+
+type ProxyModuleSettings struct {
+	Enabled bool   `json:"enabled"`
+	Kind    string `json:"kind"`
+}
+
+type ModuleSettings struct {
+	Observability FeatureToggle          `json:"observability"`
+	Alerting      AlertingModuleSettings `json:"alerting"`
+	Incidents     FeatureToggle          `json:"incidents"`
+	Proxy         ProxyModuleSettings    `json:"proxy"`
+	Backups       FeatureToggle          `json:"backups"`
+	NodeLifecycle FeatureToggle          `json:"node_lifecycle"`
+	Agent         FeatureToggle          `json:"agent"`
+	Governance    FeatureToggle          `json:"governance"`
+}
+
+func DefaultModuleSettings() ModuleSettings {
+	return ModuleSettings{
+		Observability: FeatureToggle{Enabled: true},
+		Alerting:      AlertingModuleSettings{Mode: "reports"},
+		Proxy:         ProxyModuleSettings{Kind: "proxysql"},
+	}
+}
+
+func ParseModuleSettings(raw json.RawMessage) (ModuleSettings, error) {
+	settings := DefaultModuleSettings()
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			return ModuleSettings{}, err
+		}
+	}
+	settings = NormalizeModuleSettings(settings)
+	if err := ValidateModuleSettings(settings); err != nil {
+		return ModuleSettings{}, err
+	}
+	return settings, nil
+}
+
+func NormalizeModuleSettings(settings ModuleSettings) ModuleSettings {
+	if settings.Alerting.Mode == "" {
+		settings.Alerting.Mode = "reports"
+	}
+	if settings.Proxy.Kind == "" {
+		settings.Proxy.Kind = "proxysql"
+	}
+	return settings
+}
+
+func ValidateModuleSettings(settings ModuleSettings) error {
+	switch settings.Alerting.Mode {
+	case "reports":
+	default:
+		return ErrInvalidModuleSettings
+	}
+	switch settings.Proxy.Kind {
+	case "proxysql", "haproxy", "mixed":
+	default:
+		return ErrInvalidModuleSettings
+	}
+	return nil
+}
+
+var ErrInvalidModuleSettings = errors.New("invalid module settings")
+
+func (m ModuleSettings) FeatureMap() map[string]bool {
+	return map[string]bool{
+		"observability":  m.Observability.Enabled,
+		"alerting":       m.Alerting.Enabled,
+		"incidents":      m.Incidents.Enabled,
+		"proxy":          m.Proxy.Enabled,
+		"backups":        m.Backups.Enabled,
+		"node_lifecycle": m.NodeLifecycle.Enabled,
+		"agent":          m.Agent.Enabled,
+		"governance":     m.Governance.Enabled,
+	}
 }
 
 // ScheduledTaskDefinition is the persisted configuration for one scheduler probe.
 // Seeded on daemon start; the UI can update enabled/interval_seconds.
 type ScheduledTaskDefinition struct {
-	ProbeKey        string     `json:"probe_key"`
-	DisplayName     string     `json:"display_name"`
-	Description     string     `json:"description"`
-	TaskType        string     `json:"task_type"` // collection | cleanup | report | monitoring
-	Enabled         bool       `json:"enabled"`
-	IntervalSeconds int        `json:"interval_seconds"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
+	ProbeKey        string    `json:"probe_key"`
+	DisplayName     string    `json:"display_name"`
+	Description     string    `json:"description"`
+	TaskType        string    `json:"task_type"` // collection | cleanup | report | monitoring
+	Enabled         bool      `json:"enabled"`
+	IntervalSeconds int       `json:"interval_seconds"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 	// Enriched at read time — not persisted.
 	LastRun   *ScheduledRun `json:"last_run,omitempty"`
 	NextRunAt *time.Time    `json:"next_run_at,omitempty"`
@@ -260,18 +393,18 @@ type ScheduledTaskDefinition struct {
 // InnoDBSample is a point-in-time capture of InnoDB buffer-pool and row-operation
 // counters from SHOW GLOBAL STATUS, produced by the innodb_health probe.
 type InnoDBSample struct {
-	ClusterName           string    `json:"cluster_name"`
-	NodeHostname          string    `json:"node_hostname"`
-	CapturedAt            time.Time `json:"captured_at"`
-	BufferPoolPagesTotal  *int64    `json:"buffer_pool_pages_total"`
-	BufferPoolPagesData   *int64    `json:"buffer_pool_pages_data"`
-	BufferPoolPagesFree   *int64    `json:"buffer_pool_pages_free"`
-	BufferPoolHitRatio    *float64  `json:"buffer_pool_hit_ratio"`
-	RowsRead              *int64    `json:"rows_read"`
-	RowsInserted          *int64    `json:"rows_inserted"`
-	RowsUpdated           *int64    `json:"rows_updated"`
-	RowsDeleted           *int64    `json:"rows_deleted"`
-	Deadlocks             *int64    `json:"deadlocks"`
+	ClusterName          string    `json:"cluster_name"`
+	NodeHostname         string    `json:"node_hostname"`
+	CapturedAt           time.Time `json:"captured_at"`
+	BufferPoolPagesTotal *int64    `json:"buffer_pool_pages_total"`
+	BufferPoolPagesData  *int64    `json:"buffer_pool_pages_data"`
+	BufferPoolPagesFree  *int64    `json:"buffer_pool_pages_free"`
+	BufferPoolHitRatio   *float64  `json:"buffer_pool_hit_ratio"`
+	RowsRead             *int64    `json:"rows_read"`
+	RowsInserted         *int64    `json:"rows_inserted"`
+	RowsUpdated          *int64    `json:"rows_updated"`
+	RowsDeleted          *int64    `json:"rows_deleted"`
+	Deadlocks            *int64    `json:"deadlocks"`
 }
 
 // LockWait describes a single blocker→waiter relationship captured by the lock_monitor probe.
@@ -328,6 +461,70 @@ type Report struct {
 	GeneratedAt time.Time  `json:"generated_at"`
 	// Payload is stored as JSONB and emitted as a raw JSON object (not base64).
 	Payload json.RawMessage `json:"payload"`
+}
+
+// AlertContactPoint is a beta notification endpoint for alert delivery.
+type AlertContactPoint struct {
+	ID        uuid.UUID       `json:"id"`
+	Name      string          `json:"name"`
+	Kind      string          `json:"kind"` // email | webhook | mattermost
+	Config    json.RawMessage `json:"config"`
+	SecretEnc []byte          `json:"-"`
+	Enabled   bool            `json:"enabled"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+// AlertRule defines one beta alert evaluation rule.
+type AlertRule struct {
+	ID              uuid.UUID       `json:"id"`
+	ClusterName     string          `json:"cluster_name"`
+	Name            string          `json:"name"`
+	RuleType        string          `json:"rule_type"`
+	Source          string          `json:"source"`
+	MetricKey       string          `json:"metric_key"`
+	Operator        string          `json:"operator"`
+	Threshold       *float64        `json:"threshold,omitempty"`
+	DurationSeconds int             `json:"duration_seconds"`
+	Severity        string          `json:"severity"`
+	WindowSeconds   int             `json:"window_seconds"`
+	Labels          json.RawMessage `json:"labels"`
+	ContactPointIDs []uuid.UUID     `json:"contact_point_ids"`
+	Enabled         bool            `json:"enabled"`
+	Beta            bool            `json:"beta"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+}
+
+// AlertEvent is one firing/resolved lifecycle for an alert rule.
+type AlertEvent struct {
+	ID           uuid.UUID       `json:"id"`
+	RuleID       uuid.UUID       `json:"rule_id"`
+	ClusterName  string          `json:"cluster_name"`
+	DedupeKey    string          `json:"dedupe_key"`
+	Status       string          `json:"status"`
+	Severity     string          `json:"severity"`
+	CurrentValue *float64        `json:"current_value,omitempty"`
+	Threshold    *float64        `json:"threshold,omitempty"`
+	Message      string          `json:"message"`
+	FirstSeenAt  time.Time       `json:"first_seen_at"`
+	LastSeenAt   time.Time       `json:"last_seen_at"`
+	ResolvedAt   *time.Time      `json:"resolved_at,omitempty"`
+	Payload      json.RawMessage `json:"payload"`
+}
+
+// AlertNotification records one delivery attempt to one contact point.
+type AlertNotification struct {
+	ID             uuid.UUID  `json:"id"`
+	EventID        *uuid.UUID `json:"event_id,omitempty"`
+	RuleID         *uuid.UUID `json:"rule_id,omitempty"`
+	ContactPointID *uuid.UUID `json:"contact_point_id,omitempty"`
+	Status         string     `json:"status"`
+	Attempts       int        `json:"attempts"`
+	LastError      string     `json:"last_error"`
+	Response       string     `json:"response"`
+	SentAt         *time.Time `json:"sent_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // QueryDigestMetric is one delta-based bucket row for a single query digest,

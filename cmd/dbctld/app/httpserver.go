@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	_ "net/http/pprof"
 	"time"
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/alerting"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/api"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/query"
@@ -134,6 +134,16 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 	srvCfg.RateLimitRPS = cfg.Server.RateLimitRPS
 	srvCfg.RateLimitBurst = cfg.Server.RateLimitBurst
 	srvCfg.WriteMode = cfg.Server.WriteMode
+	srvCfg.Features = api.FeatureFlags{
+		Observability: cfg.Observability.Enabled,
+		Alerting:      cfg.Alerting.Enabled,
+		Incidents:     cfg.Incidents.Enabled,
+		Proxy:         cfg.Proxy.Enabled,
+		Backups:       cfg.Backups.Enabled,
+		NodeLifecycle: cfg.NodeLifecycle.Enabled,
+		Agent:         cfg.Agent.Enabled,
+		Governance:    cfg.Governance.Enabled,
+	}
 
 	cipher := loadCipher(cfg.Credentials.EncryptionKey, cfg.Credentials.EncryptionKeyEnv, log)
 
@@ -208,28 +218,39 @@ func runHTTPServer(ctx context.Context, cfg *config.Config, log *logger.Logger) 
 	// the client fails to build) aiAdvisor stays nil and the AI routes are not
 	// mounted — the rest of the server is unaffected.
 	aiAdvisor := buildAIAdvisor(cfg, repo, log)
+	alertEngine := alerting.NewEngine(repo, cipher, alerting.SMTPConfig{
+		Host:            cfg.Alerting.SMTPHost,
+		Port:            cfg.Alerting.SMTPPort,
+		Username:        cfg.Alerting.SMTPUsername,
+		UsernameEnv:     cfg.Alerting.SMTPUsernameEnv,
+		PasswordEnv:     cfg.Alerting.SMTPPasswordEnv,
+		From:            cfg.Alerting.SMTPFrom,
+		TLSSkipVerify:   cfg.Alerting.SMTPTLSSkipVerify,
+		DeliveryTimeout: 10 * time.Second,
+	}, log)
 
 	deps := &api.Dependencies{
-		Repo:        repo,
-		Pool:        pool,
-		Factory:     factory,
-		Creds:       credProvider,
-		Vault:       vc,
-		Jobs:        jobs.NewManagerWithStore(jobs.NewStorePersister(store.NewJobStore(pool), log)),
-		Log:         log,
-		AuditLog:    auditLogger,
-		AuditConfig: cfg.Audit,
-		Executor:    query.NewExecutor(),
-		Cipher:      cipher,
-		Auth:        authSvc,
+		Repo:              repo,
+		Pool:              pool,
+		Factory:           factory,
+		Creds:             credProvider,
+		Vault:             vc,
+		Jobs:              jobs.NewManagerWithStore(jobs.NewStorePersister(store.NewJobStore(pool), log)),
+		Log:               log,
+		AuditLog:          auditLogger,
+		AuditConfig:       cfg.Audit,
+		Executor:          query.NewExecutor(),
+		Cipher:            cipher,
+		Auth:              authSvc,
 		OIDC:              oidcProvider,
 		OIDCAutoProvision: cfg.OIDC.AutoProvision,
 		// Task control is store-backed so it works even though the scheduler runs
 		// as a separate process: list/edit hit the shared task table the scheduler
 		// re-reads each loop, and "run now" records a trigger the scheduler claims.
-		Tasks: scheduler.NewStoreController(repo),
-		Teams: teamSvc,
-		AI:    aiAdvisor,
+		Tasks:  scheduler.NewStoreController(repo),
+		Teams:  teamSvc,
+		AI:     aiAdvisor,
+		Alerts: alertEngine,
 	}
 
 	go func() {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { advisorAPI, clustersAPI } from '@/api/endpoints';
 import type { Recommendation, Severity, HostMetrics, PMMStatus } from '@/types';
@@ -7,6 +7,7 @@ import AIAdvisor from './AIAdvisor';
 
 interface PerformanceAdvisorProps {
   cluster: string;
+  initialHostname?: string;
 }
 
 const severityStyles: Record<Severity, { badge: string; border: string; label: string }> = {
@@ -163,9 +164,9 @@ function RecCard({ rec }: { rec: Recommendation }) {
 
 type AdvisorTab = 'recommendations' | 'query-analytics' | 'ai-advisor';
 
-export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster }) => {
+export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster, initialHostname }) => {
   const [activeTab, setActiveTab] = useState<AdvisorTab>('recommendations');
-  const [hostname, setHostname] = useState<string>('');
+  const [hostname, setHostname] = useState<string>(initialHostname ?? '');
   const [dbFilter, setDbFilter] = useState<string>('');
   const [sevFilter, setSevFilter] = useState<string>('');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -178,6 +179,10 @@ export const PerformanceAdvisor: React.FC<PerformanceAdvisorProps> = ({ cluster 
 
   const nodes = clusterStatus?.nodes || [];
   const selectedHostname = hostname || nodes[0]?.hostname || '';
+
+  useEffect(() => {
+    if (initialHostname) setHostname(initialHostname);
+  }, [initialHostname]);
 
   const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['advisor', cluster, selectedHostname],

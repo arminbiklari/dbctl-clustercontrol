@@ -1,0 +1,544 @@
+================================================================================
+  MySQL / MariaDB Troubleshooting Cheatsheet
+  Source: internal/mysql/queries/ + internal/mysql/{users,replication}
+================================================================================
+
+Conventions:
+    ? = bind placeholder (parameterised, safe — never string-interpolated)
+    Timers in performance_schema are picoseconds. Divide by 1e9 to get ms.
+    "System schemas" = information_schema, mysql, performance_schema, sys
+    MySQL 8.0 uses REPLICA/SOURCE; 5.7 & MariaDB use SLAVE/MASTER.
+    dbctl detects flavor and falls back automatically on every replication command.
+
+--------------------------------------------------------------------------------
+  SECTION 1 — SERVER IDENTITY & STATE
+--------------------------------------------------------------------------------
+
+SELECT @@version, @@version_comment  ---->  identify server flavor + version
+    What:   Returns the exact version string and distro label (MySQL, Percona,
+            MariaDB, etc.).
+    Why:    Every 5.7-vs-8.0 and MySQL-vs-MariaDB code branch keys off this.
+    Gotcha: Hostnames lie. A node named *-mariadb9028 can be MySQL 8.0.36.
+            ALWAYS trust this query, never the hostname.
+
+SELECT @@gtid_mode  ---->  check GTID enforcement
+    What:   Returns OFF / OFF_PERMISSIVE / ON_PERMISSIVE / ON.
+    Why:    Gates GTID-based failover/switchover. Must be ON before promoting
+            a replica with AUTO_POSITION=1.
+
+SELECT @@read_only, @@super_read_only  ---->  confirm primary vs replica
+    What:   Returns 0/1 for each flag.
+    Why:    read_only=1 = replica (or demoted node). super_read_only=1 blocks
+            even SUPER users (used during switchover promotion guard).
+    Gotcha: A node can have read_only=0 but super_read_only=1 — check both.
+
+SHOW GLOBAL STATUS WHERE Variable_name = 'Uptime'  ---->  server uptime in seconds
+    Why:    Guards "drop unused index" advice. perf_schema counters reset on
+            restart — low Uptime means counter history is too short to trust.
+
+SHOW GLOBAL VARIABLES  /  SHOW GLOBAL VARIABLES LIKE ?  ---->  read config
+    What:   All variables, or filtered by pattern. Returns (Variable_name, Value).
+
+SET GLOBAL <name> = '<val>'  ---->  live-tune a global variable
+    What:   Applies immediately without restart (dynamic variables only).
+    Safety: identifier and value are escaped before interpolation in dbctl
+            (escapeSQLIdent / escapeSQL in admin.go).
+
+--------------------------------------------------------------------------------
+  SECTION 2 — CONNECTIONS, PROCESSLIST, RUNAWAY QUERIES
+--------------------------------------------------------------------------------
+
+SHOW PROCESSLIST  ---->  quick live connection snapshot
+    What:   One row per thread. Truncates INFO at 100 chars.
+    Why:    Fastest "is anything stuck?" check.
+
+SELECT ID, USER, HOST, DB, COMMAND, TIME, STATE, INFO, TIME_MS,
+       ROWS_SENT, ROWS_EXAMINED
+FROM information_schema.PROCESSLIST ORDER BY TIME DESC
+        ---->  full processlist with row stats and millisecond precision
+    What:   Untruncated INFO, TIME_MS for sub-second visibility, rows per query.
+    Why:    Find the longest-running or heaviest (rows_examined) statements.
+
+SELECT ID, USER, COALESCE(DB,''), COMMAND, TIME, COALESCE(STATE,''),
+       COALESCE(INFO,'')
+FROM information_schema.PROCESSLIST
+WHERE COMMAND NOT IN ('Sleep','Daemon','Binlog Dump','Binlog Dump GTID')
+  AND INFO IS NOT NULL
+  AND TIME >= ?
+ORDER BY TIME DESC
+        ---->  long-running query hunter (? = age threshold in seconds)
+    What:   Only active, non-idle, non-replication threads older than threshold.
+    Why:    Operational alert for stuck queries. Set ? = 30 for "hung > 30s".
+    Gotcha: Binlog Dump / Binlog Dump GTID excluded — those are replica threads,
+            not user queries.
+
+KILL QUERY <id>  ---->  abort the running statement, keep the connection
+    What:   Stops the SQL execution; session stays alive and can run new queries.
+    Why:    First escalation for a stuck query. Rolls back only the current stmt.
+
+KILL CONNECTION <id>  ---->  drop the whole connection
+    What:   Closes the socket and rolls back any open transaction.
+    Why:    Use when the session itself must die (bad client, zombie trx).
+
+--------------------------------------------------------------------------------
+  SECTION 3 — LOCK WAITS & TRANSACTIONS (blocking diagnosis)
+--------------------------------------------------------------------------------
+
+Three flavor variants, same output column order:
+  (waiter_pid, blocker_pid, schema, table, lock_type, lock_mode,
+   waiter_query, blocker_query, wait_age_sec)
+
+-- MySQL 8.0+ --
+SELECT r.PROCESSLIST_ID, b.PROCESSLIST_ID,
+       COALESCE(r.OBJECT_SCHEMA,''), COALESCE(r.OBJECT_NAME,''),
+       COALESCE(r.LOCK_TYPE,''), COALESCE(r.LOCK_MODE,''),
+       COALESCE(rp.INFO,''), COALESCE(bp.INFO,''), COALESCE(rp.TIME,0)
+FROM performance_schema.data_lock_waits w
+JOIN performance_schema.data_locks r ON w.REQUESTING_ENGINE_LOCK_ID = r.ENGINE_LOCK_ID
+JOIN performance_schema.data_locks b ON w.BLOCKING_ENGINE_LOCK_ID   = b.ENGINE_LOCK_ID
+LEFT JOIN information_schema.PROCESSLIST rp ON rp.ID = r.PROCESSLIST_ID
+LEFT JOIN information_schema.PROCESSLIST bp ON bp.ID = b.PROCESSLIST_ID
+        ---->  current lock-wait graph (MySQL 8.0+)
+    What:   Which session blocks which, on what table/row, for how long, with SQL.
+    Why:    Primary "everything is hung" diagnosis tool.
+
+-- MySQL 5.7 / MariaDB 10.x --
+SELECT r.trx_mysql_thread_id, b.trx_mysql_thread_id,
+       COALESCE(l.lock_table,''), '',
+       COALESCE(l.lock_type,''), COALESCE(l.lock_mode,''),
+       COALESCE(r.trx_query,''), COALESCE(b.trx_query,''),
+       TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW())
+FROM information_schema.INNODB_LOCK_WAITS w
+JOIN information_schema.INNODB_TRX r ON w.requesting_trx_id = r.trx_id
+JOIN information_schema.INNODB_TRX b ON w.blocking_trx_id   = b.trx_id
+LEFT JOIN information_schema.INNODB_LOCKS l ON w.requested_lock_id = l.lock_id
+        ---->  current lock-wait graph (5.7 / MariaDB 10.x fallback)
+
+-- MariaDB 10.5+ (INNODB_LOCK_WAITS and INNODB_LOCKS were removed) --
+SELECT r.trx_mysql_thread_id, b.trx_mysql_thread_id,
+       '', '', 'ROW', '',
+       COALESCE(r.trx_query,''), COALESCE(b.trx_query,''),
+       TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW())
+FROM information_schema.INNODB_TRX r
+JOIN information_schema.INNODB_TRX b
+  ON r.trx_id != b.trx_id AND b.trx_state != 'LOCK WAIT'
+WHERE r.trx_state = 'LOCK WAIT' AND r.trx_wait_started IS NOT NULL
+        ---->  lock-wait via INNODB_TRX self-join (MariaDB 10.5+ fallback)
+    Gotcha: table/schema columns are always blank — INNODB_LOCKS is gone.
+
+SELECT COUNT(*) FROM information_schema.INNODB_TRX  ---->  in-flight trx count
+    Why:    Spike in active transactions = pile-up or stuck long-running trx.
+
+SHOW ENGINE INNODB STATUS  ---->  deep InnoDB diagnostics dump
+    What:   Sections: LATEST DETECTED DEADLOCK, TRANSACTIONS, BUFFER POOL,
+            SEMAPHORES, FILE I/O, LOG, ROW OPERATIONS.
+    Why:    The deadlock forensics source. Shows the two conflicting SQL statements,
+            the rows/indexes involved, and which trx was rolled back.
+
+--------------------------------------------------------------------------------
+  SECTION 4 — THROUGHPUT & INNODB HEALTH (dashboard KPIs)
+--------------------------------------------------------------------------------
+
+SHOW GLOBAL STATUS WHERE Variable_name IN (
+    'Uptime','Threads_connected','Threads_running','Queries','Questions',
+    'Slow_queries','Com_select','Com_insert','Com_update','Com_delete',
+    'Bytes_received','Bytes_sent')
+        ---->  throughput counters (dbctl deltas between samples for rates)
+    Threads_connected : total open connections
+    Threads_running   : threads executing a statement RIGHT NOW (saturation signal)
+    Queries/Questions : total QPS (Questions excludes stored-proc inner stmts)
+    Slow_queries      : cumulative slow query count (needs slow_query_log or threshold)
+    Com_select/insert/update/delete : read vs write mix
+    Bytes_received/sent : network volume
+    Gotcha: Threads_running climbing toward max_connections = saturation.
+
+SHOW GLOBAL STATUS WHERE Variable_name IN (
+    'Innodb_buffer_pool_pages_total','Innodb_buffer_pool_pages_data',
+    'Innodb_buffer_pool_pages_free',
+    'Innodb_buffer_pool_read_requests','Innodb_buffer_pool_reads',
+    'Innodb_rows_read','Innodb_rows_inserted','Innodb_rows_updated',
+    'Innodb_rows_deleted','Innodb_deadlocks')
+        ---->  InnoDB buffer pool + row ops
+    Buffer pool hit ratio = 1 - (reads / read_requests)
+        < 0.95 = buffer pool too small or working set doesn't fit in RAM.
+    Innodb_deadlocks : cumulative deadlock count (deltas show rate).
+    Innodb_rows_* : actual row operations (compare with Com_* for overhead ratio).
+
+SHOW GLOBAL VARIABLES WHERE Variable_name IN
+    ('innodb_log_file_size','innodb_log_files_in_group','innodb_redo_log_capacity')
+        ---->  redo log capacity
+    Note: innodb_log_file_size is deprecated in MySQL 8.0.30+.
+          8.0.30+ uses innodb_redo_log_capacity instead.
+          Older: effective_redo_size = log_file_size * log_files_in_group.
+    Impact: Too small = frequent checkpointing = write stalls.
+            Too large = slow crash recovery.
+    Rule of thumb: size to hold ~1 hour of write traffic.
+    Check: SHOW GLOBAL STATUS LIKE 'Innodb_os_log_written';
+           wait 60s, run again. difference * 60 = bytes/hour needed.
+
+SHOW GLOBAL STATUS WHERE Variable_name = 'Innodb_os_log_written'
+        ---->  redo bytes written since start
+    Why:    Against redo capacity -> redo churn / checkpoint pressure.
+
+--------------------------------------------------------------------------------
+  SECTION 5 — QUERY PERFORMANCE ANALYSIS (QAN / advisor)
+--------------------------------------------------------------------------------
+
+All sources read performance_schema. Timers are cumulative-since-start
+(or since-prepare for prepared stmts). The QAN probe stores DELTAS per 5m cycle.
+
+-- Source A: text-protocol queries (DBeaver, admin, migrations, monitoring) --
+SELECT DIGEST, SCHEMA_NAME, QUERY_SAMPLE_TEXT, COUNT_STAR,
+       SUM_TIMER_WAIT/1e9    AS total_ms,
+       AVG_TIMER_WAIT/1e9    AS avg_ms,
+       MAX_TIMER_WAIT/1e9    AS max_ms,
+       SUM_LOCK_TIME/1e9     AS lock_ms,
+       SUM_ROWS_SENT, SUM_ROWS_EXAMINED, SUM_ROWS_AFFECTED,
+       SUM_NO_INDEX_USED
+FROM performance_schema.events_statements_summary_by_digest
+WHERE COUNT_STAR > 0
+  AND COALESCE(SCHEMA_NAME,'') NOT IN (system schemas)
+  AND COALESCE(DIGEST_TEXT,'') NOT REGEXP '^(START TRANSACTION|COMMIT|...TCL...)'
+  AND COALESCE(DIGEST_TEXT,'') NOT REGEXP 'performance_schema|information_schema'
+ORDER BY SUM_TIMER_WAIT DESC
+        ---->  full digest sweep (no LIMIT — QAN probe main source)
+    SUM_NO_INDEX_USED     : times this digest ran without a usable index.
+                            Strongest single "add an index" signal.
+    DIGEST=NULL overflow  : deliberately KEPT (folded to key "(overflow)").
+                            When performance_schema_digests_size is exceeded,
+                            all further distinct statements collapse into this row.
+                            Dropping it undercounts the real workload.
+    TCL exclusion         : START TRANSACTION / COMMIT / ROLLBACK / SET excluded.
+                            Huge total time, zero optimization signal.
+    Gotcha: Apps behind proxysql using native prepared stmts get NO DIGEST here
+            (COM_STMT_EXECUTE is not digested). Use Source B below.
+
+-- Source B: native prepared-statement workload (the real app queries) --
+SELECT p.OBJECT_INSTANCE_BEGIN AS instance_id,
+       t.PROCESSLIST_DB        AS schema_name,
+       p.SQL_TEXT,
+       p.COUNT_EXECUTE,
+       p.SUM_TIMER_EXECUTE/1e9  AS exec_ms,
+       p.MAX_TIMER_EXECUTE/1e9  AS max_ms,
+       p.SUM_LOCK_TIME/1e9      AS lock_ms,
+       p.SUM_ROWS_SENT, p.SUM_ROWS_EXAMINED, p.SUM_ROWS_AFFECTED,
+       p.SUM_NO_INDEX_USED
+FROM performance_schema.prepared_statements_instances p
+JOIN performance_schema.threads t ON t.THREAD_ID = p.OWNER_THREAD_ID
+WHERE p.COUNT_EXECUTE > 0
+  AND t.PROCESSLIST_DB IS NOT NULL
+  AND t.PROCESSLIST_DB NOT IN (system schemas)
+  AND COALESCE(p.SQL_TEXT,'') NOT REGEXP '^(START TRANSACTION|...TCL...)'
+        ---->  native prepared-statement workload (the source blind to Source A)
+    Why:    Apps using PDO/Laravel/JDBC prepared statements run as COM_STMT_EXECUTE.
+            MySQL assigns NO DIGEST to those — Source A is completely blind to them.
+            This table sees the actual update deals / insert rate_logs / etc.
+    Schema: No schema column in this table. Resolved via
+            OWNER_THREAD_ID -> threads.PROCESSLIST_DB.
+    Gotcha: OBJECT_INSTANCE_BEGIN is a MEMORY ADDRESS, reused after COM_STMT_CLOSE.
+            Delta must be per-instance, and any negative metric delta means address
+            was reused — re-seed and skip that interval.
+    Feature-detect: absent on older MariaDB. Query errors -> skipped for that node.
+
+-- Source C: per-user aggregate load --
+SELECT USER, SUM(COUNT_STAR), SUM(SUM_TIMER_WAIT)/1e9, SUM(SUM_LOCK_TIME)/1e9,
+       SUM(SUM_ROWS_SENT), SUM(SUM_ROWS_EXAMINED), SUM(SUM_ROWS_AFFECTED)
+FROM performance_schema.events_statements_summary_by_user_by_event_name
+WHERE USER IS NOT NULL AND USER != ''
+  AND (EVENT_NAME LIKE 'statement/sql/%' OR EVENT_NAME = 'statement/com/Execute')
+  AND EVENT_NAME NOT IN (TCL/SET event names...)
+GROUP BY USER ORDER BY query_time_ms DESC
+        ---->  per-user load (user tab in QAN)
+    Must include statement/com/Execute: native-prepare apps run their real
+    SELECT/INSERT/UPDATE/DELETE there. Without it, they look idle (rows ~ 0).
+    Excludes statement/sp/% (stored-proc fan-out inflates counts massively).
+    Gotcha: No schema column — cannot exclude system-schema activity here.
+
+-- Slow query forensics (advisor top-100) --
+SELECT DIGEST, SCHEMA_NAME, QUERY_SAMPLE_TEXT, COUNT_STAR,
+       SUM_TIMER_WAIT/1e9, AVG_TIMER_WAIT/1e9, MAX_TIMER_WAIT/1e9,
+       CASE WHEN COUNT_STAR > 0 THEN SUM_ROWS_EXAMINED/COUNT_STAR ELSE 0 END,
+       CASE WHEN COUNT_STAR > 0 THEN SUM_ROWS_SENT/COUNT_STAR ELSE 0 END,
+       SUM_NO_INDEX_USED, SUM_NO_GOOD_INDEX_USED
+FROM performance_schema.events_statements_summary_by_digest
+WHERE COUNT_STAR > 0 AND ...TCL excluded... AND ...system schemas excluded...
+ORDER BY SUM_TIMER_WAIT DESC LIMIT 100
+        ---->  top-100 slow digests (used by advisor recommendations)
+    SUM_NO_GOOD_INDEX_USED: ran with an index that wasn't selective enough.
+                            Both no_index and no_good_index = add/fix index signal.
+
+--------------------------------------------------------------------------------
+  SECTION 6 — SCHEMA, TABLES, INDEXES (capacity & index advisor)
+--------------------------------------------------------------------------------
+
+SHOW DATABASES WHERE `Database` NOT IN (system schemas)
+        ---->  list user schemas only
+
+SHOW TABLE STATUS FROM <db>
+        ---->  per-table size/rows/engine for one database
+
+SHOW INDEX FROM <db>.<table>
+        ---->  index layout of one table (columns, uniqueness, cardinality)
+
+SHOW CREATE TABLE <db>.<table>
+        ---->  full DDL — definitive view of schema, indexes, constraints, charset
+
+SELECT TABLE_SCHEMA, TABLE_NAME, ENGINE, TABLE_ROWS, AVG_ROW_LENGTH,
+       DATA_LENGTH, INDEX_LENGTH, DATA_FREE, AUTO_INCREMENT
+FROM information_schema.TABLES
+WHERE TABLE_TYPE = 'BASE TABLE' AND TABLE_SCHEMA NOT IN (system schemas)
+        ---->  all-tables size scan in one query (replaces per-DB SHOW TABLE STATUS)
+    DATA_FREE       : fragmentation. Large = consider OPTIMIZE TABLE.
+    AUTO_INCREMENT  : compare vs column max (INT = 2.1B, BIGINT = huge).
+                      If close to max -> silent insert failures.
+    TABLE_ROWS      : estimate from stats, not exact count.
+
+SELECT t.TABLE_SCHEMA, t.TABLE_NAME, t.ENGINE, t.TABLE_ROWS,
+       t.DATA_LENGTH, t.INDEX_LENGTH, t.DATA_FREE,
+       (c.CONSTRAINT_NAME IS NOT NULL) AS has_pk
+FROM information_schema.TABLES t
+LEFT JOIN information_schema.TABLE_CONSTRAINTS c
+  ON c.TABLE_SCHEMA = t.TABLE_SCHEMA AND c.TABLE_NAME = t.TABLE_NAME
+  AND c.CONSTRAINT_TYPE = 'PRIMARY KEY'
+WHERE t.TABLE_TYPE = 'BASE TABLE' AND t.TABLE_SCHEMA NOT IN (system schemas)
+        ---->  table sizes + has-primary-key flag
+    has_pk = 0 : InnoDB uses the first unique non-null index as the clustered key,
+                 or a hidden 6-byte rowid. Hurts replication and clustering.
+                 Flagged by the advisor.
+
+SELECT TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME, NON_UNIQUE
+FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA NOT IN (system schemas)
+ORDER BY TABLE_SCHEMA, TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
+        ---->  all index columns ordered for grouping (replaces per-table SHOW INDEX)
+
+SELECT i.OBJECT_SCHEMA, i.OBJECT_NAME, i.INDEX_NAME,
+       i.COUNT_FETCH, i.COUNT_INSERT, i.COUNT_UPDATE, i.COUNT_DELETE, i.COUNT_STAR,
+       t.DATA_LENGTH, t.INDEX_LENGTH
+FROM performance_schema.table_io_waits_summary_by_index_usage i
+JOIN information_schema.TABLES t ON ...
+WHERE i.INDEX_NAME IS NOT NULL AND i.INDEX_NAME <> 'PRIMARY'
+  AND i.OBJECT_SCHEMA NOT IN (system schemas)
+        ---->  index read/write counters + size (unused/write-only index detection)
+    COUNT_FETCH = 0, writes > 0 : write-only index. Costs write overhead, never
+                                   used for reads. Drop candidate.
+    Gotcha: Guard with Uptime. Low uptime = counters reset, everything looks unused.
+
+SELECT table_schema, table_name, redundant_index_name, redundant_index_columns,
+       dominant_index_name, dominant_index_columns, sql_drop_index
+FROM sys.schema_redundant_indexes
+WHERE table_schema NOT IN (system schemas)
+        ---->  redundant indexes (covered by a dominant index)
+    sql_drop_index : ready-to-run DROP statement. Review before executing.
+    Requires sys schema (MySQL 5.7+ / 8.x). dbctl falls back on error.
+
+SELECT OBJECT_SCHEMA, OBJECT_NAME, COUNT_READ, COUNT_WRITE
+FROM performance_schema.table_io_waits_summary_by_table
+WHERE OBJECT_SCHEMA NOT IN (system schemas) AND COUNT_STAR > 0
+        ---->  per-table read/write classification + hottest tables
+
+--------------------------------------------------------------------------------
+  SECTION 7 — REPLICATION STATUS & CONTROL
+--------------------------------------------------------------------------------
+
+SHOW REPLICA STATUS  (8.0+)  /  SHOW SLAVE STATUS  (5.7 / MariaDB)
+        ---->  replica health dump
+    Key fields:
+        Slave_IO_Running / Slave_SQL_Running : should both be Yes
+        Seconds_Behind_Master               : replication lag in seconds
+        Last_IO_Error / Last_SQL_Error      : error text if threads stopped
+        Retrieved_Gtid_Set                  : what the IO thread fetched
+        Executed_Gtid_Set                   : what the SQL thread applied
+        Master_Log_File / Read_Master_Log_Pos : position if not GTID
+    First stop for "replication broken or lagging."
+
+SHOW MASTER STATUS  ---->  primary binary log position
+    What:   Current binlog file + byte position on the primary.
+    Why:    Needed for CHANGE MASTER ... MASTER_LOG_FILE/POS failover (non-GTID).
+
+SHOW BINARY LOGS  ---->  list all binlog files + sizes
+    Why:    Disk usage and purge planning. Large accumulated files = disk risk.
+
+-- Replica control (all support optional FOR CHANNEL '<name>') --
+
+STOP REPLICA  /  STOP SLAVE   ---->  pause replication
+START REPLICA  /  START SLAVE  ---->  resume replication
+RESET REPLICA ALL  /  RESET SLAVE ALL  ---->  wipe replica config
+
+-- Re-point to new primary (GTID mode, MySQL 8.0) --
+CHANGE REPLICATION SOURCE TO
+    SOURCE_HOST='<h>', SOURCE_PORT=<p>, SOURCE_USER='<u>',
+    SOURCE_PASSWORD='<pw>', SOURCE_AUTO_POSITION=1
+        ---->  GTID-based replication to new source
+    Safety: password is embedded in the SQL string. Treat as secret. Zero after use.
+
+-- Re-point to new primary (binlog position, MySQL 8.0) --
+CHANGE REPLICATION SOURCE TO
+    SOURCE_HOST='<h>', SOURCE_PORT=<p>, SOURCE_USER='<u>',
+    SOURCE_PASSWORD='<pw>', SOURCE_LOG_FILE='<f>', SOURCE_LOG_POS=<n>
+
+-- MySQL 5.7 / MariaDB equivalents --
+CHANGE MASTER TO MASTER_HOST='<h>', ..., MASTER_AUTO_POSITION=1
+CHANGE MASTER TO MASTER_HOST='<h>', ..., MASTER_LOG_FILE='<f>', MASTER_LOG_POS=<n>
+
+-- Delayed replication --
+CHANGE REPLICATION SOURCE TO SOURCE_DELAY = <sec>  (8.0)
+CHANGE MASTER TO MASTER_DELAY = <sec>              (5.7)
+        ---->  hold replica N seconds behind primary
+    Why:    Human-error safety net. Can rewind to before an accidental DROP TABLE.
+
+--------------------------------------------------------------------------------
+  SECTION 8 — FAILOVER / SWITCHOVER PRIMITIVES
+--------------------------------------------------------------------------------
+
+SET GLOBAL read_only = ON  ---->  demote: block writes on old primary
+SET GLOBAL read_only = OFF  ---->  promote: allow writes on new primary
+    Why:    First step of planned switchover. Prevents split-brain.
+
+SET GLOBAL super_read_only = ON  ---->  stronger demotion (blocks SUPER users)
+SET GLOBAL super_read_only = OFF  ---->  lift for promotion
+    Why:    Without this, DBA sessions / tools can write even with read_only=1.
+    Note:   Setting super_read_only=ON also sets read_only=ON implicitly.
+    Gotcha: INSTALL PLUGIN fails if super_read_only=ON. Must lift it first.
+
+FLUSH TABLES WITH READ LOCK  ---->  global read lock (freeze point)
+UNLOCK TABLES                 ---->  release the lock
+    Why:    Ensures a consistent snapshot / cutover point.
+    Safety: Always follow FTWRL immediately with UNLOCK TABLES. A disconnected
+            session holding FTWRL blocks all writes cluster-wide.
+
+SELECT WAIT_FOR_EXECUTED_GTID_SET('<gtid_set>', <timeout_sec>)
+        ---->  block until replica catches up to the given GTID set
+    Why:    The catch-up gate before promoting a replica. Returns 0 = success,
+            1 = timeout (replica still behind).
+    Usage:  Read Executed_Gtid_Set from old primary, wait on candidate replica.
+    Impact: Ensures no data loss before promotion.
+
+SELECT GTID_SUBTRACT('<master_gtid_set>', '<replica_gtid_set>')
+        ---->  transactions in master NOT yet in replica (the GTID gap)
+    Why:    Emergency failover gap check. Non-empty result = data will be lost
+            if this replica is promoted now.
+    Usage:  If WAIT_FOR_EXECUTED_GTID_SET times out, run this to quantify loss.
+
+--------------------------------------------------------------------------------
+  SECTION 9 — SEMI-SYNC REPLICATION
+--------------------------------------------------------------------------------
+
+SHOW GLOBAL VARIABLES WHERE Variable_name IN (
+    'rpl_semi_sync_master_enabled',
+    'rpl_semi_sync_slave_enabled',
+    'rpl_semi_sync_replica_enabled',
+    'rpl_semi_sync_master_wait_no_slave',
+    'rpl_semi_sync_master_clients')
+        ---->  current semi-sync config
+    _replica_enabled vs _slave_enabled : 8.0 renamed slave->replica.
+                                          dbctl checks both.
+    _master_clients : how many replicas are semi-sync-connected. 0 after
+                      enabling = misconfig or replicas haven't reconnected.
+
+SELECT PLUGIN_NAME, PLUGIN_STATUS
+FROM information_schema.PLUGINS
+WHERE PLUGIN_NAME IN ('rpl_semi_sync_master','rpl_semi_sync_slave','rpl_semi_sync_replica')
+        ---->  is semi-sync plugin installed/active?
+    ACTIVE = loaded and running. DISABLED = loaded but off. Not present = not installed.
+
+INSTALL PLUGIN rpl_semi_sync_master SONAME 'semisync_master.so'
+INSTALL PLUGIN rpl_semi_sync_replica SONAME 'semisync_replica.so'
+INSTALL PLUGIN rpl_semi_sync_slave SONAME 'semisync_slave.so'
+        ---->  load the plugin if missing
+    Gotcha: Fails if super_read_only=ON on a replica. Lift it first, then reinstall.
+    Note:   dbctl tries _replica naming first (8.0), falls back to _slave (5.7).
+
+SET GLOBAL rpl_semi_sync_master_enabled = ON
+        ---->  enable semi-sync on primary
+
+SET GLOBAL rpl_semi_sync_master_wait_no_slave = ON/OFF
+        ---->  whether primary waits when no replica is connected
+    ON  : primary stalls on every write if no semi-sync replica is connected.
+    OFF : falls back to async when no replica acks. Better availability.
+
+SET GLOBAL <replica_enabled_var> = ON
+        ---->  enable semi-sync on replica (var name is flavor-specific)
+
+SHOW STATUS LIKE 'Rpl_semi_sync_master_clients'
+        ---->  live count of semi-sync-connected replicas
+    0 after enabling primary = replicas haven't connected yet or misconfigured.
+
+--------------------------------------------------------------------------------
+  SECTION 10 — USER & PRIVILEGE MANAGEMENT (security audit)
+--------------------------------------------------------------------------------
+
+SELECT User, Host, plugin, authentication_string FROM mysql.user
+        ---->  account audit
+    Host = '%'                        : reachable from any IP. Security risk.
+    authentication_string = '' (empty): no password. Flag immediately.
+    plugin                            : auth method (mysql_native_password,
+                                        caching_sha2_password, etc.).
+
+SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE
+FROM information_schema.USER_PRIVILEGES
+        ---->  global privileges per account
+
+SHOW GRANTS FOR '<user>'@'<host>'
+        ---->  exact grants of one account (global + database + table level)
+
+CREATE USER IF NOT EXISTS '<u>'@'<h>' IDENTIFIED BY '<pw>'
+        ---->  create account (inputs escaped before interpolation)
+
+ALTER USER '<u>'@'<h>' IDENTIFIED BY '<pw>'
+        ---->  rotate password
+
+ALTER USER '<u>'@'<h>' ACCOUNT LOCK / UNLOCK
+        ---->  disable / re-enable login without dropping the account
+
+ALTER USER '<u>'@'<h>' WITH MAX_USER_CONNECTIONS <n>
+        ---->  cap concurrent connections per user
+
+GRANT <privs> ON <db>.<tbl> TO '<u>'@'<h>'
+        ---->  grant privileges
+
+DROP USER IF EXISTS '<u>'@'<h>'
+        ---->  remove account
+
+FLUSH PRIVILEGES
+        ---->  reload grant tables after direct edits to mysql.user/db/etc.
+    Note:   Not needed after GRANT/CREATE USER/ALTER USER — those flush
+            automatically. Only needed if you edit grant tables directly with
+            INSERT/UPDATE/DELETE.
+
+--------------------------------------------------------------------------------
+  QUICK TRIAGE FLOW
+--------------------------------------------------------------------------------
+
+1. Slow / hung NOW?
+       -> SELECT ... FROM information_schema.PROCESSLIST WHERE TIME >= 30
+       -> Find blocker? -> Section 3 lock-wait graph
+       -> KILL QUERY <id>  (or KILL CONNECTION if session is zombie)
+
+2. Deadlock?
+       -> SHOW ENGINE INNODB STATUS
+       -> Search "LATEST DETECTED DEADLOCK" section
+       -> Read the two transactions + the rolled-back one
+
+3. Replica behind / broken?
+       -> SHOW REPLICA STATUS
+       -> Seconds_Behind_Master > 0 and growing = SQL thread falling behind
+       -> Last_IO_Error / Last_SQL_Error = root cause
+       -> SELECT GTID_SUBTRACT(...) to measure the gap
+
+4. Which queries are hurting?
+       -> Section 5 Source A digest sweep (sort by SUM_TIMER_WAIT)
+       -> If app uses proxysql native prepares -> Source B prepared_instances
+       -> Watch SUM_NO_INDEX_USED for index tuning signals
+
+5. Capacity / index bloat?
+       -> Section 6 all-tables scan (DATA_FREE, AUTO_INCREMENT exhaustion)
+       -> table_io_waits_summary_by_index_usage (unused / write-only indexes)
+       -> sys.schema_redundant_indexes (redundant with DROP statement ready)
+
+6. Saturation?
+       -> Threads_running approaching max_connections
+       -> Buffer pool hit ratio < 0.95
+       -> Com_* deltas for QPS and read/write mix
+
+================================================================================

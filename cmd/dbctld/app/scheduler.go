@@ -7,6 +7,7 @@ import (
 
 	"gitlab.ecoex.ir/a.biklari/dbctl/config"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/ai"
+	"gitlab.ecoex.ir/a.biklari/dbctl/internal/alerting"
 	mysqlclient "gitlab.ecoex.ir/a.biklari/dbctl/internal/mysql"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/scheduler"
 	"gitlab.ecoex.ir/a.biklari/dbctl/internal/store"
@@ -104,6 +105,19 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 	sched.Register(scheduler.NewPMMCollectorProbe(repo, cipher, parseDuration(cfg.Collector.PMMInterval, 5*time.Minute), log))
 
 	registerOptionalProbes(sched, cfg, repo, log)
+	alertEngine := alerting.NewEngine(repo, cipher, alerting.SMTPConfig{
+		Host:            cfg.Alerting.SMTPHost,
+		Port:            cfg.Alerting.SMTPPort,
+		Username:        cfg.Alerting.SMTPUsername,
+		UsernameEnv:     cfg.Alerting.SMTPUsernameEnv,
+		PasswordEnv:     cfg.Alerting.SMTPPasswordEnv,
+		From:            cfg.Alerting.SMTPFrom,
+		TLSSkipVerify:   cfg.Alerting.SMTPTLSSkipVerify,
+		DeliveryTimeout: 10 * time.Second,
+	}, log)
+	if cfg.Alerting.Enabled {
+		sched.Register(scheduler.NewAlertEvaluatorTask(alertEngine, parseDuration(cfg.Alerting.EvaluatorInterval, time.Minute)))
+	}
 
 	for _, t := range scheduler.NewCleanupTasks(repo, scheduler.CleanupConfig{
 		RetentionDays:    cfg.Collector.RetentionDays,
@@ -113,7 +127,11 @@ func runScheduler(ctx context.Context, cfg *config.Config, log *logger.Logger) e
 	}) {
 		sched.Register(t)
 	}
-	sched.Register(scheduler.NewMonthlyReportTask(repo, parseDuration(cfg.Collector.ReportInterval, 720*time.Hour), 30))
+	if cfg.Alerting.Enabled {
+		sched.Register(scheduler.NewMonthlyReportTaskWithAlerting(repo, parseDuration(cfg.Collector.ReportInterval, 720*time.Hour), 30, alertEngine))
+	} else {
+		sched.Register(scheduler.NewMonthlyReportTask(repo, parseDuration(cfg.Collector.ReportInterval, 720*time.Hour), 30))
+	}
 
 	log.Info().Msg("scheduler: all probes registered, starting loop")
 	sched.Run(ctx)

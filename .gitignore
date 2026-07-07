@@ -29,13 +29,17 @@ coverage.out
 # ── Auto-generated self-signed TLS certificates (dev mode) ────────────────────
 tls/
 
-# ── Local Claude Code settings (user-specific) ─────────────────────────────────
-.claude/settings.json
-.claude/settings.local.json
-.claude/memory/
-CLAUDE.md
-graphify-out
-
+# ── Local assistant/workspace state (user-specific) ───────────────────────────
+.claud?/
+CLAUD?.md
+.code?/
+AGENT?.md
+.agent?/
+skills-lock.json
+graphify-out/
+skills-lock.json
+*.md
+!README.md
 # ── Local dev scripts (personal, not for CI) ──────────────────────────────────
 restart-backend.sh
 

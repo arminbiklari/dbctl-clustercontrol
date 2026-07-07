@@ -20,7 +20,7 @@ COPY frontend .
 RUN npm run build
 
 # ── Stage 2: Build Go binary ───────────────────────────────────────────────────
-FROM registry.ecoex.ir/docker-hub-proxy/golang:1.26 AS backend-builder
+FROM registry.ecoex.ir/docker-hub-proxy/golang:1.26.4 AS backend-builder
 
 WORKDIR /app
 

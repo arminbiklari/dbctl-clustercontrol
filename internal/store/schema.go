@@ -104,7 +104,10 @@ func SchemaReady(ctx context.Context, pool *Pool) (bool, error) {
 	if dirty {
 		return false, nil
 	}
-	return uint(version) >= latestMigrationVersion(), nil
+	if version < 0 {
+		return false, nil
+	}
+	return uint(version) >= latestMigrationVersion(), nil // #nosec G115 -- migration versions are positive small integers.
 }
 
 // WaitForSchema blocks until SchemaReady returns true or ctx is cancelled. It is

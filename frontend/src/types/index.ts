@@ -106,6 +106,145 @@ export interface ClusterMetrics {
   timestamp: string;
 }
 
+export type InsightRange = '1h' | '3h' | '12h' | '24h' | '7d';
+
+export interface InsightOverview {
+  cluster_name: string;
+  range: InsightRange;
+  since: string;
+  until: string;
+  health: {
+    total_nodes: number;
+    reachable_nodes: number;
+    health_percentage: number;
+    max_replica_lag: number;
+    active_incidents: number;
+    critical_incidents: number;
+  };
+  latest_report?: Report;
+}
+
+export interface MetricTimelinePoint {
+  ts: string;
+  qps?: number;
+  threads_connected?: number;
+  threads_running?: number;
+  slow_queries?: number;
+  slow_queries_delta?: number;
+  replica_lag?: number;
+  reachable?: boolean;
+  buffer_pool_hit_ratio?: number;
+  rows_read?: number;
+  rows_inserted?: number;
+  rows_updated?: number;
+  rows_deleted?: number;
+  deadlocks?: number;
+  rows_read_delta?: number;
+  rows_inserted_delta?: number;
+  rows_updated_delta?: number;
+  rows_deleted_delta?: number;
+  deadlocks_delta?: number;
+}
+
+export interface MetricNodeSeries {
+  node_hostname: string;
+  points: MetricTimelinePoint[];
+}
+
+export interface MetricTimeseriesResponse {
+  cluster_name: string;
+  range: InsightRange;
+  since: string;
+  until: string;
+  bucket_sec: number;
+  series: MetricNodeSeries[];
+}
+
+export interface InsightSlowQuery {
+  cluster_name: string;
+  node_hostname: string;
+  snapshot_at: string;
+  digest: string;
+  schema_name?: string;
+  query_sample?: string;
+  exec_count?: number;
+  total_latency_ms?: number;
+  avg_latency_ms?: number;
+  max_latency_ms?: number;
+  avg_rows_examined?: number;
+  avg_rows_sent?: number;
+  sum_no_index_used?: number;
+  sum_no_good_index_used?: number;
+}
+
+export interface InsightSlowQueriesResponse {
+  cluster_name: string;
+  range: InsightRange;
+  since: string;
+  until: string;
+  queries: InsightSlowQuery[];
+}
+
+export interface InsightGrowthTable {
+  cluster_name: string;
+  node_hostname: string;
+  schema_name: string;
+  table_name: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  first_bytes: number;
+  last_bytes: number;
+  growth_bytes: number;
+  first_rows?: number;
+  last_rows?: number;
+  growth_rows?: number;
+}
+
+export interface InsightGrowthResponse {
+  cluster_name: string;
+  range: InsightRange;
+  since: string;
+  until: string;
+  tables: InsightGrowthTable[];
+  coverage?: {
+    sample_count: number;
+    table_count: number;
+    last_sample_at?: string;
+    last_probe_at?: string;
+    latest_run_rows?: number;
+  };
+  empty_reason?: string;
+}
+
+export interface InsightJobsResponse {
+  cluster_name: string;
+  latest_jobs: Job[];
+  scheduled_runs: ScheduledRun[];
+  failed_jobs: number;
+  failed_runs: number;
+}
+
+export interface AuthUserSummary {
+  username: string;
+  success: number;
+  failed: number;
+  total: number;
+}
+
+export interface AuthInsightResponse {
+  range: InsightRange;
+  since: string;
+  until: string;
+  total_attempts: number;
+  failed_attempts: number;
+  success_count: number;
+  refresh_errors?: number;
+  by_user: AuthUserSummary[];
+  by_action: Record<string, number>;
+  recent_failures: AuditEntry[];
+  recent_refresh_failures?: AuditEntry[];
+}
+
 // Binlog
 export interface BinlogStatus {
   master_binlog_file: string;
@@ -270,6 +409,108 @@ export interface Report {
   period_end?: string;
   generated_at: string;
   payload: Record<string, any>;
+}
+
+export type AlertContactKind = 'email' | 'webhook' | 'mattermost';
+export type AlertRuleType = 'metric_threshold' | 'incident_threshold' | 'query_advisor' | 'report_delivery';
+export type AlertSeverity = 'critical' | 'warning' | 'info';
+
+export interface AlertContactPoint {
+  id: string;
+  name: string;
+  kind: AlertContactKind;
+  config: Record<string, any>;
+  secret_set: boolean;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AlertRule {
+  id?: string;
+  cluster_name: string;
+  name: string;
+  rule_type: AlertRuleType;
+  source: string;
+  metric_key: string;
+  operator: '>' | '>=' | '<' | '<=' | '==' | '!=';
+  threshold?: number;
+  duration_seconds: number;
+  severity: AlertSeverity;
+  window_seconds: number;
+  labels: Record<string, any>;
+  contact_point_ids: string[];
+  enabled: boolean;
+  beta: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface AlertEvent {
+  id: string;
+  rule_id: string;
+  cluster_name: string;
+  dedupe_key: string;
+  status: 'firing' | 'resolved';
+  severity: AlertSeverity;
+  current_value?: number;
+  threshold?: number;
+  message: string;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at?: string;
+  payload: Record<string, any>;
+}
+
+export interface AlertNotification {
+  id: string;
+  event_id?: string;
+  rule_id?: string;
+  contact_point_id?: string;
+  status: 'pending' | 'sent' | 'failed';
+  attempts: number;
+  last_error: string;
+  response: string;
+  sent_at?: string;
+  created_at: string;
+}
+
+export interface AlertMetricDefinition {
+  key: string;
+  label: string;
+  description: string;
+  unit: string;
+}
+
+export interface AlertRuleTypeDefinition {
+  rule_type: AlertRuleType;
+  label: string;
+  metrics: AlertMetricDefinition[];
+}
+
+export interface IncidentEvent {
+  id: number;
+  cluster_name: string;
+  node_hostname: string;
+  metric: string;
+  kind: 'spike' | 'drop' | 'trend' | 'saturation' | 'flap';
+  severity: 'critical' | 'warning' | 'info';
+  score: number;
+  observed?: number;
+  baseline?: number;
+  unit?: string;
+  description: string;
+  started_at: string;
+  last_seen_at: string;
+  resolved_at?: string;
+  active: boolean;
+  assessment?: string;
+  assessment_model?: string;
+  assessed_at?: string;
+}
+
+export interface IncidentsResponse {
+  incidents: IncidentEvent[];
 }
 
 // Query execution
@@ -647,6 +888,41 @@ export interface PMMSettingsUpdate {
   pmm_tls_skip_verify: boolean;
   pmm_analyzer_enabled: boolean;
   pmm_lookback_days: number;
+}
+
+export interface FeatureToggleSettings {
+  enabled: boolean;
+}
+
+export interface AlertingModuleSettings {
+  enabled: boolean;
+  mode: 'reports';
+}
+
+export interface ProxyModuleSettings {
+  enabled: boolean;
+  kind: 'proxysql' | 'haproxy' | 'mixed';
+}
+
+export interface ModuleSettings {
+  observability: FeatureToggleSettings;
+  alerting: AlertingModuleSettings;
+  incidents: FeatureToggleSettings;
+  proxy: ProxyModuleSettings;
+  backups: FeatureToggleSettings;
+  node_lifecycle: FeatureToggleSettings;
+  agent: FeatureToggleSettings;
+  governance: FeatureToggleSettings;
+}
+
+export interface MetricDefinition {
+  name: string;
+  display_name: string;
+  unit: string;
+  source: string;
+  table: string;
+  dimensions: string[];
+  description: string;
 }
 
 // Variables Management

@@ -31,8 +31,8 @@ dbctld  ──── Vault Database Secret Engine ────▶  MySQL cluster
 ## Step 1: Enable Database Secrets Engine
 
 ```bash
-export VAULT_ADDR="https://localhost:8200"
-export VAULT_TOKEN="hvs.M6Duy6H47sXKpr3hxTC1a660"
+export VAULT_ADDR=""
+export VAULT_TOKEN=""
 export VAULT_SKIP_VERIFY=true  # for self-signed cert in dev
 
 vault secrets enable database
@@ -162,7 +162,7 @@ Set environment variables:
 
 ```bash
 # Token auth (dev/quick):
-export VAULT_TOKEN="hvs.M6Duy6H47sXKpr3hxTC1a660"
+export VAULT_TOKEN=""
 
 # AppRole auth (production — more secure):
 export VAULT_ROLE_ID="<role-id>"

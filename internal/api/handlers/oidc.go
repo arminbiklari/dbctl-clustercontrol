@@ -54,7 +54,7 @@ func (h *OIDCHandler) Begin(w http.ResponseWriter, r *http.Request) {
 	// SameSite=Lax is required: the browser must include this cookie when
 	// Keycloak redirects back to the callback URL (a cross-site top-level GET).
 	// SameSite=Strict would strip the cookie on that redirect and break the flow.
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure follows original scheme/proxy; dev HTTP intentionally supported.
 		Name:     oidcStateCookieName,
 		Value:    cookieVal,
 		Path:     oidcStateCookiePath,
@@ -73,7 +73,7 @@ func (h *OIDCHandler) Begin(w http.ResponseWriter, r *http.Request) {
 // to the SPA. Errors redirect to /?sso_error=1 so the login page can surface them.
 func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	clearStateCookie := func() {
-		http.SetCookie(w, &http.Cookie{
+		http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure follows original scheme/proxy; dev HTTP intentionally supported.
 			Name:     oidcStateCookieName,
 			Value:    "",
 			Path:     oidcStateCookiePath,
@@ -133,7 +133,7 @@ func (h *OIDCHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	h.log.Info().Str("user", toks.User.Username).Str("provider", "oidc").Msg("login")
 
 	// Set refresh cookie (same settings as the local-login path).
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- Secure follows original scheme/proxy; dev HTTP intentionally supported.
 		Name:     refreshCookieName,
 		Value:    toks.RefreshToken,
 		Path:     refreshCookiePath,

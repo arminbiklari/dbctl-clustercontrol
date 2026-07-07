@@ -10,7 +10,7 @@ export function useCapabilities() {
   useEffect(() => {
     if (!isAuthenticated) return;
     apiClient
-      .get<{ write_mode: boolean }>('/server/capabilities')
+      .get<{ write_mode: boolean; features?: Record<string, boolean> }>('/server/capabilities')
       .then(setCapabilities)
       .catch(() => {
         // Fail open — server is old or unreachable; assume writes are enabled.

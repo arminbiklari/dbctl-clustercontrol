@@ -10,7 +10,7 @@ import (
 const getAppSettings = `-- name: GetAppSettings :one
 SELECT pmm_enabled, pmm_address, pmm_username, pmm_password_enc,
        pmm_tls_skip_verify, pmm_analyzer_enabled, pmm_lookback_days,
-       analyzer_disabled
+       analyzer_disabled, module_settings
 FROM app_settings
 WHERE id = 1
 `
@@ -24,13 +24,14 @@ type GetAppSettingsRow struct {
 	PmmAnalyzerEnabled bool   `db:"pmm_analyzer_enabled" json:"pmm_analyzer_enabled"`
 	PmmLookbackDays    int32  `db:"pmm_lookback_days" json:"pmm_lookback_days"`
 	AnalyzerDisabled   string `db:"analyzer_disabled" json:"analyzer_disabled"`
+	ModuleSettings     []byte `db:"module_settings" json:"module_settings"`
 }
 
 func (q *Queries) GetAppSettings(ctx context.Context) (GetAppSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getAppSettings)
 	var i GetAppSettingsRow
 	err := row.Scan(&i.PmmEnabled, &i.PmmAddress, &i.PmmUsername, &i.PmmPasswordEnc,
-		&i.PmmTlsSkipVerify, &i.PmmAnalyzerEnabled, &i.PmmLookbackDays, &i.AnalyzerDisabled)
+		&i.PmmTlsSkipVerify, &i.PmmAnalyzerEnabled, &i.PmmLookbackDays, &i.AnalyzerDisabled, &i.ModuleSettings)
 	return i, err
 }
 
@@ -38,17 +39,18 @@ const upsertAppSettings = `-- name: UpsertAppSettings :exec
 INSERT INTO app_settings
     (id, pmm_enabled, pmm_address, pmm_username, pmm_password_enc,
      pmm_tls_skip_verify, pmm_analyzer_enabled, pmm_lookback_days,
-     analyzer_disabled, updated_at)
-VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, NOW())
+     analyzer_disabled, module_settings, updated_at)
+VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
 ON CONFLICT (id) DO UPDATE
     SET pmm_enabled          = EXCLUDED.pmm_enabled,
         pmm_address          = EXCLUDED.pmm_address,
         pmm_username         = EXCLUDED.pmm_username,
-        pmm_password_enc     = EXCLUDED.pmm_password_enc,
+        pmm_password_enc     = COALESCE(EXCLUDED.pmm_password_enc, app_settings.pmm_password_enc),
         pmm_tls_skip_verify  = EXCLUDED.pmm_tls_skip_verify,
         pmm_analyzer_enabled = EXCLUDED.pmm_analyzer_enabled,
         pmm_lookback_days    = EXCLUDED.pmm_lookback_days,
         analyzer_disabled    = EXCLUDED.analyzer_disabled,
+        module_settings      = EXCLUDED.module_settings,
         updated_at           = NOW()
 `
 
@@ -61,11 +63,12 @@ type UpsertAppSettingsParams struct {
 	PmmAnalyzerEnabled bool   `db:"pmm_analyzer_enabled" json:"pmm_analyzer_enabled"`
 	PmmLookbackDays    int32  `db:"pmm_lookback_days" json:"pmm_lookback_days"`
 	AnalyzerDisabled   string `db:"analyzer_disabled" json:"analyzer_disabled"`
+	ModuleSettings     []byte `db:"module_settings" json:"module_settings"`
 }
 
 func (q *Queries) UpsertAppSettings(ctx context.Context, arg UpsertAppSettingsParams) error {
 	_, err := q.db.Exec(ctx, upsertAppSettings,
 		arg.PmmEnabled, arg.PmmAddress, arg.PmmUsername, arg.PmmPasswordEnc,
-		arg.PmmTlsSkipVerify, arg.PmmAnalyzerEnabled, arg.PmmLookbackDays, arg.AnalyzerDisabled)
+		arg.PmmTlsSkipVerify, arg.PmmAnalyzerEnabled, arg.PmmLookbackDays, arg.AnalyzerDisabled, arg.ModuleSettings)
 	return err
 }

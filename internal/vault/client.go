@@ -31,10 +31,10 @@ type DBConfig struct {
 
 // VaultConfig is the top-level Vault configuration block.
 type VaultConfig struct {
-	Address  string
+	Address       string
 	TLSSkipVerify bool
-	Auth     AuthConfig
-	Database DBConfig
+	Auth          AuthConfig
+	Database      DBConfig
 }
 
 // Client wraps vault-client-go and provides higher-level operations for dbctld.
@@ -46,7 +46,7 @@ type Client struct {
 // NewClient creates a Vault client and authenticates using AppRole → Token fallback.
 func NewClient(cfg VaultConfig) (*Client, error) {
 	tlsCfg := &tls.Config{
-		InsecureSkipVerify: cfg.TLSSkipVerify, //nolint:gosec
+		InsecureSkipVerify: cfg.TLSSkipVerify, // #nosec G402 -- operator opt-in for private Vault endpoints.
 	}
 	transport := &http.Transport{TLSClientConfig: tlsCfg}
 

@@ -786,7 +786,7 @@ Then configure in **Settings → Cluster Credentials**: set `Monitor Username` a
 - **Transport**: HTTPS via nginx or in-process TLS 1.3 (`server.tls_cert_file`)
 - **Audit**: All operations logged (in-memory ring buffer; PostgreSQL persistence coming)
 
-See [SECURITY.md](.claude/SECURITY.md) for detailed security documentation.
+See [Security Overview](docs/security/overview.md) for detailed security documentation.
 
 ---
 
@@ -943,7 +943,7 @@ go tool cover -html=coverage.out
 - ✅ Security (auth, RBAC, encryption)
 - ✅ Audit logging
 
-See [TESTING.md](.claude/TESTING.md) for comprehensive testing guide.
+See [Testing Guide](docs/testing-guide.md) for comprehensive testing procedures.
 
 ---
 
@@ -1105,10 +1105,10 @@ MIT License - see LICENSE file for details
 
 ### Documentation
 
-- [Architecture Guide](.claude/ARCHITECTURE.md) - System design
-- [Security Guide](.claude/SECURITY.md) - Security implementation
-- [Testing Guide](.claude/TESTING.md) - Testing procedures
-- [Implementation Summary](.claude/IMPLEMENTATION_SUMMARY.md) - Feature overview
+- [Architecture Guide](docs/architecture/overview.md) - System design
+- [Security Guide](docs/security/overview.md) - Security implementation
+- [Testing Guide](docs/testing-guide.md) - Testing procedures
+- [Implementation Status](docs/test-status.md) - Feature and test status
 
 ### Getting Help
 

@@ -672,8 +672,8 @@ gzip_comp_level 6;
 ## Support & Resources
 
 - **Documentation**: See [README.md](README.md)
-- **Architecture**: See [.claude/ARCHITECTURE.md](.claude/ARCHITECTURE.md)
-- **Security**: See [.claude/SECURITY.md](.claude/SECURITY.md)
+- **Architecture**: See [Architecture Overview](architecture/overview.md)
+- **Security**: See [Security Overview](security/overview.md)
 - **Issues**: Create issue on GitHub
 
 ---

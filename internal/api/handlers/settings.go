@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -48,6 +49,8 @@ type pmmSettingsRequest struct {
 	LookbackDays    int     `json:"pmm_lookback_days"`
 }
 
+type moduleSettingsBody = store.ModuleSettings
+
 // GetPMMSettings returns the stored PMM config with the password redacted.
 // GET /api/v1/admin/settings/pmm
 func (h *SettingsHandler) GetPMMSettings(w http.ResponseWriter, r *http.Request) {
@@ -80,8 +83,10 @@ func (h *SettingsHandler) UpdatePMMSettings(w http.ResponseWriter, r *http.Reque
 	// Preserve advisor-analyzer config (a sibling field on the same settings row)
 	// so saving PMM settings never silently re-enables disabled analyzers.
 	var disabled []string
+	var moduleSettings json.RawMessage
 	if cur, err := h.repo.GetAppSettings(r.Context()); err == nil {
 		disabled = cur.AnalyzerDisabled
+		moduleSettings = cur.ModuleSettings
 	}
 
 	settings := &store.AppSettings{
@@ -92,6 +97,7 @@ func (h *SettingsHandler) UpdatePMMSettings(w http.ResponseWriter, r *http.Reque
 		PMMAnalyzerEnabled: req.AnalyzerEnabled,
 		PMMLookbackDays:    req.LookbackDays,
 		AnalyzerDisabled:   disabled,
+		ModuleSettings:     moduleSettings,
 		PMMPasswordEnc:     nil, // nil => repo leaves existing password unchanged
 	}
 
@@ -167,6 +173,56 @@ func (h *SettingsHandler) UpdateAdvisorSettings(w http.ResponseWriter, r *http.R
 	h.GetAdvisorSettings(w, r)
 }
 
+// GetModuleSettings returns panel-managed rollout settings for ecosystem modules.
+// GET /api/v1/admin/settings/modules
+func (h *SettingsHandler) GetModuleSettings(w http.ResponseWriter, r *http.Request) {
+	s, err := h.repo.GetAppSettings(r.Context())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	settings, err := store.ParseModuleSettings(s.ModuleSettings)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "stored module settings invalid: "+err.Error())
+		return
+	}
+	respondOK(w, settings)
+}
+
+// UpdateModuleSettings persists module rollout settings without touching PMM,
+// advisor, or encrypted secret fields on the app_settings singleton row.
+// PUT /api/v1/admin/settings/modules
+func (h *SettingsHandler) UpdateModuleSettings(w http.ResponseWriter, r *http.Request) {
+	var req moduleSettingsBody
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+	req = store.NormalizeModuleSettings(req)
+	if err := store.ValidateModuleSettings(req); err != nil {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	raw, err := json.Marshal(req)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "marshal module settings: "+err.Error())
+		return
+	}
+	cur, err := h.repo.GetAppSettings(r.Context())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cur.ModuleSettings = raw
+	cur.PMMPasswordEnc = nil // nil => repo leaves the stored password unchanged
+	if err := h.repo.UpsertAppSettings(r.Context(), cur); err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	h.GetModuleSettings(w, r)
+}
+
 // normalizeKeys trims, drops blanks, and de-duplicates analyzer keys.
 func normalizeKeys(in []string) []string {
 	seen := map[string]bool{}
@@ -180,6 +236,36 @@ func normalizeKeys(in []string) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func ModuleFeatureMap(ctx context.Context, repo store.ClusterRepo, fallback map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(fallback))
+	for k, v := range fallback {
+		out[k] = v
+	}
+	if repo == nil {
+		return out
+	}
+	s, err := repo.GetAppSettings(ctx)
+	if err != nil {
+		return out
+	}
+	if isEmptyModuleSettings(s.ModuleSettings) {
+		return out
+	}
+	settings, err := store.ParseModuleSettings(s.ModuleSettings)
+	if err != nil {
+		if !errors.Is(err, store.ErrInvalidModuleSettings) {
+			return out
+		}
+		return out
+	}
+	return settings.FeatureMap()
+}
+
+func isEmptyModuleSettings(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed == "" || trimmed == "null" || trimmed == "{}"
 }
 
 // TestPMMConnection verifies connectivity using either the supplied password or,

@@ -79,6 +79,23 @@ func (r *pgClusterRepo) ResolveAnomalyEventsExcept(ctx context.Context, clusterN
 	return nil
 }
 
+// ResolveClusterAnomalyEventsForMissingNodes closes open anomalies for nodes that
+// are no longer present in the cluster config. This keeps removed hosts from
+// looking active forever when the anomaly scan stops visiting them.
+func (r *pgClusterRepo) ResolveClusterAnomalyEventsForMissingNodes(ctx context.Context, clusterName string, activeHostnames []string) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE anomaly_events
+		SET    resolved_at = now()
+		WHERE  cluster_name = $1
+		       AND resolved_at IS NULL
+		       AND NOT (node_hostname = ANY($2))`,
+		clusterName, activeHostnames)
+	if err != nil {
+		return 0, fmt.Errorf("resolve missing-node anomaly events: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // SetAnomalyAssessmentForNode records the LLM incident assessment on all of a
 // node's currently-active anomalies (shared interpretation) and stamps assessed_at
 // (used for the assessment cooldown).
@@ -129,8 +146,54 @@ func (r *pgClusterRepo) ListAnomalyEvents(ctx context.Context, clusterName, node
 	return out, rows.Err()
 }
 
+// ListClusterAnomalyEvents returns recent anomaly events for every node in a
+// cluster. It backs the cluster-level incident timeline.
+func (r *pgClusterRepo) ListClusterAnomalyEvents(ctx context.Context, clusterName string, since time.Time, activeOnly bool, severity string, limit int) ([]*AnomalyEvent, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	q := `
+		SELECT id, cluster_name, node_hostname, metric, kind, severity, score,
+		       observed, baseline, COALESCE(unit,''), description,
+		       started_at, last_seen_at, resolved_at, assessment, assessment_model, assessed_at
+		FROM   anomaly_events
+		WHERE  cluster_name = $1 AND last_seen_at >= $2
+		       AND ($3 = '' OR severity = $3)`
+	if activeOnly {
+		q += ` AND resolved_at IS NULL`
+	}
+	q += ` ORDER BY (resolved_at IS NULL) DESC,
+	               CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
+	               last_seen_at DESC
+	        LIMIT $4`
+
+	rows, err := r.pool.Query(ctx, q, clusterName, since, severity, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list cluster anomaly events: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*AnomalyEvent
+	for rows.Next() {
+		e := &AnomalyEvent{}
+		if err := rows.Scan(&e.ID, &e.ClusterName, &e.NodeHostname, &e.Metric, &e.Kind,
+			&e.Severity, &e.Score, &e.Observed, &e.Baseline, &e.Unit, &e.Description,
+			&e.StartedAt, &e.LastSeenAt, &e.ResolvedAt, &e.Assessment, &e.AssessmentModel, &e.AssessedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // DeleteAnomalyEventsBefore prunes resolved anomalies older than cutoff.
 func (r *pgClusterRepo) DeleteAnomalyEventsBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	if _, err := r.pool.Exec(ctx, `
+		UPDATE anomaly_events
+		SET    resolved_at = now()
+		WHERE  resolved_at IS NULL AND last_seen_at < $1`, cutoff); err != nil {
+		return 0, fmt.Errorf("resolve stale anomaly events: %w", err)
+	}
 	tag, err := r.pool.Exec(ctx, `DELETE FROM anomaly_events WHERE resolved_at IS NOT NULL AND resolved_at < $1`, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("delete anomaly events: %w", err)
@@ -151,6 +214,32 @@ func (r *pgClusterRepo) ListMetricsSamplesRange(ctx context.Context, clusterName
 		ORDER  BY captured_at ASC`, clusterName, nodeHostname, since)
 	if err != nil {
 		return nil, fmt.Errorf("list metrics range: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*MetricsSample
+	for rows.Next() {
+		s := &MetricsSample{}
+		if err := rows.Scan(&s.ClusterName, &s.NodeHostname, &s.CapturedAt, &s.Uptime,
+			&s.ThreadsConnected, &s.ThreadsRunning, &s.Questions, &s.SlowQueries, &s.QPS); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// ListClusterMetricsSamplesRange returns all metrics samples for a cluster since
+// `since`, ordered for per-node aggregation without issuing one query per node.
+func (r *pgClusterRepo) ListClusterMetricsSamplesRange(ctx context.Context, clusterName string, since time.Time) ([]*MetricsSample, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT cluster_name, node_hostname, captured_at, uptime, threads_connected,
+		       threads_running, questions, slow_queries, qps
+		FROM   metrics_samples
+		WHERE  cluster_name = $1 AND captured_at >= $2
+		ORDER  BY node_hostname ASC, captured_at ASC`, clusterName, since)
+	if err != nil {
+		return nil, fmt.Errorf("list cluster metrics range: %w", err)
 	}
 	defer rows.Close()
 
@@ -193,6 +282,105 @@ func (r *pgClusterRepo) ListNodeStatusSamplesRange(ctx context.Context, clusterN
 	return out, rows.Err()
 }
 
+// ListClusterNodeStatusSamplesRange returns all node-status samples for a cluster
+// since `since`, ordered for per-node aggregation.
+func (r *pgClusterRepo) ListClusterNodeStatusSamplesRange(ctx context.Context, clusterName string, since time.Time) ([]*NodeStatusSample, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT cluster_name, node_hostname, captured_at, reachable, role, is_master,
+		       server_version, seconds_behind, io_running, sql_running, gtid_executed, connect_error
+		FROM   node_status_samples
+		WHERE  cluster_name = $1 AND captured_at >= $2
+		ORDER  BY node_hostname ASC, captured_at ASC`, clusterName, since)
+	if err != nil {
+		return nil, fmt.Errorf("list cluster node status range: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*NodeStatusSample
+	for rows.Next() {
+		s := &NodeStatusSample{}
+		if err := rows.Scan(&s.ClusterName, &s.NodeHostname, &s.CapturedAt, &s.Reachable,
+			&s.Role, &s.IsMaster, &s.ServerVersion, &s.SecondsBehind, &s.IORunning,
+			&s.SQLRunning, &s.GTIDExecuted, &s.ConnectError); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *pgClusterRepo) ListClusterMetricsBuckets(ctx context.Context, clusterName string, since time.Time, bucketSeconds int) ([]*MetricsSample, error) {
+	if bucketSeconds <= 0 {
+		bucketSeconds = 300
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT cluster_name, node_hostname,
+		       to_timestamp(floor(extract(epoch from captured_at) / $3) * $3) AS bucket,
+		       max(uptime)::bigint,
+		       max(threads_connected)::bigint,
+		       max(threads_running)::bigint,
+		       max(questions)::bigint,
+		       max(slow_queries)::bigint,
+		       avg(qps)::double precision
+		FROM metrics_samples
+		WHERE cluster_name = $1 AND captured_at >= $2
+		GROUP BY cluster_name, node_hostname, bucket
+		ORDER BY node_hostname ASC, bucket ASC`, clusterName, since, bucketSeconds)
+	if err != nil {
+		return nil, fmt.Errorf("list cluster metrics buckets: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*MetricsSample
+	for rows.Next() {
+		s := &MetricsSample{}
+		if err := rows.Scan(&s.ClusterName, &s.NodeHostname, &s.CapturedAt, &s.Uptime,
+			&s.ThreadsConnected, &s.ThreadsRunning, &s.Questions, &s.SlowQueries, &s.QPS); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *pgClusterRepo) ListClusterNodeStatusBuckets(ctx context.Context, clusterName string, since time.Time, bucketSeconds int) ([]*NodeStatusSample, error) {
+	if bucketSeconds <= 0 {
+		bucketSeconds = 300
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT cluster_name, node_hostname,
+		       to_timestamp(floor(extract(epoch from captured_at) / $3) * $3) AS bucket,
+		       bool_or(reachable),
+		       max(role),
+		       bool_or(is_master),
+		       max(server_version),
+		       max(seconds_behind)::bigint,
+		       max(io_running),
+		       max(sql_running),
+		       max(gtid_executed),
+		       max(connect_error)
+		FROM node_status_samples
+		WHERE cluster_name = $1 AND captured_at >= $2
+		GROUP BY cluster_name, node_hostname, bucket
+		ORDER BY node_hostname ASC, bucket ASC`, clusterName, since, bucketSeconds)
+	if err != nil {
+		return nil, fmt.Errorf("list cluster node status buckets: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*NodeStatusSample
+	for rows.Next() {
+		s := &NodeStatusSample{}
+		if err := rows.Scan(&s.ClusterName, &s.NodeHostname, &s.CapturedAt, &s.Reachable,
+			&s.Role, &s.IsMaster, &s.ServerVersion, &s.SecondsBehind, &s.IORunning,
+			&s.SQLRunning, &s.GTIDExecuted, &s.ConnectError); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // ListInnoDBSamplesRange returns a node's innodb_samples since `since`, oldest
 // first (buffer-pool hit ratio + deadlock counters for the InnoDB detectors).
 func (r *pgClusterRepo) ListInnoDBSamplesRange(ctx context.Context, clusterName, nodeHostname string, since time.Time) ([]*InnoDBSample, error) {
@@ -205,6 +393,44 @@ func (r *pgClusterRepo) ListInnoDBSamplesRange(ctx context.Context, clusterName,
 		ORDER  BY captured_at ASC`, clusterName, nodeHostname, since)
 	if err != nil {
 		return nil, fmt.Errorf("list innodb range: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*InnoDBSample
+	for rows.Next() {
+		s := &InnoDBSample{}
+		if err := rows.Scan(&s.ClusterName, &s.NodeHostname, &s.CapturedAt, &s.BufferPoolPagesTotal,
+			&s.BufferPoolPagesData, &s.BufferPoolPagesFree, &s.BufferPoolHitRatio,
+			&s.RowsRead, &s.RowsInserted, &s.RowsUpdated, &s.RowsDeleted, &s.Deadlocks); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (r *pgClusterRepo) ListClusterInnoDBBuckets(ctx context.Context, clusterName string, since time.Time, bucketSeconds int) ([]*InnoDBSample, error) {
+	if bucketSeconds <= 0 {
+		bucketSeconds = 300
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT cluster_name, node_hostname,
+		       to_timestamp(floor(extract(epoch from captured_at) / $3) * $3) AS bucket,
+		       max(buffer_pool_pages_total)::bigint,
+		       max(buffer_pool_pages_data)::bigint,
+		       max(buffer_pool_pages_free)::bigint,
+		       avg(buffer_pool_hit_ratio)::double precision,
+		       max(rows_read)::bigint,
+		       max(rows_inserted)::bigint,
+		       max(rows_updated)::bigint,
+		       max(rows_deleted)::bigint,
+		       max(deadlocks)::bigint
+		FROM innodb_samples
+		WHERE cluster_name = $1 AND captured_at >= $2
+		GROUP BY cluster_name, node_hostname, bucket
+		ORDER BY node_hostname ASC, bucket ASC`, clusterName, since, bucketSeconds)
+	if err != nil {
+		return nil, fmt.Errorf("list cluster innodb buckets: %w", err)
 	}
 	defer rows.Close()
 

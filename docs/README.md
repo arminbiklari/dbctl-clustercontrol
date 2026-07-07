@@ -78,7 +78,11 @@ export DBCTL_ENCRYPTION_KEY=$(openssl rand -base64 32)
 | [Shift-Left Pipeline](security/shift-left-pipeline.md) | SAST, linting, image scanning |
 | [API Reference](api-reference/endpoints.md) | All 60+ endpoints with auth requirements |
 | [Vault Setup](vault.md) | HashiCorp Vault Database Secret Engine |
+| [Testing Guide](testing-guide.md) | Manual UI and integration test procedures |
+| [Implementation Status](test-status.md) | Current feature and test status |
 | [Docker Deployment](docker.md) | Container configuration |
+| [Metric Catalog](observability/metric-catalog.md) | Stable metric names, units, sources, and alert candidates |
+| [Module Rollout](operations/module-rollout.md) | Panel-managed module settings, lifecycle, and migration behavior |
 
 ---
 

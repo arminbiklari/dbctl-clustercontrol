@@ -106,6 +106,63 @@ server:
   rate_limit_rps: 20
   rate_limit_burst: 40
 
+# ── Observability ─────────────────────────────────────────────────────────────
+# First-class monitoring surfaces: dashboards, advisor, Query Analytics (QAN),
+# anomaly views, metric catalog, and future telemetry exports.
+observability:
+  enabled: true
+
+# ── Alerting ─────────────────────────────────────────────────────────────────
+# Planned rule evaluator, alert state machine, silences, and notifications.
+alerting:
+  enabled: true
+  evaluator_interval: 60s
+  # SMTP is only required for email contact points. Webhook and Mattermost URLs
+  # are stored per contact point, encrypted with DBCTL_ENCRYPTION_KEY.
+  smtp_host: ""
+  smtp_port: 587
+  smtp_username_env: DBCTL_ALERT_SMTP_USERNAME
+  smtp_password_env: DBCTL_ALERT_SMTP_PASSWORD
+  smtp_from: ""
+  smtp_tls_skip_verify: false
+
+# ── Incidents ────────────────────────────────────────────────────────────────
+# Planned incident timeline that correlates alerts, anomalies, audit entries and
+# async job steps for DBA-friendly RCA.
+incidents:
+  enabled: false
+
+# ── Proxy management ─────────────────────────────────────────────────────────
+# Planned ProxySQL/HAProxy inventory, backend pool health, drift detection and
+# human-approved sync jobs. ProxySQL is the first supported target.
+proxy:
+  enabled: false
+  kind: proxysql
+
+# ── Backup / restore / DR ────────────────────────────────────────────────────
+# Planned backup catalog, restore drills, PITR/binlog readiness checks and
+# disaster-recovery evidence.
+backups:
+  enabled: false
+
+# ── Node lifecycle ───────────────────────────────────────────────────────────
+# Planned add-node, bootstrap-replica and rejoin workflows. Keep disabled until
+# observability, alerts, proxy read-only views and backup/DR are reliable.
+node_lifecycle:
+  enabled: false
+
+# ── Optional dbctl-agent ─────────────────────────────────────────────────────
+# Planned per-host collector/runner for 50-300 node scale, host metrics, MySQL
+# log access and local command execution under human-approved jobs.
+agent:
+  enabled: false
+
+# ── Governance ───────────────────────────────────────────────────────────────
+# Planned approval workflows, scoped API keys, OIDC offboarding sync and access
+# review reports.
+governance:
+  enabled: false
+
 # ── Logging ───────────────────────────────────────────────────────────────────
 log:
   level: info             # debug | info | warn | error

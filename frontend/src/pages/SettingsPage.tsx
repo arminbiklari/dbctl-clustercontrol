@@ -2,19 +2,23 @@ import { useState, useEffect } from 'react';
 import ClusterList from '../components/Settings/ClusterList';
 import PMMSettings from '../components/Settings/PMMSettings';
 import AdvisorSettings from '../components/Settings/AdvisorSettings';
+import ModuleSettings from '../components/Settings/ModuleSettings';
+import AlertingSettings from '../components/Settings/AlertingSettings';
 import { AccountManagement } from '../components/AccountManagement';
 import { TeamsAdmin } from '../components/TeamsAdmin';
 import apiClient from '../api/client';
 import type { AdminStatus } from '../types';
 
-type SettingsTab = 'clusters' | 'accounts' | 'teams' | 'pmm' | 'advisor';
+type SettingsTab = 'clusters' | 'accounts' | 'teams' | 'modules' | 'pmm' | 'advisor' | 'alerting';
 
 const tabs: { id: SettingsTab; label: string }[] = [
   { id: 'clusters', label: 'Clusters' },
   { id: 'accounts', label: 'Accounts' },
   { id: 'teams', label: 'Teams' },
+  { id: 'modules', label: 'Modules' },
   { id: 'pmm', label: 'PMM' },
   { id: 'advisor', label: 'Advisor' },
+  { id: 'alerting', label: 'Alerting' },
 ];
 
 export default function SettingsPage() {
@@ -69,8 +73,10 @@ export default function SettingsPage() {
         <div className="flex-1 overflow-y-auto bg-db-bg">
           {activeTab === 'clusters' && <div className="p-6"><ClusterList /></div>}
           {activeTab === 'accounts' && <AccountManagement />}
+          {activeTab === 'modules' && <div className="p-6"><ModuleSettings /></div>}
           {activeTab === 'pmm' && <div className="p-6"><PMMSettings /></div>}
           {activeTab === 'advisor' && <div className="p-6"><AdvisorSettings /></div>}
+          {activeTab === 'alerting' && <div className="p-6"><AlertingSettings /></div>}
         </div>
       )}
     </div>

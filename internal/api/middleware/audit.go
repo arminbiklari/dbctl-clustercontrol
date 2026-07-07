@@ -272,6 +272,8 @@ func deriveAction(r *http.Request, override string) string {
 		return "settings.update_pmm"
 	case method == http.MethodPut && strings.Contains(path, "/settings/advisor"):
 		return "settings.update_advisor"
+	case method == http.MethodPut && strings.Contains(path, "/settings/modules"):
+		return "settings.update_modules"
 	case method == http.MethodPost && strings.Contains(path, "/settings/pmm/test"):
 		return "settings.test_pmm"
 	}

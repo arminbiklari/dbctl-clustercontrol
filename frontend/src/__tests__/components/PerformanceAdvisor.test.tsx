@@ -49,13 +49,13 @@ function emptyResponse() {
   return { recommendations: [], host_metrics: null, pmm: null };
 }
 
-function renderAdvisor(cluster = 'test') {
+function renderAdvisor(cluster = 'test', initialHostname?: string) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0, staleTime: 0 } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <PerformanceAdvisor cluster={cluster} />
+      <PerformanceAdvisor cluster={cluster} initialHostname={initialHostname} />
     </QueryClientProvider>
   );
 }
@@ -71,6 +71,14 @@ describe('PerformanceAdvisor', () => {
     renderAdvisor();
     await waitFor(() => {
       expect(screen.getByText(/No issues found/i)).toBeInTheDocument();
+    });
+  });
+
+  it('uses deep-linked hostname as initial advisor target', async () => {
+    mockEndpoints.advisorAPI.get.mockResolvedValue(emptyResponse());
+    renderAdvisor('test', 'db-replica');
+    await waitFor(() => {
+      expect(mockEndpoints.advisorAPI.get).toHaveBeenCalledWith('test', 'db-replica');
     });
   });
 
